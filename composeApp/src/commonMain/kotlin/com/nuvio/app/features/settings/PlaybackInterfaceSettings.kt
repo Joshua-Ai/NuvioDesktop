@@ -16,6 +16,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.nuvio.app.features.player.PlayerSettingsRepository
+import com.nuvio.app.features.player.PlayerSkipSecondsOptions
 import com.nuvio.app.features.player.formatPlaybackSpeedLabel
 import com.nuvio.app.isDesktop
 import nuvio.composeapp.generated.resources.*
@@ -28,6 +29,7 @@ internal fun PlaybackInterfaceSettings(
     settings: PlayerSettingsUiState,
 ) {
     var showHoldToSpeedValueDialog by remember { mutableStateOf(false) }
+    var skipDirectionDialog by remember { mutableStateOf<Boolean?>(null) }
     Column(verticalArrangement = Arrangement.spacedBy(if (isTablet) 18.dp else 12.dp)) {
         SettingsSection(
             title = stringResource(Res.string.settings_playback_page_interface),
@@ -105,6 +107,28 @@ internal fun PlaybackInterfaceSettings(
                     )
                 }
                 SettingsGroupDivider(isTablet = isTablet)
+                SettingsNavigationRow(
+                    title = stringResource(Res.string.settings_playback_skip_backward),
+                    description = stringResource(
+                        Res.string.settings_playback_skip_seconds_value,
+                        settings.skipBackwardSeconds,
+                    ),
+                    enabled = !settings.externalPlayerEnabled,
+                    isTablet = isTablet,
+                    onClick = { skipDirectionDialog = false },
+                )
+                SettingsGroupDivider(isTablet = isTablet)
+                SettingsNavigationRow(
+                    title = stringResource(Res.string.settings_playback_skip_forward),
+                    description = stringResource(
+                        Res.string.settings_playback_skip_seconds_value,
+                        settings.skipForwardSeconds,
+                    ),
+                    enabled = !settings.externalPlayerEnabled,
+                    isTablet = isTablet,
+                    onClick = { skipDirectionDialog = true },
+                )
+                SettingsGroupDivider(isTablet = isTablet)
                 SettingsSwitchRow(
                     title = stringResource(Res.string.settings_playback_exo_chapters),
                     description = stringResource(
@@ -126,6 +150,24 @@ internal fun PlaybackInterfaceSettings(
                 )
             }
         }
+    }
+
+    skipDirectionDialog?.let { forward ->
+        SkipSecondsDialog(
+            title = stringResource(
+                if (forward) Res.string.settings_playback_skip_forward else Res.string.settings_playback_skip_backward,
+            ),
+            selectedSeconds = if (forward) settings.skipForwardSeconds else settings.skipBackwardSeconds,
+            onSelected = { seconds ->
+                if (forward) {
+                    PlayerSettingsRepository.setSkipForwardSeconds(seconds)
+                } else {
+                    PlayerSettingsRepository.setSkipBackwardSeconds(seconds)
+                }
+                skipDirectionDialog = null
+            },
+            onDismiss = { skipDirectionDialog = null },
+        )
     }
 
     if (showHoldToSpeedValueDialog) {
@@ -170,6 +212,40 @@ private fun HoldToSpeedValueDialog(
         DialogButtons {
             DialogButton(
                 text = stringResource(Res.string.action_done),
+                onClick = onDismiss,
+            )
+        }
+    }
+}
+
+@Composable
+@OptIn(ExperimentalMaterial3Api::class)
+private fun SkipSecondsDialog(
+    title: String,
+    selectedSeconds: Int,
+    onSelected: (Int) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    DialogSurface(
+        onDismissRequest = onDismiss,
+        title = title,
+        message = stringResource(Res.string.settings_playback_skip_description),
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            PlayerSkipSecondsOptions.forEach { seconds ->
+                DialogOption(
+                    text = stringResource(Res.string.settings_playback_skip_seconds_value, seconds),
+                    selected = seconds == selectedSeconds,
+                    onClick = { onSelected(seconds) },
+                )
+            }
+        }
+        DialogButtons {
+            DialogButton(
+                text = stringResource(Res.string.action_cancel),
                 onClick = onDismiss,
             )
         }

@@ -232,6 +232,8 @@ let state = {
   playbackSpeedLabel: "1x",
   holdToSpeedEnabled: true,
   holdToSpeedValue: 2.0,
+  skipBackwardSeconds: 10,
+  skipForwardSeconds: 10,
   isFullscreen: false,
   volumeLevel: null,
   subtitlesLabel: "Subs",
@@ -653,9 +655,14 @@ const syncVolumeControl = () => {
   }
 };
 
+const skipSecondsLabel = (seconds, sign) => {
+  const value = Number(seconds);
+  return `${sign}${Number.isFinite(value) && value > 0 ? value : 10}s`;
+};
+
 const seekToastLabel = command => {
-  if (command === "seekBack" || command === "keyboardSeekBack") return "-10s";
-  if (command === "seekForward" || command === "keyboardSeekForward") return "+10s";
+  if (command === "seekBack" || command === "keyboardSeekBack") return skipSecondsLabel(state.skipBackwardSeconds, "-");
+  if (command === "seekForward" || command === "keyboardSeekForward") return skipSecondsLabel(state.skipForwardSeconds, "+");
   if (command === "pictureInPicture" || command === "pip") return state.pipLabel || "";
   return "";
 };

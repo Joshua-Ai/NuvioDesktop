@@ -3,6 +3,7 @@ package com.nuvio.app.features.p2p
 import co.touchlab.kermit.Logger
 import com.nuvio.app.core.i18n.localizedP2pUnknownTorrentError
 import com.nuvio.app.core.storage.DesktopStorage
+import com.nuvio.app.features.settings.PerformanceSettingsRepository
 import com.nuvio.engine.NuvioEngine
 import com.nuvio.engine.NuvioEngineRuntime
 import com.nuvio.engine.NuvioEngineStats
@@ -40,6 +41,10 @@ actual object P2pStreamingEngine {
         val uploadEnabled: Boolean,
         val torrentProfile: P2pTorrentProfile,
         val cacheSize: P2pCacheSize,
+        // Performance mode changes the upload cap, so toggling it must
+        // recreate the engine on the next ensureEngine() (an engine kept
+        // for active downloads picks the new cap up once they finish).
+        val performanceMode: Boolean,
     )
 
     private data class DetachedStream(
@@ -359,6 +364,7 @@ actual object P2pStreamingEngine {
             uploadEnabled = settings.enableUpload,
             torrentProfile = settings.torrentProfile,
             cacheSize = settings.cacheSize,
+            performanceMode = PerformanceSettingsRepository.isEnabled,
         )
         engine?.takeIf { engineConfigurationKey == configurationKey || downloadStreamIds.isNotEmpty() }?.let { return it }
 
@@ -388,6 +394,7 @@ actual object P2pStreamingEngine {
                 torrentProfile = configurationKey.torrentProfile,
                 cacheSize = configurationKey.cacheSize,
                 memoryStorageCapacityBytes = memoryStorageCapacityBytes(),
+                performanceMode = configurationKey.performanceMode,
             ),
         ).also { created ->
             engine = created

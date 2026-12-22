@@ -6,6 +6,16 @@ import com.nuvio.engine.NuvioTorrentProfile
 import com.nuvio.engine.NuvioUploadMode
 import java.io.File
 
+// Upload is on by default for swarm health, but never unlimited: an uncapped
+// engine saturates the uplink (starving download ACKs on Wi-Fi) and keeps the
+// disk/hash path busy serving peers on the same cores that decode. 1 MiB/s
+// contributes roughly a 1080p stream's worth without swamping a typical home
+// uplink; performance mode halves it. The cap is engine-wide, so it covers
+// playback and torrent downloads alike while the engine runs. It is an
+// effective value only: the user's stored upload preference is untouched.
+internal const val DefaultP2pUploadLimitBytesPerSecond = 1024L * 1024L
+internal const val PerfP2pUploadLimitBytesPerSecond = 512L * 1024L
+
 internal fun buildNuvioEngineConfig(
     stateDirectory: File,
     cacheDirectory: File,
@@ -13,6 +23,7 @@ internal fun buildNuvioEngineConfig(
     torrentProfile: P2pTorrentProfile,
     cacheSize: P2pCacheSize,
     memoryStorageCapacityBytes: Long,
+    performanceMode: Boolean = false,
 ): NuvioEngineConfig = NuvioEngineConfig(
     dataDirectory = stateDirectory,
     cacheDirectory = cacheDirectory,
@@ -28,10 +39,17 @@ internal fun buildNuvioEngineConfig(
         P2pTorrentProfile.BALANCED -> NuvioTorrentProfile.Balanced
         P2pTorrentProfile.FAST -> NuvioTorrentProfile.Fast
     },
+    // Capped, not disabled, whenever upload is enabled (see
+    // DefaultP2pUploadLimitBytesPerSecond); tighter in performance mode.
     uploadMode = if (uploadEnabled) {
-        NuvioUploadMode.Unlimited
+        NuvioUploadMode.Limited
     } else {
         NuvioUploadMode.Disabled
+    },
+    uploadLimitBytesPerSecond = when {
+        !uploadEnabled -> 0L
+        performanceMode -> PerfP2pUploadLimitBytesPerSecond
+        else -> DefaultP2pUploadLimitBytesPerSecond
     },
     streamInactivityTimeoutMilliseconds = 0,
 )

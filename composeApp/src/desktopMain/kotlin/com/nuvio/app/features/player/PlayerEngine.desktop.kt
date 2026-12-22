@@ -40,6 +40,7 @@ import com.nuvio.app.features.player.desktop.desktopFullscreenChanges
 import com.nuvio.app.features.audiosync.createDesktopAudioSyncFallback
 import com.nuvio.app.features.autosync.AutoSyncMpvCoordinator
 import com.nuvio.app.features.autosync.DesktopAutoSyncMpvPlatform
+import com.nuvio.app.features.settings.PerformanceSettingsRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.drop
@@ -340,15 +341,35 @@ private fun NativePlayerSurface(
     }
 
     LaunchedEffect(controller) {
+        // Native snapshot polling. Normal mode: unchanged 250 ms cadence.
+        // Performance mode: while anything is changing (position,
+        // buffering, loading) the 250 ms cadence stays, because
+        // skip-prompt/progress logic relies on it. A snapshot identical to
+        // the last one sent (paused/ended) carries no new information, so
+        // it is only re-sent as a ~2 s heartbeat (keeping the runtime's
+        // rate-limited track-list poll alive) and the poll itself backs
+        // off to 500 ms, halving JNI snapshot reads while paused.
+        var lastSentSnapshot: PlayerPlaybackSnapshot? = null
+        var ticksSinceSend = 0
         while (true) {
+            var pollDelayMs = 250L
             if (!controller.isReleasing) {
-                val (snapshot, paused) = withContext(Dispatchers.IO) {
-                    controller.snapshot() to controller.isPausedForMediaControls()
+                val snapshot = withContext(Dispatchers.IO) { controller.snapshot() }
+                val unchanged = snapshot == lastSentSnapshot
+                if (!PerformanceSettingsRepository.isEnabled || !unchanged || ticksSinceSend >= 4) {
+                    val paused = withContext(Dispatchers.IO) {
+                        controller.isPausedForMediaControls()
+                    }
+                    lastSentSnapshot = snapshot
+                    ticksSinceSend = 0
+                    onSnapshot(snapshot)
+                    mprisPlayer?.setPlaying(!paused)
+                } else {
+                    ticksSinceSend++
+                    pollDelayMs = 500L
                 }
-                onSnapshot(snapshot)
-                mprisPlayer?.setPlaying(!paused)
             }
-            delay(250L)
+            delay(pollDelayMs)
         }
     }
 

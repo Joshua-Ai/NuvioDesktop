@@ -1,0 +1,88 @@
+name: CI
+
+# Single compile + test workflow (merged from the former ci.yml/tests.yml
+# pair, which both ran desktopTest on every PR and disagreed on the push
+# branch: the default branch is Dev, there is no main). Release workflows
+# gate packaging on this workflow via workflow_call, so a release dispatch
+# (including dry-run) compiles and tests before anything is packaged.
+#
+# desktopTest also compiles and runs commonTest for the desktop target, so
+# the shared security/mapping tests are covered here. androidHostTest /
+# androidFullHostTest are not run yet: they need compileSdk 37.1
+# (gradle/libs.versions.toml), which the default runner Android SDK does
+# not provide; add them once that SDK is installable in CI so the
+# Robolectric suites get the same treatment. iosTest likewise has no job.
+on:
+  pull_request:
+  push:
+    branches: [Dev]
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+# event_name + workflow keep a workflow_call (release / windows-prebuilt,
+# both workflow_dispatch) from cancelling, or being cancelled by, a push/PR
+# run or another caller's run on the same ref. For a called workflow
+# github.workflow is the caller's name, so each caller gets its own group;
+# direct push/PR/dispatch runs of CI itself still supersede each other.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  desktop:
+    name: Desktop compile + tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v6
+
+      # Desktop toolchain/launcher is pinned to Java 25 in
+      # composeApp/build.gradle.kts; match the release workflows.
+      - name: Set up Java
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 25
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v6
+
+      - name: Install Linux native deps (GStreamer for composeMediaPlayer)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev gstreamer1.0-plugins-base libmpv-dev libwebkit2gtk-4.1-dev libgtk-3-dev libxcomposite-dev libxext-dev
+
+      - name: Compile desktop target
+        run: ./gradlew :composeApp:compileKotlinDesktop --stacktrace
+
+      # Some desktop tests use the Compose UI test rule, which needs a
+      # display on Linux, so run under Xvfb (preinstalled on GitHub-hosted
+      # Ubuntu images; install it if a future image drops it). The test
+      # task itself redirects HOME/XDG/APPDATA to a temp profile (see the
+      # desktopTest configuration in composeApp/build.gradle.kts), so
+      # tests never touch the runner's real app data.
+      - name: Run desktop tests (includes commonTest)
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! command -v xvfb-run >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends xvfb
+          fi
+          xvfb-run -a ./gradlew :composeApp:desktopTest --no-configuration-cache --stacktrace
+
+      - name: Upload test reports
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: desktop-test-reports
+          path: |
+            composeApp/build/reports/tests/
+            composeApp/build/test-results/
+          if-no-files-found: ignore
+          retention-days: 7
+

@@ -1,0 +1,156 @@
+# Fork-friendly prebuilt Windows build (Minimal Go2): MSI + portable zip.
+# No secrets required. Optional NUVIO_DESKTOP_LOCAL_PROPERTIES_BASE64 bakes
+# API keys in (extractable from the artifact - keep the fork private if used).
+# WARNING: the in-app updater points at upstream NuvioMedia/NuvioDesktop;
+# decline in-app updates on this build or it will overwrite the Minimal app.
+name: Windows prebuilt (Minimal Go2)
+on:
+  workflow_dispatch:
+    inputs:
+      run_tests:
+        description: Gate on CI compile + desktop tests first
+        type: boolean
+        default: true
+permissions:
+  contents: read
+jobs:
+  tests:
+    if: inputs.run_tests
+    uses: ./.github/workflows/ci.yml
+  windows:
+    needs: [tests]
+    if: ${{ !cancelled() && (needs.tests.result == 'success' || needs.tests.result == 'skipped') }}
+    runs-on: windows-2022
+    timeout-minutes: 120
+    env:
+      WEBVIEW2_VERSION: 1.0.4078.44
+    steps:
+      - uses: actions/checkout@v6
+      - name: Version and SHA
+        shell: bash
+        run: |
+          version=$(grep '^VERSION_NAME=' composeApp/Configuration/DesktopVersion.properties | cut -d= -f2 | tr -d '\r' | xargs)
+          test -n "$version"
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          echo "SHORT_SHA=$(git rev-parse --short HEAD)" >> "$GITHUB_ENV"
+      - name: Fetch Windows runtime (LFS)
+        shell: bash
+        run: |
+          git lfs pull --include="composeApp/src/desktopMain/native/windows/runtime/**" --exclude=""
+          test $(wc -c < composeApp/src/desktopMain/native/windows/runtime/libmpv-2.dll) -gt 1000000
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 25
+      - uses: gradle/actions/setup-gradle@v6
+      - name: Optional local.properties (features stay off without it)
+        shell: bash
+        # Secret scoped to this step only: the Gradle build executes build
+        # scripts/plugins and must not inherit it job-wide. Version keys are
+        # stripped too: composeApp/build.gradle.kts lets local.properties
+        # override the desktop version, which would desync the MSI filename
+        # from the VERSION read above and fail the packaging step.
+        env:
+          LOCAL_PROPERTIES_BASE64: ${{ secrets.NUVIO_DESKTOP_LOCAL_PROPERTIES_BASE64 }}
+        run: |
+          if [[ -n "${LOCAL_PROPERTIES_BASE64}" ]]; then
+            printf '%s' "${LOCAL_PROPERTIES_BASE64}" | base64 --decode > local.properties
+            sed -i -E '/^[[:space:]]*(sdk\.dir|NUVIO_DESKTOP_VERSION_(NAME|CODE)|NUVIO_RELEASE_(STORE_FILE|STORE_PASSWORD|KEY_ALIAS|KEY_PASSWORD)|NUVIO_MACOS_(SIGNING_IDENTITY|NOTARY_APPLE_ID|NOTARY_TEAM_ID|NOTARY_PASSWORD|NOTARY_KEYCHAIN_PROFILE|NOTARY_KEYCHAIN_PATH))[[:space:]]*=/d' local.properties
+          fi
+      - name: Install WebView2 SDK
+        shell: pwsh
+        run: |
+          nuget install Microsoft.Web.WebView2 -Version $env:WEBVIEW2_VERSION `
+            -OutputDirectory "$env:RUNNER_TEMP\nuget" -DirectDownload -NonInteractive -NoCache
+          $root = Join-Path $env:RUNNER_TEMP "nuget\Microsoft.Web.WebView2.$env:WEBVIEW2_VERSION"
+          if (-not (Test-Path (Join-Path $root "build\native\x64\WebView2Loader.dll.lib"))) { throw "WebView2 SDK incomplete" }
+          "WEBVIEW2_ROOT=$root" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+      - name: Build portable app image + MSI
+        shell: pwsh
+        run: |
+          & .\gradlew.bat :composeApp:createReleaseDistributable :composeApp:packageReleaseMsi `
+            "-Pnuvio.webview2.dir=$env:WEBVIEW2_ROOT" `
+            "-Pcompose.desktop.packaging.checkJdkVendor=false" `
+            --no-configuration-cache --no-daemon --stacktrace
+          if ($LASTEXITCODE -ne 0) { throw "Gradle packaging failed" }
+      - name: Package dist (verify natives, zip portable, checksums)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force dist | Out-Null
+          $msiSrc = "composeApp\build\compose\release-msis\Nuvio-Windows-x64-$env:VERSION.msi"
+          if (-not (Test-Path $msiSrc)) { throw "MSI not produced: $msiSrc" }
+          Copy-Item $msiSrc "dist\Nuvio-Minimal-Windows-x64-$env:VERSION.msi"
+          $appSrc = "composeApp\build\compose\binaries\main-release\app\Nuvio"
+          if (-not (Test-Path "$appSrc\Nuvio.exe")) { throw "Portable app image missing Nuvio.exe" }
+          $jar = Get-ChildItem $appSrc -Recurse -Filter "composeApp-desktop-*.jar" | Select-Object -First 1
+          if ($null -eq $jar) { throw "Desktop jar missing from portable image" }
+          $entries = & jar tf $jar.FullName
+          if ($LASTEXITCODE -ne 0) { throw "Could not inspect the portable desktop jar" }
+          foreach ($e in @("native/windows/player_bridge.dll","native/windows/libmpv-2.dll","native/windows/WebView2Loader.dll","native/windows/vcruntime140.dll","native/windows/msvcp140.dll","native/windows/runtime-files.txt","native/windows/nuvio_engine.dll")) {
+            if ($entries -notcontains $e) { throw "Portable jar missing $e" }
+          }
+          if (-not (Get-ChildItem $appSrc -Recurse -Filter jvm.dll | Where-Object { $_.FullName -match '[\\/]runtime[\\/]bin[\\/]server[\\/]jvm\.dll$' })) { throw "Bundled JRE missing" }
+          $portableName = "Nuvio-Minimal-Windows-x64-$env:VERSION-portable"
+          Remove-Item $portableName -Recurse -Force -ErrorAction SilentlyContinue
+          Copy-Item $appSrc $portableName -Recurse
+          Compress-Archive -Path $portableName -DestinationPath "dist\$portableName.zip"
+          Remove-Item $portableName -Recurse -Force
+          @'
+          Nuvio Enhanced for Windows (Surface Go 2) - pick ONE:
+          MSI: run the .msi (per-user install, no admin). SmartScreen: More info -> Run anyway (unsigned).
+          Portable: unzip the -portable.zip to a local folder (not Program Files/OneDrive), run Nuvio.exe inside it. Unblock zip first if needed.
+          No Java needed (bundled). WebView2 Runtime ships with Windows 10/11; install Evergreen from Microsoft if player overlay missing.
+          Do NOT accept in-app updates (they install upstream and overwrite Enhanced); update by re-running this workflow.
+          Verify downloads against SHA256SUMS.txt.
+          '@ | Set-Content dist\README-FIRST.txt -Encoding utf8
+          # Materialize the file list and exclude SHA256SUMS.txt itself:
+          # piping Get-ChildItem straight into Set-Content on a file inside
+          # dist can enumerate/hash the sums file while it is being written.
+          $sumLines = @(Get-ChildItem dist -File |
+            Where-Object { $_.Name -ne 'SHA256SUMS.txt' } |
+            Sort-Object Name |
+            ForEach-Object {
+              "$((Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant())  $($_.Name)"
+            })
+          if ($sumLines.Count -ne 3) { throw "Expected MSI + portable zip + README-FIRST in dist, got $($sumLines.Count) files" }
+          $sumLines | Set-Content dist\SHA256SUMS.txt -Encoding utf8
+          Get-ChildItem dist | Format-List Name, Length
+      - name: Smoke test portable zip
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $zip = Resolve-Path "dist\Nuvio-Minimal-Windows-x64-$env:VERSION-portable.zip"
+          $dir = Join-Path $env:RUNNER_TEMP "nuvio-portable-smoke"
+          Expand-Archive $zip -DestinationPath $dir -Force
+          $exe = Get-ChildItem $dir -Recurse -Filter Nuvio.exe | Select-Object -First 1
+          if ($null -eq $exe) { throw "Nuvio.exe not in portable zip" }
+          $app = Start-Process $exe.FullName -PassThru -RedirectStandardOutput "$env:RUNNER_TEMP\nuvio-out.log" -RedirectStandardError "$env:RUNNER_TEMP\nuvio-err.log"
+          try {
+            $deadline = (Get-Date).AddSeconds(120); $seen = $false
+            while ((Get-Date) -lt $deadline) {
+              if ($app.HasExited) { throw "Portable Nuvio exited with code $($app.ExitCode)" }
+              $app.Refresh()
+              # jpackage launcher spawns real app as child Nuvio.exe
+              $win = Get-Process -Name Nuvio -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1
+              if ($null -ne $win) { $seen = $true; break }
+              Start-Sleep -Seconds 2
+            }
+            if (-not $seen) { throw "Portable Nuvio showed no main window within 120s" }
+            Start-Sleep -Seconds 10
+            if ($app.HasExited) { throw "Portable Nuvio exited during smoke test" }
+          } catch {
+            Write-Host "--- processes ---"
+            Get-Process | Where-Object { $_.ProcessName -match 'Nuvio|java' } | Format-List Id,ProcessName,MainWindowHandle,MainWindowTitle,CPU,WorkingSet64
+            Write-Host "--- stdout ---"; Get-Content "$env:RUNNER_TEMP\nuvio-out.log" -ErrorAction SilentlyContinue | Select-Object -Last 50
+            Write-Host "--- stderr ---"; Get-Content "$env:RUNNER_TEMP\nuvio-err.log" -ErrorAction SilentlyContinue | Select-Object -Last 50
+            throw
+          } finally {
+            if (-not $app.HasExited) { & taskkill.exe /PID $app.Id /T /F | Out-Null }
+          }
+      - uses: actions/upload-artifact@v7
+        with:
+          name: nuvio-minimal-windows-x64-${{ env.VERSION }}-${{ env.SHORT_SHA }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 30

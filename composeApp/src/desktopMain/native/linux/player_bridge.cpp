@@ -2343,6 +2343,17 @@ JNIEXPORT jstring JNICALL NP(stringProperty)(JNIEnv *env, jobject, jlong handle,
     return utf8ToJstring(env, mpvGetStr(p->mpv, jstringToUtf8(env, name)));
 }
 
+JNIEXPORT jboolean JNICALL NP(setStringProperty)(JNIEnv *env, jobject, jlong handle, jstring name, jstring value) {
+    Player *p = asPlayer(handle);
+    if (!p || !p->mpv) return JNI_FALSE;
+    std::string propertyName = jstringToUtf8(env, name);
+    if (propertyName.empty()) return JNI_FALSE;
+    std::string propertyValue = jstringToUtf8(env, value);
+    return mpv_set_property_string(p->mpv, propertyName.c_str(), propertyValue.c_str()) >= 0
+               ? JNI_TRUE
+               : JNI_FALSE;
+}
+
 JNIEXPORT jstring JNICALL NP(subtitleTracksJson)(JNIEnv *env, jobject, jlong handle) {
     Player *p = asPlayer(handle);
     if (!p) return utf8ToJstring(env, "[]");

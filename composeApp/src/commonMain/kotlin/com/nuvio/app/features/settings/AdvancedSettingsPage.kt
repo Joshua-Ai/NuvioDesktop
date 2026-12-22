@@ -21,6 +21,7 @@ import com.nuvio.app.isDesktop
 import com.nuvio.app.core.ui.DialogButton
 import com.nuvio.app.core.ui.DialogButtons
 import com.nuvio.app.core.ui.DialogButtonStyle
+import com.nuvio.app.core.ui.Chip
 import com.nuvio.app.core.ui.DialogSurface
 import com.nuvio.app.core.ui.NuvioTokens
 import com.nuvio.app.core.ui.nuvio
@@ -43,6 +44,14 @@ import nuvio.composeapp.generated.resources.settings_advanced_remember_last_prof
 import nuvio.composeapp.generated.resources.settings_advanced_remember_last_profile_description
 import nuvio.composeapp.generated.resources.settings_advanced_section_cache
 import nuvio.composeapp.generated.resources.settings_advanced_section_diagnostics
+import nuvio.composeapp.generated.resources.settings_advanced_section_performance
+import nuvio.composeapp.generated.resources.settings_advanced_performance_mode
+import nuvio.composeapp.generated.resources.settings_advanced_performance_mode_auto_not_detected
+import nuvio.composeapp.generated.resources.settings_advanced_performance_mode_auto_detected
+import nuvio.composeapp.generated.resources.settings_advanced_performance_mode_off
+import nuvio.composeapp.generated.resources.settings_advanced_performance_mode_on
+import nuvio.composeapp.generated.resources.settings_advanced_performance_mode_auto
+import nuvio.composeapp.generated.resources.settings_advanced_performance_mode_description
 import nuvio.composeapp.generated.resources.settings_advanced_section_discord
 import nuvio.composeapp.generated.resources.settings_advanced_section_controller
 import nuvio.composeapp.generated.resources.settings_advanced_section_startup
@@ -143,6 +152,59 @@ internal fun LazyListScope.advancedSettingsContent(
                             useOpenGl = enabled
                         },
                     )
+                }
+            }
+        }
+    }
+    if (PerformanceSettingsRepository.isSupported) {
+        item {
+            val performanceModeFlow = remember {
+                PerformanceSettingsRepository.ensureLoaded()
+                PerformanceSettingsRepository.mode
+            }
+            val performanceMode by performanceModeFlow.collectAsStateWithLifecycle()
+            val autoDetectedLowEnd = remember { PerformanceSettingsRepository.isAutoDetectedLowEnd }
+
+            SettingsSection(
+                title = stringResource(Res.string.settings_advanced_section_performance),
+                isTablet = isTablet,
+            ) {
+                SettingsGroup(isTablet = isTablet) {
+                    SettingsChipRow(
+                        title = stringResource(Res.string.settings_advanced_performance_mode),
+                        description = stringResource(
+                            Res.string.settings_advanced_performance_mode_description,
+                        ),
+                        isTablet = isTablet,
+                        footer = if (performanceMode == PerformanceMode.Auto) {
+                            stringResource(
+                                if (autoDetectedLowEnd) {
+                                    Res.string.settings_advanced_performance_mode_auto_detected
+                                } else {
+                                    Res.string.settings_advanced_performance_mode_auto_not_detected
+                                },
+                            )
+                        } else {
+                            null
+                        },
+                    ) {
+                        PerformanceMode.entries.forEach { mode ->
+                            Chip(
+                                label = stringResource(
+                                    when (mode) {
+                                        PerformanceMode.Auto ->
+                                            Res.string.settings_advanced_performance_mode_auto
+                                        PerformanceMode.On ->
+                                            Res.string.settings_advanced_performance_mode_on
+                                        PerformanceMode.Off ->
+                                            Res.string.settings_advanced_performance_mode_off
+                                    },
+                                ),
+                                selected = performanceMode == mode,
+                                onClick = { PerformanceSettingsRepository.setMode(mode) },
+                            )
+                        }
+                    }
                 }
             }
         }

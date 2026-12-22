@@ -2810,9 +2810,9 @@ static void nuvioMpvWakeup(void *ctx) {
     return result;
 }
 
-- (void)setStringProperty:(const char *)name value:(NSString *)value {
-    if (!_mpv) return;
-    mpv_set_property_string(_mpv, name, (value ?: @"").UTF8String);
+- (BOOL)setStringProperty:(const char *)name value:(NSString *)value {
+    if (!_mpv) return NO;
+    return mpv_set_property_string(_mpv, name, (value ?: @"").UTF8String) >= 0;
 }
 
 - (void)command:(NSArray<NSString *> *)args {
@@ -3823,6 +3823,26 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_stringProperty(
     NSString *value = [player stringProperty:chars fallback:@""];
     env->ReleaseStringUTFChars(name, chars);
     return env->NewStringUTF(value.UTF8String);
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_setStringProperty(
+    JNIEnv *env,
+    jobject /* bridge */,
+    jlong handle,
+    jstring name,
+    jstring value
+) {
+    if (handle == 0 || name == nullptr) return JNI_FALSE;
+    MpvWebPlayer *player = (__bridge MpvWebPlayer *)(void *)(intptr_t)handle;
+    // jstringToString converts from UTF-16 (GetStringUTFChars would yield
+    // Modified UTF-8) and maps a null value to "", matching the other bridges.
+    std::string propertyName = jstringToString(env, name);
+    if (propertyName.empty()) return JNI_FALSE;
+    std::string propertyValue = jstringToString(env, value);
+    BOOL ok = [player setStringProperty:propertyName.c_str()
+                                  value:[NSString stringWithUTF8String:propertyValue.c_str()] ?: @""];
+    return ok ? JNI_TRUE : JNI_FALSE;
 }
 
 extern "C" JNIEXPORT jstring JNICALL

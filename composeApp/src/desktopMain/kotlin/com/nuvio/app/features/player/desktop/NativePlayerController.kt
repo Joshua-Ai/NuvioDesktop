@@ -36,6 +36,7 @@ import com.nuvio.app.features.player.inferForcedSubtitleTrack
 import com.nuvio.app.features.player.resumeStartFraction
 import com.nuvio.app.features.player.subtitleFormatBadgeForCodec
 import com.nuvio.app.features.player.toStorageHexString
+import com.nuvio.app.features.settings.PerformanceSettingsRepository
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.json.Json
@@ -82,6 +83,8 @@ internal class NativePlayerController(
 
         /** Cap on waiting for the previous player's teardown so a hung one cannot block playback. */
         const val TEARDOWN_WAIT_MS = 5_000L
+        const val HWDEC_VERIFY_ATTEMPTS = 20
+        const val HWDEC_VERIFY_POLL_MS = 250L
 
         @Volatile
         var rememberedVolumeLevel: Float = DesktopPlayerVolumeStorage.loadVolumeLevel() ?: 1f
@@ -456,6 +459,8 @@ internal class NativePlayerController(
                             setNowPlayingMetadata(currentNowPlayingTitle, currentNowPlayingSubtitle, currentArtworkUrl)
                         }
                         applyPendingSubtitleSettings()
+                        applyPerformancePlaybackConfig(created)
+                        verifyHwdecOnce(created, pending.decoderPriority)
                     }
                 }.onFailure { error ->
                     log.w(error) { "attach failed source=${pending.sourceUrl.toPlaybackLogKey()}" }
@@ -734,9 +739,9 @@ internal class NativePlayerController(
                 }
             }
             PlayerControlsAction.SeekBack,
-            PlayerControlsAction.KeyboardSeekBack -> fallbackSeekBy(-10_000L)
+            PlayerControlsAction.KeyboardSeekBack -> fallbackSeekBy(-controlsState.skipBackwardSeconds * 1_000L)
             PlayerControlsAction.SeekForward,
-            PlayerControlsAction.KeyboardSeekForward -> fallbackSeekBy(10_000L)
+            PlayerControlsAction.KeyboardSeekForward -> fallbackSeekBy(controlsState.skipForwardSeconds * 1_000L)
             PlayerControlsAction.KeyboardVolumeDown -> adjustFallbackVolume(-10f)
             PlayerControlsAction.KeyboardVolumeUp -> adjustFallbackVolume(10f)
             PlayerControlsAction.PictureInPicture -> togglePictureInPictureFromShortcut()
@@ -803,6 +808,88 @@ internal class NativePlayerController(
         NativePlayerBridge.setVolume(current, level)
         controlsState = controlsState.copy(volumeLevel = level)
         log.d { "applied remembered volume level=$level handle=$current" }
+    }
+
+    /**
+     * Applies the mpv render/cache tier for the current effective
+     * performance mode (see [desktopMpvPlaybackOptions]): profile=fast's
+     * lean options (mitchell scaler override), vd-lavc-threads=2 and the
+     * demuxer caps in performance mode; the spline36 beauty baseline
+     * otherwise. The native bridge only sees hardware probes at create
+     * time, so this makes the tier follow low-end detection / the manual
+     * Auto/On/Off setting instead of unified-memory alone. Applied on
+     * attach; a toggle takes effect on the next playback.
+     */
+    private fun applyPerformancePlaybackConfig(current: Long) {
+        if (handle != current) return
+        val performanceEnabled = runCatching { PerformanceSettingsRepository.isEnabled }
+            .getOrDefault(false)
+        val rejected = synchronized(stateReadLock) {
+            if (handle != current) {
+                emptyList()
+            } else {
+                applyDesktopMpvPlaybackOptions(
+                    handle = current,
+                    performanceEnabled = performanceEnabled,
+                    hostOs = DesktopHostOs.current,
+                    setProperty = NativePlayerBridge::setStringProperty,
+                )
+            }
+        }
+        log.i {
+            "mpv playback config handle=$current performance=$performanceEnabled " +
+                "lowEnd=${runCatching { PerformanceSettingsRepository.isAutoDetectedLowEnd }.getOrDefault(false)}" +
+                if (rejected.isEmpty()) "" else " rejected=${rejected.joinToString(",")}"
+        }
+    }
+
+    /**
+     * One-shot hwdec verification per attach. The Windows bridge pins
+     * `hwdec=d3d11va` pre-init only for RTX, so `hwdec=auto` can negotiate
+     * copy-back decode, which a Surface Go 2 cannot afford at 1080p: poll
+     * `hwdec-current` until the decoder is up and pin zero-copy d3d11va if
+     * it landed on a copy-back/DXVA2 path (Windows only, see
+     * [desktopMpvHwdecNeedsZeroCopyPin]). Software-priority
+     * (decoderPriority == 2) is the user's explicit choice: never pinned.
+     */
+    private fun verifyHwdecOnce(created: Long, decoderPriority: Int) {
+        if (DesktopHostOs.current != DesktopHostOs.WINDOWS || decoderPriority == 2) return
+        Thread({
+            fun readProperty(name: String): String = synchronized(stateReadLock) {
+                if (handle != created) {
+                    ""
+                } else {
+                    runCatching { NativePlayerBridge.stringProperty(created, name) }
+                        .getOrDefault("")
+                        .trim()
+                }
+            }
+            var hwdecCurrent = ""
+            var attempts = 0
+            while (attempts < HWDEC_VERIFY_ATTEMPTS && hwdecCurrent.isBlank()) {
+                if (handle != created || releaseRequested) return@Thread
+                hwdecCurrent = readProperty("hwdec-current")
+                if (hwdecCurrent.isBlank()) {
+                    attempts++
+                    runCatching { Thread.sleep(HWDEC_VERIFY_POLL_MS) }
+                }
+            }
+            if (handle != created || releaseRequested) return@Thread
+            val pinned = desktopMpvHwdecNeedsZeroCopyPin(hwdecCurrent) &&
+                synchronized(stateReadLock) {
+                    handle == created &&
+                        runCatching {
+                            NativePlayerBridge.setStringProperty(created, "hwdec", "d3d11va")
+                        }.getOrDefault(false)
+                }
+            log.i {
+                "hwdec-current=${hwdecCurrent.ifBlank { "unknown" }} handle=$created " +
+                    "zeroCopyPin=$pinned"
+            }
+        }, "nuvio-hwdec-verify").apply {
+            isDaemon = true
+            start()
+        }
     }
 
     private fun fallbackSeekBy(offsetMs: Long) {
@@ -1548,6 +1635,10 @@ private fun PlayerControlsState.toControlsJson(isFullscreen: Boolean, onImageRea
         appendJsonField("holdToSpeedEnabled", holdToSpeedEnabled)
         append(',')
         appendJsonField("holdToSpeedValue", holdToSpeedValue)
+        append(',')
+        appendJsonField("skipBackwardSeconds", skipBackwardSeconds)
+        append(',')
+        appendJsonField("skipForwardSeconds", skipForwardSeconds)
         append(',')
         appendJsonField("isFullscreen", isFullscreen)
         append(',')

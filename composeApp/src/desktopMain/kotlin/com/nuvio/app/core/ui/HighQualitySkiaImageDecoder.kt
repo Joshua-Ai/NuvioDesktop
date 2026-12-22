@@ -10,6 +10,8 @@ import coil3.fetch.SourceFetchResult
 import coil3.request.Options
 import coil3.request.maxBitmapSize
 import coil3.size.Precision
+import com.nuvio.app.core.perf.PerformanceCaps
+import com.nuvio.app.features.settings.PerformanceSettingsRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.withContext
@@ -22,9 +24,17 @@ import org.jetbrains.skia.MipmapMode
 import org.jetbrains.skia.Rect as SkiaRect
 
 // Cap concurrent CPU raster decodes + mipmap builds while leaving 2 cores free for UI/GPU rendering.
+// Performance mode tightens this to 2 regardless of core count so a poster
+// burst cannot saturate a low-end CPU; decode size/quality is unchanged.
+// Chosen per decode so toggling performance mode applies without a restart.
 @OptIn(ExperimentalCoroutinesApi::class)
 private val DesktopSkiaDecodeDispatcher = Dispatchers.IO.limitedParallelism(
     (Runtime.getRuntime().availableProcessors() - 2).coerceIn(2, 8),
+)
+
+@OptIn(ExperimentalCoroutinesApi::class)
+private val PerformanceSkiaDecodeDispatcher = Dispatchers.IO.limitedParallelism(
+    PerformanceCaps.PerformanceImageDecodeParallelism,
 )
 
 /**
@@ -37,7 +47,13 @@ internal class HighQualitySkiaImageDecoder(
     private val options: Options,
 ) : Decoder {
 
-    override suspend fun decode(): DecodeResult? = withContext(DesktopSkiaDecodeDispatcher) {
+    override suspend fun decode(): DecodeResult? = withContext(
+        if (PerformanceSettingsRepository.isEnabled) {
+            PerformanceSkiaDecodeDispatcher
+        } else {
+            DesktopSkiaDecodeDispatcher
+        },
+    ) {
         val bytes = source.source().use { it.readByteArray() }
         if (bytes.isEmpty()) return@withContext null
 

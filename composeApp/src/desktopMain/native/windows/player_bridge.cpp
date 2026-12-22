@@ -1248,6 +1248,10 @@ public:
         return stringProperty(name, "");
     }
 
+    bool setMpvStringProperty(const char *name, const std::string &value) {
+        return setStringProperty(name, value);
+    }
+
     std::string audioTracksJson() {
         return tracksJsonForType("audio");
     }
@@ -2311,10 +2315,10 @@ private:
         return result;
     }
 
-    void setStringProperty(const char *name, const std::string &value) {
+    bool setStringProperty(const char *name, const std::string &value) {
         std::lock_guard<std::mutex> lock(mpvMutex);
-        if (!mpv) return;
-        mpvApi().setPropertyString(mpv, name, value.c_str());
+        if (!mpv) return false;
+        return mpvApi().setPropertyString(mpv, name, value.c_str()) >= 0;
     }
 
     void command(const std::vector<std::string> &args) {
@@ -3104,6 +3108,18 @@ extern "C" JNIEXPORT jstring JNICALL
 Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_stringProperty(JNIEnv *env, jobject, jlong handle, jstring name) {
     auto player = playerFromHandle(handle);
     return newJavaStringUtf8(env, player ? player->mpvStringProperty(jstringToUtf8(env, name).c_str()) : "");
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_setStringProperty(JNIEnv *env, jobject, jlong handle, jstring name, jstring value) {
+    auto player = playerFromHandle(handle);
+    if (!player) return JNI_FALSE;
+    // Named locals so the c_str() lifetimes are obvious; jstringToUtf8 maps
+    // null name/value to "", which mpv rejects for the name.
+    std::string propertyName = jstringToUtf8(env, name);
+    if (propertyName.empty()) return JNI_FALSE;
+    std::string propertyValue = jstringToUtf8(env, value);
+    return player->setMpvStringProperty(propertyName.c_str(), propertyValue) ? JNI_TRUE : JNI_FALSE;
 }
 
 extern "C" JNIEXPORT jstring JNICALL

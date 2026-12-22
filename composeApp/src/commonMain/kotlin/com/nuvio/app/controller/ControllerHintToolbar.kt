@@ -251,7 +251,7 @@ internal fun buildContextHints(
         }
 
         ControllerScreenType.Player -> listOf(
-            ControllerHintItem(XboxGlyph.LB_RB, "Seek 10s"),
+            ControllerHintItem(XboxGlyph.LB_RB, "Seek"),
             ControllerHintItem(XboxGlyph.X, "Audio"),
             ControllerHintItem(XboxGlyph.Y, "Subtitles"),
             ControllerHintItem(XboxGlyph.Menu, "Episodes / Info"),

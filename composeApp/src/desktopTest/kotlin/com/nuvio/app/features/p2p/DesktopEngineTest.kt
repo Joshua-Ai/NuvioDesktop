@@ -39,7 +39,9 @@ class DesktopEngineTest {
         )
 
         assertEquals(0, uploading.streamInactivityTimeoutMilliseconds)
-        assertEquals(NuvioUploadMode.Unlimited, uploading.uploadMode)
+        assertEquals(NuvioUploadMode.Limited, uploading.uploadMode)
+        assertEquals(DefaultP2pUploadLimitBytesPerSecond, uploading.uploadLimitBytesPerSecond)
+        assertEquals(0L, downloadOnly.uploadLimitBytesPerSecond)
         assertEquals(NuvioTorrentProfile.Fast, uploading.torrentProfile)
         assertEquals(P2pCacheSize.GB_5.bytes, uploading.diskCacheCapacityBytes)
         assertEquals(NuvioUploadMode.Disabled, downloadOnly.uploadMode)
@@ -47,6 +49,22 @@ class DesktopEngineTest {
         assertEquals(0L, downloadOnly.diskCacheCapacityBytes)
         assertEquals(NuvioStorageMode.Disk, uploading.storageMode)
         assertEquals(NuvioStorageMode.Disk, downloadOnly.storageMode)
+    }
+
+    @Test
+    fun performanceModeHalvesUploadCap() {
+        val config = buildNuvioEngineConfig(
+            stateDirectory = File("state"),
+            cacheDirectory = File("cache"),
+            uploadEnabled = true,
+            torrentProfile = P2pTorrentProfile.BALANCED,
+            cacheSize = P2pCacheSize.GB_5,
+            memoryStorageCapacityBytes = MinP2pMemoryStorageBytes,
+            performanceMode = true,
+        )
+        assertEquals(NuvioUploadMode.Limited, config.uploadMode)
+        assertEquals(PerfP2pUploadLimitBytesPerSecond, config.uploadLimitBytesPerSecond)
+        assertEquals(512L * 1024L, config.uploadLimitBytesPerSecond)
     }
 
     @Test

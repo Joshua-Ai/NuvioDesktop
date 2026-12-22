@@ -562,7 +562,10 @@ fun runtimeConfigBoolean(key: String, default: Boolean): Boolean =
 
 val generateRuntimeConfigs = tasks.register<GenerateRuntimeConfigsTask>("generateRuntimeConfigs") {
     outputDir.set(generatedRuntimeConfigDir)
-    localPropertiesFile.set(rootProject.layout.projectDirectory.file("local.properties"))
+    // Only set when present: @Optional does not excuse a set-but-missing
+    // @InputFile on Gradle 9 (CI has no local.properties).
+    rootProject.layout.projectDirectory.file("local.properties").asFile
+        .takeIf { it.exists() }?.let { localPropertiesFile.set(it) }
     appVersionName.set(releaseAppVersionName)
     appVersionCode.set(releaseAppVersionCode)
     desktopAppVersionName.set(desktopReleaseVersionName)
@@ -998,6 +1001,11 @@ abstract class DownloadUsenetEngineTask : DefaultTask() {
     fun download() {
         val binary = outputFile.get().asFile
         binary.parentFile.mkdirs()
+        fun shaOf(f: File) = MessageDigest.getInstance("SHA-256").digest(f.readBytes())
+            .joinToString("") { "%02x".format(it) }
+        if (binary.isFile && shaOf(binary) == sha256.get()) return
+        val seed = File(System.getProperty("user.home"), ".cache/nuvio-usenet/${binary.name}")
+        if (seed.isFile && shaOf(seed) == sha256.get()) { seed.copyTo(binary, overwrite = true); binary.setExecutable(true, false); return }
         val partial = File(binary.path + ".part")
         val source = URI(url.get())
         try {
@@ -1137,6 +1145,11 @@ abstract class DownloadAudioSyncRuntimeTask : DefaultTask() {
     fun download() {
         val aar = outputFile.get().asFile
         aar.parentFile.mkdirs()
+        fun shaOf(f: File) = MessageDigest.getInstance("SHA-256")
+            .digest(f.readBytes()).joinToString("") { "%02x".format(it) }
+        if (aar.isFile && shaOf(aar) == sha256.get()) return
+        val seed = File(System.getProperty("user.home"), ".cache/nuvio-sherpa/${fileName.get()}")
+        if (seed.isFile && shaOf(seed) == sha256.get()) { seed.copyTo(aar, overwrite = true); return }
         val partial = File(aar.path + ".part")
         val url = URI("https://github.com/k2-fsa/sherpa-onnx/releases/download/v${version.get()}/${fileName.get()}")
         try {

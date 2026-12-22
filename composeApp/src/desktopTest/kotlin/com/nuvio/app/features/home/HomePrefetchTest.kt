@@ -8,6 +8,8 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.unit.dp
 import com.nuvio.app.core.ui.NuvioReorderableLazyColumn
+import com.nuvio.app.features.settings.PerformanceMode
+import com.nuvio.app.features.settings.PerformanceSettingsRepository
 import org.junit.Rule
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -18,6 +20,9 @@ class HomePrefetchTest {
 
     @Test
     fun preparesTheNextRowWithoutMeasuringTheWholeList() {
+        // CI runners can trip Auto low-end detection, which shrinks the
+        // cache window; this test asserts the normal window.
+        PerformanceSettingsRepository.setMode(PerformanceMode.Off)
         val state = LazyListState()
         val measured = mutableSetOf<Int>()
         compose.setContent {
@@ -34,7 +39,14 @@ class HomePrefetchTest {
                 }
             }
         }
-        compose.mainClock.advanceTimeBy(500)
+        compose.mainClock.autoAdvance = true
+        // Prefetch runs from a frame-waiting coroutine; wait on the
+        // condition instead of a fixed clock advance (flaky on CI).
+        compose.waitUntil(timeoutMillis = 5_000) { 2 in measured }
+        repeat(3) {
+            compose.mainClock.advanceTimeByFrame()
+            compose.waitForIdle()
+        }
         compose.runOnIdle {
             assertEquals(listOf(0, 1), state.layoutInfo.visibleItemsInfo.map { it.index })
             assertTrue(2 in measured, "Measured rows: $measured")

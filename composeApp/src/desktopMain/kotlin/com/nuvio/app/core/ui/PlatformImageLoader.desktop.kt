@@ -12,6 +12,8 @@ import coil3.network.NetworkHeaders
 import coil3.network.NetworkRequest
 import coil3.network.NetworkResponse
 import coil3.network.NetworkResponseBody
+import com.nuvio.app.core.perf.PerformanceCaps
+import com.nuvio.app.features.settings.PerformanceSettingsRepository
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
@@ -34,20 +36,42 @@ import okio.BufferedSource
 import okio.FileSystem
 import okio.Path
 
-private const val ImageMemoryCacheBytes = 256L * 1024 * 1024
-private const val ImageDiskCacheBytes = 512L * 1024 * 1024
+// Cache/concurrency caps live in PerformanceCaps: performance mode halves
+// the memory cache and tightens request concurrency, but keeps the disk
+// cache at full size so posters are not re-downloaded/re-decoded (beauty
+// and scroll smoothness preserved). Read once when the loader/client is
+// built, so toggling performance mode applies the new caps on next launch.
 
 internal actual val platformProvidesImageLoader: Boolean = false
 
 private val DesktopImageOkHttpClient: OkHttpClient by lazy {
+    val performanceMode = PerformanceSettingsRepository.isEnabled
     OkHttpClient.Builder()
         .dispatcher(
             Dispatcher().apply {
-                maxRequests = 64
-                maxRequestsPerHost = 16
+                maxRequests = if (performanceMode) {
+                    PerformanceCaps.PerformanceImageMaxRequests
+                } else {
+                    PerformanceCaps.ImageMaxRequests
+                }
+                maxRequestsPerHost = if (performanceMode) {
+                    PerformanceCaps.PerformanceImageMaxRequestsPerHost
+                } else {
+                    PerformanceCaps.ImageMaxRequestsPerHost
+                }
             },
         )
-        .connectionPool(ConnectionPool(16, 5, TimeUnit.MINUTES))
+        .connectionPool(
+            ConnectionPool(
+                if (performanceMode) {
+                    PerformanceCaps.PerformanceImageConnectionPoolSize
+                } else {
+                    PerformanceCaps.ImageConnectionPoolSize
+                },
+                5,
+                TimeUnit.MINUTES,
+            ),
+        )
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(15, TimeUnit.SECONDS)
         .writeTimeout(10, TimeUnit.SECONDS)
@@ -155,12 +179,14 @@ internal actual fun ImageLoader.Builder.configurePlatformImageLoader(): ImageLoa
     // continuously composite dozens of transitioning image layers on top of scroll frames.
     return crossfade(false).memoryCache {
         MemoryCache.Builder()
-            .maxSizeBytes(ImageMemoryCacheBytes)
+            .maxSizeBytes(
+                PerformanceCaps.imageMemoryCacheBytes(PerformanceSettingsRepository.isEnabled),
+            )
             .build()
     }.diskCache {
         DiskCache.Builder()
             .directory(FileSystem.SYSTEM_TEMPORARY_DIRECTORY / "coil3_desktop_image_cache")
-            .maxSizeBytes(ImageDiskCacheBytes)
+            .maxSizeBytes(PerformanceCaps.ImageDiskCacheBytes)
             .build()
     }
 }

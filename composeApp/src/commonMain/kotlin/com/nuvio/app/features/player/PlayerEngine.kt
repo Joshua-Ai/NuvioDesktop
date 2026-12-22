@@ -141,6 +141,8 @@ data class PlayerControlsState(
     val playbackSpeedLabel: String = "1x",
     val holdToSpeedEnabled: Boolean = true,
     val holdToSpeedValue: Float? = 2f,
+    val skipBackwardSeconds: Int = PLAYER_SKIP_SECONDS_DEFAULT,
+    val skipForwardSeconds: Int = PLAYER_SKIP_SECONDS_DEFAULT,
     val volumeLevel: Float? = null,
     val subtitlesLabel: String = "Subs",
     val audioLabel: String = "Audio",

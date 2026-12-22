@@ -347,6 +347,8 @@ internal fun PlayerScreenRuntime.RenderPlayerRuntimeUi(
         playbackSpeedLabel = formatPlaybackSpeedLabel(playbackSnapshot.playbackSpeed),
         holdToSpeedEnabled = playerSettingsUiState.holdToSpeedEnabled && !partyControls.synced,
         holdToSpeedValue = playerSettingsUiState.holdToSpeedValue,
+        skipBackwardSeconds = playerSettingsUiState.skipBackwardSeconds,
+        skipForwardSeconds = playerSettingsUiState.skipForwardSeconds,
         subtitlesLabel = stringResource(Res.string.compose_player_subs),
         audioLabel = stringResource(Res.string.compose_player_audio),
         sourcesLabel = stringResource(Res.string.compose_player_sources),
@@ -869,8 +871,10 @@ private fun PlayerScreenRuntime.RenderPlayerControls(
             },
             partyActive = partyActive,
             onTogglePlayback = { togglePlayback() },
-            onSeekBack = { seekBy(-10_000L) },
-            onSeekForward = { seekBy(10_000L) },
+            skipBackwardSeconds = playerSettingsUiState.skipBackwardSeconds,
+            skipForwardSeconds = playerSettingsUiState.skipForwardSeconds,
+            onSeekBack = { seekBy(-playerSettingsUiState.skipBackwardSeconds * 1_000L) },
+            onSeekForward = { seekBy(playerSettingsUiState.skipForwardSeconds * 1_000L) },
             onResizeModeClick = { cycleResizeMode() },
             onSpeedClick = { cyclePlaybackSpeed() },
             onSubtitleClick = {
@@ -1045,10 +1049,14 @@ private fun PlayerScreenRuntime.handlePlayerControlsAction(action: PlayerControl
         PlayerControlsAction.Back -> requestBack()
         PlayerControlsAction.TogglePlayback -> return toggleFromNativeControls()
         PlayerControlsAction.KeyboardTogglePlayback -> return toggleFromNativeControls(revealControls = false)
-        PlayerControlsAction.SeekBack -> return seekFromNativeControls(-10_000L)
-        PlayerControlsAction.KeyboardSeekBack -> return seekFromNativeControls(-10_000L, revealControls = false)
-        PlayerControlsAction.SeekForward -> return seekFromNativeControls(10_000L)
-        PlayerControlsAction.KeyboardSeekForward -> return seekFromNativeControls(10_000L, revealControls = false)
+        PlayerControlsAction.SeekBack ->
+            return seekFromNativeControls(-playerSettingsUiState.skipBackwardSeconds * 1_000L)
+        PlayerControlsAction.KeyboardSeekBack ->
+            return seekFromNativeControls(-playerSettingsUiState.skipBackwardSeconds * 1_000L, revealControls = false)
+        PlayerControlsAction.SeekForward ->
+            return seekFromNativeControls(playerSettingsUiState.skipForwardSeconds * 1_000L)
+        PlayerControlsAction.KeyboardSeekForward ->
+            return seekFromNativeControls(playerSettingsUiState.skipForwardSeconds * 1_000L, revealControls = false)
         PlayerControlsAction.KeyboardVolumeDown,
         PlayerControlsAction.KeyboardVolumeUp -> {
             return false
@@ -1394,8 +1402,8 @@ private const val PLAYER_VOLUME_STEP = 0.05f
  */
 internal fun PlayerScreenRuntime.handlePlayerControllerCommand(command: PlayerCommand): Boolean =
     when (command) {
-        PlayerCommand.SeekBack -> seekPlayerBy(-10_000L)
-        PlayerCommand.SeekForward -> seekPlayerBy(10_000L)
+        PlayerCommand.SeekBack -> seekPlayerBy(-playerSettingsUiState.skipBackwardSeconds * 1_000L)
+        PlayerCommand.SeekForward -> seekPlayerBy(playerSettingsUiState.skipForwardSeconds * 1_000L)
         PlayerCommand.VolumeUp -> adjustPlayerVolume(PLAYER_VOLUME_STEP)
         PlayerCommand.VolumeDown -> adjustPlayerVolume(-PLAYER_VOLUME_STEP)
         PlayerCommand.TogglePlayback -> {
@@ -1431,7 +1439,7 @@ internal fun PlayerScreenRuntime.handlePlayerControllerCommand(command: PlayerCo
         }
     }
 
-/** Seeks through the current engine, showing the same +/-10s feedback as the keyboard shortcut. */
+/** Seeks through the current engine, showing the same skip feedback as the keyboard shortcut. */
 private fun PlayerScreenRuntime.seekPlayerBy(offsetMs: Long): Boolean {
     if (isPartySynced) {
         seekBy(offsetMs)

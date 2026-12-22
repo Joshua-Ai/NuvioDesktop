@@ -14,12 +14,15 @@ import coil3.PlatformContext
 import coil3.SingletonImageLoader
 import coil3.compose.LocalPlatformContext
 import coil3.request.ImageRequest
+import com.nuvio.app.core.perf.PerformanceCaps
+import com.nuvio.app.core.perf.PlaybackWorkGate
 import com.nuvio.app.core.poster.CustomPosterFallbackInterceptor
 import com.nuvio.app.core.ui.AnimatedArtworkMode
 import com.nuvio.app.core.ui.NuvioShelfSection
 import com.nuvio.app.core.ui.NuvioViewAllPillSize
 import com.nuvio.app.core.ui.applyDesktopCardPrefetchOptions
 import com.nuvio.app.core.ui.rememberPosterCardStyleUiState
+import com.nuvio.app.features.settings.PerformanceSettingsRepository
 import com.nuvio.app.isDesktop
 import com.nuvio.app.features.home.HomeCatalogSection
 import com.nuvio.app.features.home.MetaPreview
@@ -103,7 +106,12 @@ private fun HomeCatalogRowSectionContent(
                         platformContext = platformContext,
                         items = entries,
                         startIndex = lastVisible + 1,
-                        endIndexExclusive = lastVisible + DesktopRowPrefetchAheadCount + 1,
+                        // Performance mode prefetches fewer posters ahead:
+                        // same look, smaller decode/network bursts.
+                        endIndexExclusive = lastVisible +
+                            PerformanceCaps.posterPrefetchAheadCount(
+                                PerformanceSettingsRepository.isEnabled,
+                            ) + 1,
                         isLandscapeMode = isLandscapeMode,
                         alwaysShowLandscapeClearlogo = alwaysShowLandscapeClearlogo,
                         animated = animatedPrefetch,
@@ -140,7 +148,6 @@ private fun HomeCatalogRowSectionContent(
     }
 }
 
-private const val DesktopRowPrefetchAheadCount = 6
 private const val DesktopRowPrefetchSettleDelayMs = 60L
 private const val DesktopPrefetchedKeyCapacity = 200
 
@@ -159,6 +166,10 @@ internal fun prefetchDesktopPosterItems(
     animated: Boolean,
 ) {
     if (!isDesktop || items.isEmpty()) return
+    // Speculative work only: in performance mode it waits out playback
+    // instead of competing with it. The next visible-range change after
+    // playback re-triggers prefetch, so nothing is lost.
+    if (PlaybackWorkGate.shouldDeferNonessentialWork) return
     val start = startIndex.coerceIn(0, items.size)
     val end = endIndexExclusive.coerceIn(start, items.size)
     if (start >= end) return

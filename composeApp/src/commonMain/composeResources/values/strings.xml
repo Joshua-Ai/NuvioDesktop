@@ -479,6 +479,8 @@
     <string name="compose_player_resize_stretch">Stretch</string>
     <string name="compose_player_resize_zoom">Zoom</string>
     <string name="compose_player_seek_back_10">Seek backward 10 seconds</string>
+    <string name="compose_player_seek_back_seconds">Seek backward %1$d seconds</string>
+    <string name="compose_player_seek_forward_seconds">Seek forward %1$d seconds</string>
     <string name="compose_player_seek_delta_backward">-%1$ds</string>
     <string name="compose_player_seek_delta_forward">+%1$ds</string>
     <string name="compose_player_seek_feedback_backward">-%1$ds</string>
@@ -575,6 +577,14 @@
     <string name="settings_advanced_section_window_behavior">WINDOW BEHAVIOR</string>
     <string name="settings_advanced_section_windows_graphics">WINDOWS GRAPHICS</string>
     <string name="settings_advanced_section_diagnostics">DIAGNOSTICS</string>
+    <string name="settings_advanced_section_performance">PERFORMANCE</string>
+    <string name="settings_advanced_performance_mode">Performance mode</string>
+    <string name="settings_advanced_performance_mode_description">Cheaper playback rendering, smaller playback cache and a lower torrent upload cap for low-end devices like the Surface Go. Auto turns it on when this device looks low-end. Applies from the next playback.</string>
+    <string name="settings_advanced_performance_mode_auto">Auto</string>
+    <string name="settings_advanced_performance_mode_on">On</string>
+    <string name="settings_advanced_performance_mode_off">Off</string>
+    <string name="settings_advanced_performance_mode_auto_detected">Auto: this device looks low-end, so performance mode is on.</string>
+    <string name="settings_advanced_performance_mode_auto_not_detected">Auto: this device does not look low-end, so performance mode is off.</string>
     <string name="settings_advanced_section_discord">DISCORD</string>
     <string name="settings_advanced_section_controller">CONTROLLER</string>
     <string name="settings_advanced_section_cache">CACHE</string>
@@ -1216,6 +1226,10 @@
     <string name="settings_playback_hold_speed">Hold Speed</string>
     <string name="settings_playback_hold_to_speed">Hold To Speed</string>
     <string name="settings_playback_hold_to_speed_description">Long-press anywhere on the player surface to temporarily boost playback speed.</string>
+    <string name="settings_playback_skip_backward">Skip Backward</string>
+    <string name="settings_playback_skip_forward">Skip Forward</string>
+    <string name="settings_playback_skip_seconds_value">%1$d seconds</string>
+    <string name="settings_playback_skip_description">Used by the skip buttons, double-tap seek and arrow keys.</string>
     <string name="settings_playback_touch_gestures">Touch Gestures</string>
     <string name="settings_playback_touch_gestures_description">Allow swipes and double-taps on the player surface to seek, adjust brightness, or adjust volume.</string>
     <string name="settings_playback_invalid_regex_pattern">Invalid regex pattern</string>
