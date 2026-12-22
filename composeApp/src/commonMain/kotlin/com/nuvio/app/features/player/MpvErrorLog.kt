@@ -44,8 +44,10 @@ internal class MpvErrorLog {
 
     @Synchronized
     fun onLog(prefix: String, level: Int, text: String) {
-        val isHttp = MPV_HTTP_ERROR_REGEX.containsMatchIn(text)
+        // Level gate first: above-info lines (capture/env only) must not pay
+        // regex work on the mpv event thread just to be discarded.
         if (level > MPV_LOG_LEVEL_INFO) return
+        val isHttp = MPV_HTTP_ERROR_REGEX.containsMatchIn(text)
         if (MPV_DEPRECATION_REGEX.containsMatchIn(text)) return
         val isInfo = level > MPV_LOG_LEVEL_WARN
         if (isInfo && !mpvInfoLineIsUseful(text)) return

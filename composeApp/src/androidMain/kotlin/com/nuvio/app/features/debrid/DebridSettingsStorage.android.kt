@@ -165,6 +165,13 @@ actual object DebridSettingsStorage {
             ?.apply()
     }
 
+    actual fun removeProfile(profileId: Int) {
+        val keys = syncKeys() + DebridProviders.all().map { pendingDeviceAuthorizationKey(it.id) }
+        preferences?.edit()?.apply {
+            keys.forEach { remove(ProfileScopedKey.of(it, profileId)) }
+        }?.apply()
+    }
+
     private fun loadBoolean(key: String): Boolean? =
         preferences?.let { sharedPreferences ->
             val scopedKey = ProfileScopedKey.of(key)

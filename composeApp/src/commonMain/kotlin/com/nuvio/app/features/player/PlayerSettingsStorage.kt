@@ -31,8 +31,44 @@ internal expect object PlayerSettingsStorage {
     fun saveHoldToSpeedEnabled(enabled: Boolean)
     fun loadHoldToSpeedValue(): Float?
     fun saveHoldToSpeedValue(speed: Float)
+    fun loadSkipBackwardSeconds(): Int?
+    fun saveSkipBackwardSeconds(seconds: Int)
+    fun loadSkipForwardSeconds(): Int?
+    fun saveSkipForwardSeconds(seconds: Int)
+    fun loadShowPlayerTitleLogo(): Boolean?
+    fun saveShowPlayerTitleLogo(enabled: Boolean)
+    fun loadPlayerControlGlassEnabled(): Boolean?
+    fun savePlayerControlGlassEnabled(enabled: Boolean)
+    fun loadShowSkipButtons(): Boolean?
+    fun saveShowSkipButtons(enabled: Boolean)
+    fun loadShowEndTime(): Boolean?
+    fun saveShowEndTime(enabled: Boolean)
+    fun loadToolbarLayout(): String?
+    fun saveToolbarLayout(layout: String)
+    fun loadLegacyBottomButtons(): String?
+    fun saveLegacyBottomButtons(layout: String)
+    fun loadLegacyTopButtons(): String?
+    fun saveLegacyTopButtons(layout: String)
+    fun loadSkipIntroOffsetSeconds(): Int?
+    fun saveSkipIntroOffsetSeconds(seconds: Int)
+    fun loadPrivateViewingEnabled(): Boolean?
+    fun savePrivateViewingEnabled(enabled: Boolean)
+    fun loadSeekThumbnailsEnabled(): Boolean?
+    fun saveSeekThumbnailsEnabled(enabled: Boolean)
+    fun loadMovieRecommendationsEnabled(): Boolean?
+    fun saveMovieRecommendationsEnabled(enabled: Boolean)
     fun loadTouchGesturesEnabled(): Boolean?
     fun saveTouchGesturesEnabled(enabled: Boolean)
+    fun loadSwipeToSeekEnabled(): Boolean?
+    fun saveSwipeToSeekEnabled(enabled: Boolean)
+    fun loadLiftSubtitlesWithControls(): Boolean?
+    fun saveLiftSubtitlesWithControls(enabled: Boolean)
+    fun loadAutoShowSubtitlesOnRewindEnabled(): Boolean?
+    fun saveAutoShowSubtitlesOnRewindEnabled(enabled: Boolean)
+    fun loadAutoShowSubtitlesOnMuteEnabled(): Boolean?
+    fun saveAutoShowSubtitlesOnMuteEnabled(enabled: Boolean)
+    fun loadLastVideoZoom(): String?
+    fun saveLastVideoZoom(payload: String?)
     fun loadExternalPlayerEnabled(): Boolean?
     fun saveExternalPlayerEnabled(enabled: Boolean)
     fun loadExternalPlayerForwardSubtitles(): Boolean?
@@ -113,6 +149,8 @@ internal expect object PlayerSettingsStorage {
     fun saveMapDV7ToHevc(enabled: Boolean)
     fun loadTunnelingEnabled(): Boolean?
     fun saveTunnelingEnabled(enabled: Boolean)
+    fun loadAndroidAudioPassthroughEnabled(): Boolean?
+    fun saveAndroidAudioPassthroughEnabled(enabled: Boolean)
     fun loadExoNativeMemoryEnabled(): Boolean?
     fun saveExoNativeMemoryEnabled(enabled: Boolean)
     fun loadVodCacheEnabled(): Boolean?
@@ -157,6 +195,13 @@ internal expect object PlayerSettingsStorage {
     fun saveAutoSkipSegmentTypes(segmentTypes: Set<String>)
     fun loadAnimeSkipEnabled(): Boolean?
     fun saveAnimeSkipEnabled(enabled: Boolean)
+    fun loadAnimePresetIndex(): Int?
+    fun saveAnimePresetIndex(index: Int)
+    // Device-local like the preset (Enhanced): never in sync/config payloads.
+    fun loadAnimeAllMedia(): Boolean?
+    fun saveAnimeAllMedia(enabled: Boolean)
+    fun loadMiniPlayerEnabled(): Boolean?
+    fun saveMiniPlayerEnabled(enabled: Boolean)
     fun loadAnimeSkipClientId(): String?
     fun saveAnimeSkipClientId(clientId: String)
 

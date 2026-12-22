@@ -79,9 +79,12 @@ class HomeScreenTest {
     }
 
     @Test
-    fun `home trakt continue watching candidate limits match TV`() {
+    fun `home continue watching candidate limits are budgeted`() {
         assertEquals(300, HomeContinueWatchingMaxRecentProgressItems)
-        assertEquals(32, HomeNextUpInitialResolutionLimit)
+        assertEquals(16, HomeNextUpInitialResolutionLimit)
+        assertEquals(8, HomeNextUpInitialResolutionLimitPerformanceMode)
+        assertEquals(48, HomeNextUpResolutionBudget)
+        assertEquals(24, HomeNextUpResolutionBudgetPerformanceMode)
     }
 
     @Test
@@ -91,9 +94,35 @@ class HomeScreenTest {
         val plan = planHomeNextUpResolutionCandidates(candidates)
 
         assertEquals(HomeNextUpInitialResolutionLimit, plan.initialCandidates.size)
-        assertEquals(3, plan.deferredCandidates.size)
+        assertEquals(35 - HomeNextUpInitialResolutionLimit, plan.deferredCandidates.size)
         assertEquals("show-1", plan.initialCandidates.first().content.id)
-        assertEquals("show-33", plan.deferredCandidates.first().content.id)
+        assertEquals(
+            "show-${HomeNextUpInitialResolutionLimit + 1}",
+            plan.deferredCandidates.first().content.id,
+        )
+    }
+
+    @Test
+    fun `home next up resolution stops at the total budget`() {
+        val candidates = (1..100).map { index -> completedSeriesCandidate(index) }
+
+        val plan = planHomeNextUpResolutionCandidates(candidates)
+        assertEquals(HomeNextUpResolutionBudget, plan.initialCandidates.size + plan.deferredCandidates.size)
+        assertEquals("show-$HomeNextUpResolutionBudget", plan.deferredCandidates.last().content.id)
+
+        val performancePlan = planHomeNextUpResolutionCandidates(
+            candidates = candidates,
+            initialLimit = HomeNextUpInitialResolutionLimitPerformanceMode,
+            totalBudget = HomeNextUpResolutionBudgetPerformanceMode,
+        )
+        assertEquals(
+            HomeNextUpInitialResolutionLimitPerformanceMode,
+            performancePlan.initialCandidates.size,
+        )
+        assertEquals(
+            HomeNextUpResolutionBudgetPerformanceMode,
+            performancePlan.initialCandidates.size + performancePlan.deferredCandidates.size,
+        )
     }
 
     @Test

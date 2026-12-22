@@ -60,6 +60,7 @@ import com.nuvio.app.core.ui.accentBrush
 import com.nuvio.app.core.ui.appTheme
 import com.nuvio.app.core.ui.nuvio
 import nuvio.composeapp.generated.resources.Res
+import nuvio.composeapp.generated.resources.action_cancel
 import nuvio.composeapp.generated.resources.action_close
 import nuvio.composeapp.generated.resources.action_continue
 import nuvio.composeapp.generated.resources.action_install
@@ -118,6 +119,7 @@ fun AppUpdaterHost(
                     state = state,
                     update = availableUpdate,
                     onDownload = controller::downloadUpdate,
+                    onCancelDownload = controller::cancelDownload,
                     onInstall = controller::installDownloadedUpdate,
                     onShowReleaseNotes = { showReleaseNotes = true },
                     onDismiss = controller::dismissDialog,
@@ -161,6 +163,7 @@ private fun AppUpdateBanner(
     state: AppUpdaterUiState,
     update: AppUpdate,
     onDownload: () -> Unit,
+    onCancelDownload: () -> Unit,
     onInstall: () -> Unit,
     onShowReleaseNotes: () -> Unit,
     onDismiss: () -> Unit,
@@ -270,10 +273,23 @@ private fun AppUpdateBanner(
                 )
             }
 
+            if (state.isDownloading) {
+                // A slow/stalled download must be escapable without
+                // killing the app (the call deadline is minutes away).
+                Button(
+                    onClick = onCancelDownload,
+                    modifier = Modifier.heightIn(min = 40.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                ) {
+                    Text(stringResource(Res.string.action_cancel))
+                }
+            }
+
             if (!state.isDownloading && !debugTestComplete) {
                 Button(
                     onClick = if (state.downloadedUpdatePath != null) onInstall else onDownload,
-                    enabled = state.downloadedUpdatePath != null || state.isUpdateAvailable,
+                    enabled = !state.isInstalling &&
+                        (state.downloadedUpdatePath != null || state.isUpdateAvailable),
                     modifier = Modifier.heightIn(min = 40.dp),
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                 ) {

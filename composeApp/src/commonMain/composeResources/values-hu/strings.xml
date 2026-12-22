@@ -1281,7 +1281,7 @@
     <string name="settings_playback_threshold_mode_percentage">Százalék</string>
     <string name="settings_playback_threshold_percentage">Küszöbérték (%)</string>
     <string name="settings_playback_threshold_percentage_description">Tartalék megoldás, ha nincs outró időbélyeg.</string>
-    <string name="settings_playback_threshold_percentage_value">%1$s%</string>
+    <string name="settings_playback_threshold_percentage_value">%1$s%%</string>
     <string name="settings_playback_timeout_instant">Azonnali</string>
     <string name="settings_playback_timeout_seconds">%1$ss</string>
     <string name="settings_playback_timeout_unlimited">Korlátlan</string>
@@ -1781,7 +1781,7 @@
     <string name="streams_no_direct_link">Nem érhető el közvetlen streamlink</string>
     <string name="streams_no_metadata">Nem érhetők el metaadatok</string>
     <string name="streams_refresh">Streamek frissítése</string>
-    <string name="streams_resume_from_percent">Folytatás innen: %1$d%</string>
+    <string name="streams_resume_from_percent">Folytatás innen: %1$d%%</string>
     <string name="streams_resume_from_time">Folytatás innen: %1$s</string>
     <string name="streams_size">MÉRET: %1$s</string>
     <string name="streams_torrent_not_supported">Ez a streamtípus nem támogatott</string>
@@ -1808,7 +1808,7 @@
     <string name="updates_download_failed">Letöltés sikertelen</string>
     <string name="updates_download_empty_body">Üres letöltési törzs (body)</string>
     <string name="updates_download_file_missing">A letöltött frissítési fájl nem található.</string>
-    <string name="updates_downloading_progress">Letöltés: %1$d%</string>
+    <string name="updates_downloading_progress">Letöltés: %1$d%%</string>
     <string name="updates_debug_test_complete">Bannerteszt befejezve</string>
     <string name="updates_debug_test_description">A banner és a szimulált letöltési állapot előnézete.</string>
     <string name="updates_debug_test_title">Frissítési banner tesztelése</string>
@@ -2482,8 +2482,8 @@
     <string name="player_external_loading_subtitles">Feliratok betöltése a kiegészítőkből...</string>
     <string name="player_external_downloading_subtitles">Feliratok letöltése...</string>
     <plurals name="entity_browse_title_count">
-        <item quantity="one">%d cím</item>
-        <item quantity="other">%d cím</item>
+        <item quantity="one">%1$d cím</item>
+        <item quantity="other">%1$d cím</item>
     </plurals>
     <string name="settings_playback_auto_skip_segments">Automatikus átugrás</string>
     <string name="settings_playback_auto_skip_none">Nincs</string>
@@ -2653,4 +2653,11 @@
     </plurals>
     <string name="player_android_libmpv_output_gpu_next_desc">Modern libmpv renderer jobb minőségű feldolgozással.</string>
     <string name="player_android_libmpv_output_gpu_desc">Kompatibilitási renderer a GPU next-tel problémázó eszközökhöz.</string>
+    <string name="downloads_torrent_waiting">Várakozás egy másik letöltésre ugyanebből a torrentből</string>
+    <string name="settings_playback_remember_brightness">Fényerő megjegyzése</string>
+    <string name="settings_playback_remember_brightness_description">Kikapcsolva a lejátszás az eszköz aktuális fényerejével indul.</string>
+    <string name="profile_create_failed">Nem sikerült létrehozni a profilt. Próbáld újra.</string>
+    <string name="profile_create_limit_reached">Minden profilhely foglalt. Új profil létrehozása előtt távolíts el egyet.</string>
+    <string name="profile_create_sign_in_required">Profil létrehozásához jelentkezz be.</string>
+    <string name="downloads_enqueue_p2p_disabled">Torrentek letöltéséhez kapcsold be a P2P-streamelést a Beállításokban</string>
 </resources>

@@ -10,13 +10,37 @@ import kotlinx.serialization.json.JsonPrimitive
 internal class TorboxCloudLibraryProviderApi : CloudLibraryProviderApi {
     override val provider = DebridProviders.Torbox
 
-    override suspend fun listItems(apiKey: String): Result<List<CloudLibraryItem>> =
-        runCatching {
-            val torrents = TorboxApiClient.listCloudTorrents(apiKey).itemsOrThrow(CloudLibraryItemType.Torrent)
-            val usenet = TorboxApiClient.listCloudUsenet(apiKey).itemsOrThrow(CloudLibraryItemType.Usenet)
-            val web = TorboxApiClient.listCloudWebDownloads(apiKey).itemsOrThrow(CloudLibraryItemType.WebDownload)
-            torrents + usenet + web
+    override suspend fun listItems(apiKey: String): Result<List<CloudLibraryItem>> {
+        // Per-category partial results: one failing category (e.g. usenet
+        // endpoint down) must not blank the whole TorBox library. Only a
+        // total failure surfaces as an error, preserving the caller's
+        // previous-items-plus-warning behaviour for that case. Note the
+        // provider API has no partial-warning channel yet, so a partial
+        // success is silent until that plumbing exists.
+        val categories: List<suspend () -> List<CloudLibraryItem>> = listOf(
+            { TorboxApiClient.listCloudTorrents(apiKey).itemsOrThrow(CloudLibraryItemType.Torrent) },
+            { TorboxApiClient.listCloudUsenet(apiKey).itemsOrThrow(CloudLibraryItemType.Usenet) },
+            { TorboxApiClient.listCloudWebDownloads(apiKey).itemsOrThrow(CloudLibraryItemType.WebDownload) },
+        )
+        val items = mutableListOf<CloudLibraryItem>()
+        var firstFailure: Throwable? = null
+        var successes = 0
+        for (category in categories) {
+            try {
+                items += category()
+                successes += 1
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Throwable) {
+                if (firstFailure == null) firstFailure = error
+            }
         }
+        return if (successes > 0) {
+            Result.success(items)
+        } else {
+            Result.failure(firstFailure ?: IllegalStateException("Torbox request failed."))
+        }
+    }
 
     override suspend fun resolvePlayback(
         apiKey: String,

@@ -4,6 +4,8 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -37,6 +39,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
@@ -248,7 +253,8 @@ internal fun SettingsSidebarItem(
             .padding(horizontal = tokens.spacing.listGap, vertical = NuvioTokens.Space.s2)
             .background(background, sidebarItemShape)
             .nuvioFocusBorder(sidebarItemShape)
-            .clickable(onClick = onClick)
+            // Categories behave as tabs: expose selected state + role.
+            .selectable(selected = selected, role = Role.Tab, onClick = onClick)
             .padding(horizontal = tokens.spacing.screenHorizontal, vertical = tokens.spacing.listGap),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -304,6 +310,36 @@ internal fun SettingsSection(
         }
         Spacer(modifier = Modifier.height(if (isTablet) tokens.spacing.listGap else NuvioTokens.Space.s10))
         content()
+    }
+}
+
+@Composable
+internal fun SettingsClickableRow(
+    title: String,
+    enabled: Boolean = true,
+    isTablet: Boolean,
+    onClick: () -> Unit,
+) {
+    val tokens = MaterialTheme.nuvio
+    val verticalPadding = if (isTablet) 16.dp else 14.dp
+    val horizontalPadding = if (isTablet) 20.dp else 16.dp
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .nuvioFocusBorder(RoundedCornerShape(NuvioTokens.Radius.card))
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = horizontalPadding, vertical = verticalPadding)
+            .alpha(if (enabled) NuvioTokens.Opacity.visible else tokens.opacity.medium),
+        horizontalArrangement = Arrangement.Start,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.bodyLarge,
+            color = tokens.colors.accent,
+            fontWeight = FontWeight.Medium,
+        )
     }
 }
 
@@ -408,7 +444,14 @@ internal fun SettingsSwitchRow(
         modifier = Modifier
             .fillMaxWidth()
             .nuvioFocusBorder(RoundedCornerShape(NuvioTokens.Radius.card))
-            .clickable(enabled = enabled) { onCheckedChange(!checked) }
+            // One tab stop with label + checked state together; the inner
+            // Switch below is visual-only (onCheckedChange = null).
+            .toggleable(
+                value = checked,
+                enabled = enabled,
+                role = Role.Switch,
+                onValueChange = onCheckedChange,
+            )
             .padding(horizontal = horizontalPadding, vertical = verticalPadding),
         horizontalArrangement = Arrangement.Start,
         verticalAlignment = Alignment.CenterVertically,
@@ -437,7 +480,7 @@ internal fun SettingsSwitchRow(
         }
         Switch(
             checked = checked,
-            onCheckedChange = onCheckedChange,
+            onCheckedChange = null,
             enabled = enabled,
             modifier = Modifier.padding(start = 4.dp),
             colors = SwitchDefaults.colors(
@@ -584,6 +627,11 @@ internal fun HomescreenCatalogRow(
                 Switch(
                     checked = item.enabled,
                     onCheckedChange = onEnabledChange,
+                    // Labelled for a11y: row click expands, so the switch
+                    // stays its own stop but must name its catalog (C15).
+                    modifier = Modifier.semantics {
+                        contentDescription = item.displayTitle
+                    },
                     colors = SwitchDefaults.colors(
                         checkedThumbColor = tokens.colors.onAccent,
                         checkedTrackColor = tokens.colors.accent,

@@ -49,7 +49,37 @@ data class UsenetConfiguration(
         )
     }
 
+    /**
+     * The configuration the engine actually runs with. In performance mode
+     * (Surface Go 2 class) the memory profile is forced to low-memory
+     * (96 MiB target instead of 144/224), combined provider connections are
+     * capped, and an explicit read-ahead is capped; automatic read-ahead
+     * (0) stays automatic, bounded by the low-memory profile's budget.
+     * The stored user choice is never overwritten, so turning performance
+     * mode off restores it exactly, as with the other performance gates.
+     */
+    fun effectiveForPerformanceMode(performanceMode: Boolean): UsenetConfiguration =
+        if (!performanceMode) {
+            this
+        } else {
+            copy(
+                profile = PROFILE_LOW_MEMORY,
+                readAhead = if (readAhead == 0) 0 else minOf(readAhead, PERFORMANCE_MAX_READ_AHEAD),
+                maxConnections = if (maxConnections == 0) {
+                    PERFORMANCE_MAX_CONNECTIONS
+                } else {
+                    minOf(maxConnections, PERFORMANCE_MAX_CONNECTIONS)
+                },
+            )
+        }
+
     companion object {
+        /** Combined NNTP connection cap in performance mode (provider default is 20 each). */
+        const val PERFORMANCE_MAX_CONNECTIONS = 10
+
+        /** Explicit read-ahead segment cap in performance mode. */
+        const val PERFORMANCE_MAX_READ_AHEAD = 16
+
         const val PROFILE_LOW_MEMORY = "low-memory"
         const val PROFILE_BALANCED = "balanced"
         const val PROFILE_THROUGHPUT = "throughput"

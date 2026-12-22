@@ -35,6 +35,9 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -73,12 +76,14 @@ fun NuvioDropdownChip(
     Box(modifier = modifier) {
         Row(
             modifier = (if (fillWidth) Modifier.fillMaxWidth() else Modifier)
+                // 48dp touch floor (Go 2 finger use).
+                .heightIn(min = 48.dp)
                 .clip(tokens.shapes.compactCard)
                 .background(tokens.colors.surface)
                 .then(
                     if (enabled) {
                         Modifier
-                            .clickable { isSheetVisible = true }
+                            .clickable(role = Role.Button) { isSheetVisible = true }
                             .controllerFocusable(
                                 id = focusId ?: "dropdown_chip_$title",
                                 zone = ControllerFocusZone.Content,
@@ -121,16 +126,20 @@ fun NuvioDropdownChip(
             ) {
                 options.forEachIndexed { index, option ->
                     DropdownMenuItem(
-                        modifier = Modifier.controllerFocusable(
-                            id = "dropdown_item_$index",
-                            zone = ControllerFocusZone.Overlay,
-                            groupKey = "dropdown_items",
-                            selectLabel = option.label,
-                            onSelect = {
-                                onSelected(option)
-                                isSheetVisible = false
-                            },
-                        ),
+                        modifier = Modifier
+                            // Option rows announce selected/not-selected,
+                            // not just the check icon.
+                            .semantics { this.selected = option.key == selectedKey }
+                            .controllerFocusable(
+                                id = "dropdown_item_$index",
+                                zone = ControllerFocusZone.Overlay,
+                                groupKey = "dropdown_items",
+                                selectLabel = option.label,
+                                onSelect = {
+                                    onSelected(option)
+                                    isSheetVisible = false
+                                },
+                            ),
                         text = {
                             Text(
                                 text = option.label,
@@ -242,6 +251,7 @@ private fun NuvioDropdownOptionsSheet(
                         title = option.label,
                         onClick = { onSelected(option) },
                         selected = option.key == selectedKey,
+                        isOption = true,
                         trailingContent = {
                             if (option.key == selectedKey) {
                                 Icon(

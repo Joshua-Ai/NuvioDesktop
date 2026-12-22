@@ -2,6 +2,7 @@ package com.nuvio.app.core.auth
 
 import co.touchlab.kermit.Logger
 import com.nuvio.app.core.build.AppVersionConfig
+import com.nuvio.app.core.network.ServerConfigurationRepository
 import com.nuvio.app.core.network.SupabaseProvider
 import com.nuvio.app.core.sync.SyncClientIdentity
 import io.github.jan.supabase.postgrest.postgrest
@@ -22,6 +23,8 @@ internal data class DeviceClientMetadata(
     val clientName: String,
     val deviceName: String,
     val platform: String,
+    /** Sent as `p_device_type` for device-link sign-in. */
+    val deviceType: String = "mobile",
 )
 
 internal expect fun currentDeviceClientMetadata(): DeviceClientMetadata
@@ -30,13 +33,19 @@ object DeviceSessionRegistration {
     private val log = Logger.withTag("DeviceSessionRegistration")
     private val registrationMutex = Mutex()
     private var lastRegistration: TimeMark? = null
+    // Throttle is per account+backend: a bare timestamp would skip
+    // registration after an account swap / server switch (auth-final2 C8).
+    private var lastRegistrationKey: String? = null
 
     suspend fun registerIfAuthenticated(force: Boolean = false): Boolean {
         val authState = AuthRepository.state.value as? AuthState.Authenticated ?: return false
         if (authState.isAnonymous) return false
 
+        val registrationKey = "${authState.userId}@${ServerConfigurationRepository.active.value.backendUrl}"
         return registrationMutex.withLock {
-            if (!force && lastRegistration?.elapsedNow()?.let { it < REGISTRATION_INTERVAL } == true) {
+            if (!force && lastRegistrationKey == registrationKey &&
+                lastRegistration?.elapsedNow()?.let { it < REGISTRATION_INTERVAL } == true
+            ) {
                 return@withLock true
             }
 
@@ -50,6 +59,7 @@ object DeviceSessionRegistration {
             try {
                 SupabaseProvider.client.postgrest.rpc("register_current_device", params)
                 lastRegistration = TimeSource.Monotonic.markNow()
+                lastRegistrationKey = registrationKey
                 true
             } catch (error: CancellationException) {
                 throw error

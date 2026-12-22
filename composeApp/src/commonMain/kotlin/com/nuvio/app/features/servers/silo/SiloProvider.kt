@@ -3,6 +3,7 @@ package com.nuvio.app.features.servers.silo
 import com.nuvio.app.core.network.createApiHttpClient
 import com.nuvio.app.features.servers.ServerCandidate
 import com.nuvio.app.features.servers.ServerCapability
+import com.nuvio.app.features.servers.ServerDirectPlayProfile
 import com.nuvio.app.features.servers.ServerDownload
 import com.nuvio.app.features.servers.ServerEpisode
 import com.nuvio.app.features.servers.ServerException
@@ -39,6 +40,8 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.DeserializationStrategy
 import kotlinx.serialization.SerializationStrategy
@@ -72,10 +75,10 @@ internal class SiloProvider(
     private val client = if (deviceId != null) SiloClient(http, deviceId) else SiloClient(http)
     private val json = client.json
     private val lock = SynchronizedObject()
-    private val plays = mutableMapOf<String, SiloPlayState>()
+    private val plays = LinkedHashMap<String, SiloPlayState>()
     private val installations = mutableMapOf<String, String>()
     private val capabilityCache = mutableMapOf<String, Pair<Long, PlaybackCapabilitiesWire>>()
-    private val legacyQuality = mutableSetOf<String>()
+    private val legacyQuality = mutableMapOf<String, Long>()
     private val traversals = LinkedHashMap<String, Traversal>()
 
     // Sign-in
@@ -314,9 +317,12 @@ internal class SiloProvider(
         query: String,
         limit: Int,
     ): List<ServerTitle> {
+        val boundedLimit = limit.coerceIn(1, SEARCH_MAX)
+        val permits = Semaphore(MAX_SEARCH_LIBRARIES)
         val found = coroutineScope {
             libraries.filter { it.holds(kind) }.map { library ->
                 async {
+                    permits.withPermit {
                     get(
                         session.address,
                         CATALOG_PATH,
@@ -324,14 +330,15 @@ internal class SiloProvider(
                         authHeaders(session),
                         libraryQuery(library, kind, sort = null, "medium") + mapOf(
                             "q" to query.trim(),
-                            "limit" to limit.coerceIn(1, SEARCH_MAX).toString(),
+                            "limit" to boundedLimit.toString(),
                         ),
                     ).items
+                    }
                 }
             }.awaitAll().flatten()
         }
         val mapper = mapper(session)
-        return found.mapNotNull(mapper::title).distinctBy { it.preview.id }.take(limit)
+        return found.mapNotNull(mapper::title).distinctBy { it.preview.id }.take(boundedLimit)
     }
 
     override suspend fun details(session: ServerSession, itemId: String): ServerItemDetails {
@@ -375,7 +382,7 @@ internal class SiloProvider(
                 kind != null && libraries.any { it.holds(kind) }
             }
             .distinctBy { it.preview.id }
-            .take(limit)
+            .take(limit.coerceIn(1, MAX_PAGE_SIZE))
     }
 
     override suspend fun externalIdIndex(
@@ -385,20 +392,24 @@ internal class SiloProvider(
         limit: Int,
     ): ServerPage<ServerIndexEntry> {
         val mapper = mapper(session)
+        val boundedStart = start.coerceAtLeast(0)
+        val boundedLimit = limit.coerceIn(1, MAX_INDEX_PAGE_SIZE)
         val entries = mutableListOf<ServerIndexEntry>()
+        val seen = mutableSetOf<String>()
         var total: Int? = null
-        while (entries.size < limit) {
-            val size = minOf(CATALOG_MAX, limit - entries.size)
+        while (entries.size < boundedLimit) {
+            val size = minOf(CATALOG_MAX, boundedLimit - entries.size)
             val page = catalogPage(
                 session,
                 "index",
                 libraryQuery(library, library.kind, sort = "title", "small"),
-                start + entries.size,
+                boundedStart + entries.size,
                 size,
             )
-            entries += page.items.map(mapper::indexEntry)
+            val fresh = page.items.map(mapper::indexEntry).filter { seen.add(it.itemId) }
+            entries += fresh
             total = page.total.takeIf { page.totalExact }
-            if (page.items.size < size || page.page?.hasMore != true) break
+            if (fresh.isEmpty() || page.items.size < size || page.page?.hasMore != true) break
         }
         return ServerPage(entries, total)
     }
@@ -532,16 +543,25 @@ internal class SiloProvider(
         start: Int,
         limit: Int,
     ): CatalogPageWire {
-        val key = listOf(session.connection.id, profileId(session), purpose, query.toString(), limit).joinToString("|")
-        val pageQuery = query + ("limit" to limit.toString())
+        val boundedStart = start.coerceAtLeast(0)
+        val boundedLimit = limit.coerceIn(1, CATALOG_MAX)
+        val key = listOf(
+            session.connection.id,
+            session.connection.remoteUserId,
+            profileId(session),
+            purpose,
+            query.toString(),
+            boundedLimit,
+        ).joinToString("|")
+        val pageQuery = query + ("limit" to boundedLimit.toString())
         repeat(2) { attempt ->
             val traversal = traversal(key)
             val position: Map<String, String?> = when {
-                start == 0 -> emptyMap()
-                traversal.cursor(start) != null -> mapOf("cursor" to traversal.cursor(start))
+                boundedStart == 0 -> emptyMap()
+                traversal.cursor(boundedStart) != null -> mapOf("cursor" to traversal.cursor(boundedStart))
                 else -> mapOf(
-                    "cursor" to (traversal.window ?: catalogPage(session, purpose, query, 0, limit).let { traversal(key).window }),
-                    "seek" to start.toString(),
+                    "cursor" to (traversal.window ?: catalogPage(session, purpose, query, 0, boundedLimit).let { traversal(key).window }),
+                    "seek" to boundedStart.toString(),
                 )
             }
             val reply = try {
@@ -553,7 +573,7 @@ internal class SiloProvider(
             }
             reply.windowCursor?.takeIf { it.isNotBlank() }?.let { traversal.window = it }
             val next = reply.page?.nextCursor?.takeIf { reply.page.hasMore && it.isNotBlank() }
-            if (next != null) traversal.remember(start + limit, next)
+            if (next != null) traversal.remember(boundedStart + boundedLimit, next)
             return reply
         }
         throw ServerException(ServerFailure.FAILED)
@@ -578,7 +598,10 @@ internal class SiloProvider(
 
         fun cursor(offset: Int): String? = synchronized(lock) { cursors[offset] }
 
-        fun remember(offset: Int, cursor: String) = synchronized(lock) { cursors[offset] = cursor }
+        fun remember(offset: Int, cursor: String) = synchronized(lock) {
+            cursors[offset] = cursor
+            while (cursors.size > MAX_CURSORS) cursors.remove(cursors.keys.first())
+        }
     }
 
     // Playback
@@ -591,12 +614,25 @@ internal class SiloProvider(
         val itemId = request.target.item.itemId
         val installationId = installationId(session)
         val state = watchState(session, itemId)
-        val fileId = request.target.mediaSourceId
-            ?: state.userData?.lastFileId?.takeIf { last -> state.versions.any { it.fileId == last } }
-            ?: state.versions.firstOrNull()?.fileId
-            ?: throw ServerException(ServerFailure.NOT_FOUND)
+        val capped = request.capabilities.profile == ServerDirectPlayProfile.DESKTOP_MPV_CAPPED
+        val fileId = when {
+            request.target.mediaSourceId != null ->
+                state.versions.firstOrNull { it.fileId == request.target.mediaSourceId }?.fileId
+                    ?: throw ServerException(ServerFailure.NOT_FOUND)
+            capped && state.versions.size > 1 ->
+                state.versions.minByOrNull { it.cappedPenalty() }?.fileId
+                    ?: throw ServerException(ServerFailure.NOT_FOUND)
+            else -> state.userData?.lastFileId?.takeIf { last -> state.versions.any { it.fileId == last } }
+                ?: state.versions.firstOrNull()?.fileId
+                ?: throw ServerException(ServerFailure.NOT_FOUND)
+        }
         val attemptId = randomId()
-        val support = if (request.capabilities.directPlayAll) SiloDirectSupport.ANY else SiloDirectSupport.EXOPLAYER
+        val support = when (request.capabilities.profile) {
+            ServerDirectPlayProfile.DESKTOP_MPV_CAPPED -> SiloDirectSupport.DESKTOP_CAPPED
+            ServerDirectPlayProfile.DESKTOP_MPV -> SiloDirectSupport.DESKTOP
+            ServerDirectPlayProfile.MPV -> SiloDirectSupport.ANY
+            ServerDirectPlayProfile.EXOPLAYER -> SiloDirectSupport.EXOPLAYER
+        }
         fun startBody(legacy: Boolean) = siloStartBody(
             installationId = installationId,
             fileId = fileId,
@@ -611,15 +647,25 @@ internal class SiloProvider(
             legacyQuality = legacy,
         )
         val key = cacheKey(session)
-        var body = startBody(synchronized(lock) { key in legacyQuality })
+        var body = startBody(
+            synchronized(lock) {
+                val since = legacyQuality[key]
+                if (since != null && now() - since > LEGACY_QUALITY_TTL_MS) {
+                    legacyQuality.remove(key)
+                    false
+                } else {
+                    since != null
+                }
+            },
+        )
         val decision = try {
             sendPlayback(session, HttpMethod.Post, PLAYBACK_START_PATH, body, DecisionWire.serializer())
         } catch (error: ServerException) {
             if (error.siloStatus != 422 && error.siloCode != VALIDATION_FAILED) throw error
-            if (synchronized(lock) { legacyQuality.remove(key) }) throw error
+            if (synchronized(lock) { legacyQuality.remove(key) != null }) throw error
             body = startBody(legacy = true)
             sendPlayback(session, HttpMethod.Post, PLAYBACK_START_PATH, body, DecisionWire.serializer())
-                .also { synchronized(lock) { legacyQuality += key } }
+                .also { synchronized(lock) { legacyQuality[key] = now() } }
         }
         val started = decision.plan
         val startedSession = decision.sessionId
@@ -635,26 +681,30 @@ internal class SiloProvider(
             plan.delivery.startsWith("server_remux") -> ServerPlayMethod.DIRECT_STREAM
             else -> ServerPlayMethod.TRANSCODE
         }
-        val headers = authHeaders(session)
         val subtitles = plan.subtitle.inventory
             .filter { it.delivery == "sidecar" && !it.url.isNullOrBlank() }
             .filter { method != ServerPlayMethod.DIRECT_PLAY || it.source != "embedded" }
             .mapNotNull { entry ->
+                val subtitleUrl = playbackUrl(session, entry.url) ?: return@mapNotNull null
                 StreamSubtitle(
-                    url = playbackUrl(session, entry.url) ?: return@mapNotNull null,
+                    url = subtitleUrl,
                     language = entry.language?.takeIf { it.isNotBlank() } ?: "und",
                     name = entry.label?.takeIf { it.isNotBlank() } ?: displayName,
-                    headers = headers,
+                    headers = headersFor(session, subtitleUrl),
                 )
             }
+        val streamUrl = playbackUrl(session, plan.stream.url) ?: throw ServerException(ServerFailure.FAILED)
         val selectedAudio = plan.selectedTracks.audio?.index
         val selectedSubtitle = plan.selectedTracks.subtitle?.index
-        synchronized(lock) { plays[sessionId] = SiloPlayState(installationId, itemId, plan.timeline.timelineOffsetSeconds) }
+        synchronized(lock) {
+            plays[sessionId] = SiloPlayState(installationId, itemId, plan.timeline.timelineOffsetSeconds)
+            while (plays.size > MAX_PLAYS) plays.remove(plays.keys.first())
+        }
         return ServerPlaybackSession(
             target = ServerPlaybackTarget(request.target.item, effectiveFile),
             mediaSourceId = effectiveFile,
-            url = playbackUrl(session, plan.stream.url) ?: throw ServerException(ServerFailure.FAILED),
-            headers = headers,
+            url = streamUrl,
+            headers = headersFor(session, streamUrl),
             subtitles = subtitles,
             playSessionId = sessionId,
             playMethod = method,
@@ -679,9 +729,13 @@ internal class SiloProvider(
 
     override suspend fun download(session: ServerSession, target: ServerPlaybackTarget): ServerDownload {
         credential(session)
-        val fileId = target.mediaSourceId
-            ?: watchState(session, target.item.itemId).versions.firstOrNull()?.fileId
-            ?: throw ServerException(ServerFailure.NOT_FOUND)
+        val versions = watchState(session, target.item.itemId).versions
+        val fileId = if (target.mediaSourceId != null) {
+            versions.firstOrNull { it.fileId == target.mediaSourceId }?.fileId
+                ?: throw ServerException(ServerFailure.NOT_FOUND)
+        } else {
+            versions.firstOrNull()?.fileId ?: throw ServerException(ServerFailure.NOT_FOUND)
+        }
         return ServerDownload(
             url = buildUrl(session.address, DIRECT_DOWNLOAD_PATH, mapOf(FILE_ID_PARAM to fileId)),
             headers = authHeaders(session),
@@ -734,6 +788,17 @@ internal class SiloProvider(
         try {
             when (event.type) {
                 ServerPlaybackEventType.START -> Unit
+                ServerPlaybackEventType.TEARDOWN -> {
+                    // Private viewing: end the session without a position.
+                    // Silo's stop body requires one; 0 with a fresh sequence
+                    // is the least informative value, and no progress was
+                    // ever reported for this play.
+                    try {
+                        stopWithRetries(session, path, siloStopBody(state.installationId, randomId(), state.nextSequence(), 0.0))
+                    } finally {
+                        synchronized(lock) { plays.remove(sessionId) }
+                    }
+                }
                 ServerPlaybackEventType.STOP -> {
                     try {
                         stopWithRetries(session, path, siloStopBody(state.installationId, randomId(), state.nextSequence(), position))
@@ -811,17 +876,55 @@ internal class SiloProvider(
         return client.decode(reply, response.body)
     }
 
-    /** A link from a playback plan: root-relative to the address Silo is used at, path prefix included. */
+    /**
+     * A link from a playback plan: root-relative to the address Silo is used at, path prefix included.
+     * Absolute links are kept (a CDN may serve the stream), but an https session never
+     * downgrades to http, and credentialed/userinfo URLs are refused.
+     */
     private fun playbackUrl(session: ServerSession, url: String?): String? {
         val value = url?.trim()?.takeIf { it.isNotEmpty() } ?: return null
         return when {
-            value.startsWith("http://", ignoreCase = true) || value.startsWith("https://", ignoreCase = true) -> value
-            value.startsWith("/") -> session.address.trimEnd('/') + value
+            value.startsWith("http://", ignoreCase = true) || value.startsWith("https://", ignoreCase = true) -> {
+                val target = runCatching { Url(value) }.getOrNull() ?: return null
+                val origin = runCatching { Url(session.address) }.getOrNull()
+                when {
+                    target.host.isBlank() || !target.user.isNullOrEmpty() || !target.password.isNullOrEmpty() -> null
+                    origin?.protocol == URLProtocol.HTTPS && target.protocol == URLProtocol.HTTP -> null
+                    else -> value
+                }
+            }
+            value.startsWith("/") && !value.startsWith("//") -> session.address.trimEnd('/') + value
             else -> null
         }
     }
 
-    private fun cacheKey(session: ServerSession): String = session.address + "|" + profileId(session)
+    /** Auth headers only for the session's own origin; a cross-origin stream/subtitle gets none. */
+    private fun headersFor(session: ServerSession, url: String): Map<String, String> {
+        val target = runCatching { Url(url) }.getOrNull() ?: return emptyMap()
+        val origin = runCatching { Url(session.address) }.getOrNull() ?: return emptyMap()
+        val sameOrigin = target.protocol == origin.protocol &&
+            target.host.equals(origin.host, ignoreCase = true) &&
+            target.port == origin.port
+        return if (sameOrigin) authHeaders(session) else emptyMap()
+    }
+
+    private fun cacheKey(session: ServerSession): String = listOf(
+        session.connection.id,
+        session.connection.remoteUserId,
+        session.address,
+        profileId(session),
+        credentialOrNull(session.token)?.signInId.orEmpty(),
+    ).joinToString("|")
+
+    /** Lower is better for the capped profile: SDR <=1080p first, then lowest bitrate. */
+    private fun WatchVersionWire.cappedPenalty(): Long {
+        val lines = com.nuvio.app.features.servers.ServerMediaFacts.lines(resolution)
+        var penalty = 0L
+        if ((lines ?: 0) > 1080) penalty += 4_000_000_000L
+        if (hdr) penalty += 2_000_000_000L
+        if (codecVideo.lowercase() == "av1") penalty += 1_000_000_000L
+        return penalty + (bitrate ?: 0L).coerceIn(0L, 999_999L) * 1_000L
+    }
 
     private val ServerSession.address: String
         get() = connection.address
@@ -1028,8 +1131,14 @@ internal class SiloProvider(
         const val CATALOG_MAX = 200
         const val SEARCH_MAX = 100
         const val TITLE_LOOKUP_LIMIT = 10
-        const val SEASONS_AT_ONCE = 4
+        const val SEASONS_AT_ONCE = 2
         const val MAX_TRAVERSALS = 32
+        const val MAX_CURSORS = 64
+        const val MAX_PLAYS = 32
+        const val MAX_PAGE_SIZE = 200
+        const val MAX_INDEX_PAGE_SIZE = 500
+        const val MAX_SEARCH_LIBRARIES = 3
+        const val LEGACY_QUALITY_TTL_MS = 24 * 60 * 60_000L
         const val TRAVERSAL_TTL_MS = 2 * 60 * 60_000L
         const val RENEW_BEFORE_MS = 60_000L
         const val ACCOUNT_REFRESH_MS = 7 * 24 * 60 * 60_000L

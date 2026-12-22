@@ -167,6 +167,7 @@ button:disabled {
 .parental-guide,
 .skip-prompt,
 .next-episode-card,
+.movie-recommendations-card,
 .header-actions,
 .center-controls,
 .progress {
@@ -179,6 +180,7 @@ button:disabled {
 .player.native-resizing .parental-guide,
 .player.native-resizing .skip-prompt,
 .player.native-resizing .next-episode-card,
+.player.native-resizing .movie-recommendations-card,
 .player.native-resizing .header-actions,
 .player.native-resizing .center-controls,
 .player.native-resizing .progress,
@@ -214,6 +216,7 @@ button:disabled {
 .player.opening-active .pause-metadata-overlay,
 .player.opening-active .skip-prompt,
 .player.opening-active .next-episode-card,
+.player.opening-active .movie-recommendations-card,
 .player.opening-active .content {
   visibility: hidden;
   opacity: 0;
@@ -228,6 +231,7 @@ button:disabled {
 .player.error-active .pause-metadata-overlay,
 .player.error-active .skip-prompt,
 .player.error-active .next-episode-card,
+.player.error-active .movie-recommendations-card,
 .player.error-active .header-actions,
 .player.error-active .center-controls,
 .player.error-active .progress,
@@ -440,6 +444,58 @@ button:disabled {
   overflow: hidden;
 }
 
+.title-logo {
+  max-width: min(420px, 100%);
+  max-height: calc(var(--title) * 1.9);
+  width: auto;
+  height: auto;
+  object-fit: contain;
+  object-position: left center;
+  display: block;
+}
+
+.title-logo[hidden] {
+  display: none;
+}
+
+.end-time-label {
+  flex: 0 0 auto;
+  color: rgba(255, 255, 255, .72);
+  font-size: 12px;
+  line-height: 1;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  text-shadow: 0 2px 12px rgba(0, 0, 0, .7);
+}
+
+.end-time-label[hidden] {
+  display: none;
+}
+
+/* Plain controls: no pill backgrounds, borders or backdrop blur behind the
+   buttons, time pills and bottom bar — just icons and text. The accent
+   play/pause button keeps its fill; it is emphasis, not glass. */
+.player.plain-controls .action-pill,
+.player.plain-controls .header-button,
+.player.plain-controls .opening-button,
+.player.plain-controls .skip-prompt,
+.player.plain-controls .next-episode-card,
+.player.plain-controls .movie-recommendations-card,
+.player.plain-controls .player-toast,
+.player.plain-controls .pip-lock-badge,
+.player.plain-controls .action:not(.playback-action):hover,
+.player.plain-controls .action.focused:hover,
+.player.plain-controls .header-button:hover,
+.player.plain-controls .opening-button:hover,
+.player.plain-controls .volume-button:hover {
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
 .episode {
   max-width: min(760px, 100%);
   width: fit-content;
@@ -601,7 +657,7 @@ button:disabled {
 
 .skip-prompt {
   position: absolute;
-  left: var(--hp);
+  right: var(--hp);
   bottom: calc(var(--overlay-bottom) + var(--skip-prompt-lift, 0px) + env(safe-area-inset-bottom));
   z-index: 7;
   min-width: max-content;
@@ -614,7 +670,7 @@ button:disabled {
   opacity: 0;
   pointer-events: none;
   transform: scale(.8);
-  transform-origin: left bottom;
+  transform-origin: right bottom;
   transition:
     opacity 300ms ease,
     transform 300ms var(--ease-out);
@@ -675,7 +731,8 @@ button:disabled {
 .next-episode-card {
   position: absolute;
   right: var(--hp);
-  bottom: calc(var(--overlay-bottom) + env(safe-area-inset-bottom));
+  /* Lifts above the skip prompt, which shares this corner (set from JS). */
+  bottom: calc(var(--overlay-bottom) + var(--next-episode-lift, 0px) + env(safe-area-inset-bottom));
   z-index: 7;
   width: min(292px, calc(100vw - (var(--hp) * 2)));
   display: flex;
@@ -690,7 +747,8 @@ button:disabled {
   transform: translateX(50%) scale(.98);
   transition:
     opacity 220ms ease,
-    transform 260ms var(--ease-out);
+    transform 260ms var(--ease-out),
+    bottom var(--motion-panel) var(--ease-out);
 }
 
 .next-episode-card.visible {
@@ -866,6 +924,141 @@ button:disabled {
   }
 }
 
+/* End-of-movie "More Like This" card; mirrors the Compose
+   MovieRecommendationCard (320dp max, 72x108 posters, bottom-end corner,
+   lifted above the skip prompt via --movie-recommendations-lift from JS). */
+.movie-recommendations-card {
+  position: absolute;
+  right: var(--hp);
+  bottom: calc(var(--overlay-bottom) + var(--movie-recommendations-lift, 0px) + env(safe-area-inset-bottom));
+  z-index: 7;
+  width: min(320px, calc(100vw - (var(--hp) * 2)));
+  padding: 8px 0;
+  border-radius: 16px;
+  border: 1px solid rgba(255, 255, 255, .12);
+  background: rgba(25, 25, 25, .89);
+  color: var(--theme-control-foreground);
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transform: translateX(50%) scale(.98);
+  transition:
+    opacity 220ms ease,
+    transform 260ms var(--ease-out),
+    bottom var(--motion-panel) var(--ease-out),
+    visibility 0s linear 260ms;
+}
+
+.movie-recommendations-card.visible {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+  transform: translateX(0) scale(1);
+  transition:
+    opacity 220ms ease,
+    transform 260ms var(--ease-out),
+    bottom var(--motion-panel) var(--ease-out),
+    visibility 0s;
+}
+
+.movie-recommendations-header {
+  display: flex;
+  align-items: center;
+  padding: 0 6px 0 11px;
+}
+
+.movie-recommendations-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: rgba(255, 255, 255, .8);
+  font-size: 11px;
+  line-height: 1.25;
+  font-weight: 600;
+}
+
+.movie-recommendations-dismiss {
+  display: grid;
+  place-items: center;
+  /* 40px hit area around the 15px glyph; negative margin preserves layout. */
+  width: 40px;
+  height: 40px;
+  margin: -8px;
+  flex: 0 0 auto;
+  border-radius: 999px;
+  color: rgba(255, 255, 255, .75);
+}
+
+.movie-recommendations-dismiss:hover {
+  background: var(--theme-selected-surface);
+}
+
+.movie-recommendations-dismiss svg {
+  width: 15px;
+  height: 15px;
+}
+
+.movie-recommendations-list {
+  display: flex;
+  gap: 8px;
+  margin-top: 6px;
+  padding: 0 9px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+}
+
+.movie-recommendations-list::-webkit-scrollbar {
+  display: none;
+}
+
+.movie-recommendation-item {
+  width: 72px;
+  flex: 0 0 auto;
+  border-radius: 9px;
+  text-align: left;
+}
+
+.movie-recommendation-poster {
+  position: relative;
+  display: block;
+  width: 72px;
+  height: 108px;
+  overflow: hidden;
+  border-radius: 9px;
+  background: rgba(255, 255, 255, .08);
+}
+
+.movie-recommendation-poster img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.movie-recommendation-poster img:not([src]) {
+  display: none;
+}
+
+.movie-recommendation-item-title {
+  display: block;
+  margin-top: 4px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--theme-control-foreground);
+  font-size: 10px;
+  line-height: 1.25;
+  font-weight: 500;
+}
+
+.movie-recommendation-item:hover .movie-recommendation-poster,
+.movie-recommendation-item:focus-visible .movie-recommendation-poster {
+  outline: 2px solid var(--theme-focus);
+  outline-offset: -2px;
+}
+
 .header-actions {
   display: flex;
   gap: 10px;
@@ -956,7 +1149,11 @@ button:disabled {
 .player.pip-mode [data-command="sources"],
 .player.pip-mode [data-command="episodes"],
 .player.pip-mode [data-command="playNextEpisode"],
+.player.pip-mode [data-command="seekBack"],
+.player.pip-mode [data-command="seekForward"],
+.player.pip-mode .end-time-label,
 .player.pip-mode .next-episode-card,
+.player.pip-mode .movie-recommendations-card,
 .player.pip-mode .parental-guide,
 .player.pip-mode .opening-overlay {
   display: none !important;
@@ -1156,10 +1353,13 @@ button:disabled {
   position: absolute;
   left: 50%;
   top: 50%;
-  width: 48px;
-  height: 48px;
-  display: grid;
-  place-items: center;
+  /* Above the modal layer (30) so a stall stays visible behind panels,
+     below toasts (42). */
+  z-index: 31;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
   opacity: 0;
   pointer-events: none;
   transform: translate(-50%, calc(-50% - var(--center-lift) + 10px)) scale(.98);
@@ -1177,6 +1377,32 @@ button:disabled {
 .center-spinner {
   width: var(--play-icon);
   height: var(--play-icon);
+}
+
+.buffering-label {
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.3;
+  color: rgba(255, 255, 255, .85);
+  text-shadow: 0 1px 8px rgba(0, 0, 0, .6);
+  white-space: nowrap;
+}
+
+.buffering-label:empty {
+  display: none;
+}
+
+/* Perf mode: smaller spinner canvas = fewer pixels repainted per rAF tick
+   while the device is already struggling to refill the buffer. (Gradient
+   caching / fps cap live in loading-indicator.js.) */
+.player.perf-mode .center-spinner {
+  width: 30px;
+  height: 30px;
+}
+
+.player.perf-mode .opening-spinner {
+  width: 40px;
+  height: 40px;
 }
 
 .playback-error {
@@ -1593,6 +1819,13 @@ button:disabled {
   overflow: hidden;
 }
 
+.opening-network-speed {
+  color: rgba(255, 255, 255, .56);
+  font-size: 12px;
+  font-weight: 600;
+  text-align: center;
+}
+
 .opening-progress-track {
   width: 240px;
   height: 4px;
@@ -1653,12 +1886,14 @@ button:disabled {
 
 .scrub {
   width: 100%;
-  height: 10px;
+  /* 28px finger target around the 10px track; negative margins keep the
+     layout box (and track position) exactly where it was. */
+  height: 28px;
   display: block;
   padding: 0;
   transform: none;
   transform-origin: center;
-  margin: 0;
+  margin: -9px 0;
   appearance: none;
   background: transparent;
   cursor: pointer;
@@ -1676,18 +1911,65 @@ button:disabled {
 
 .scrub::-webkit-slider-thumb {
   appearance: none;
-  width: 10px;
-  height: 10px;
-  margin-top: 0;
+  width: 14px;
+  height: 14px;
+  margin-top: -2px;
   border-radius: 999px;
-  background: transparent;
-  box-shadow: none;
+  background: var(--theme-timeline-fill, #fff);
+  box-shadow: 0 1px 6px rgba(0, 0, 0, .45);
   opacity: 0;
+  transition: opacity 140ms ease, transform 140ms ease;
+}
+
+/* Visible thumb + slightly thicker track on hover/focus/drag: the resting
+   bar stays clean, but the grab point is obvious on touch/pen/mouse. */
+.scrub:hover::-webkit-slider-thumb,
+.scrub:focus-visible::-webkit-slider-thumb,
+.scrub:active::-webkit-slider-thumb {
+  opacity: 1;
 }
 
 .scrub:active::-webkit-slider-thumb {
-  transform: none;
-  box-shadow: none;
+  transform: scale(1.25);
+}
+
+.scrub:hover::-webkit-slider-runnable-track,
+.scrub:focus-visible::-webkit-slider-runnable-track,
+.scrub:active::-webkit-slider-runnable-track {
+  height: 12px;
+}
+
+.scrub:disabled {
+  cursor: default;
+  opacity: .55;
+}
+
+.seek-wrap { position: relative; }
+.seek-thumbnail-card {
+  position: absolute;
+  bottom: calc(100% + 8px);
+  width: 176px;
+  padding: 4px;
+  border-radius: 10px;
+  background: rgba(0, 0, 0, .82);
+  border: 1px solid rgba(255, 255, 255, .18);
+  pointer-events: none;
+  z-index: 3;
+}
+.seek-thumbnail-card[hidden] { display: none; }
+.seek-thumbnail-card img {
+  display: block;
+  width: 100%;
+  height: 94px;
+  object-fit: cover;
+  border-radius: 7px;
+}
+.seek-thumbnail-time {
+  display: block;
+  padding: 3px 0 1px;
+  text-align: center;
+  font-size: 12px;
+  color: rgba(255, 255, 255, .92);
 }
 
 .chapter-title {
@@ -1811,6 +2093,18 @@ button:disabled {
   display: block;
   height: 100%;
   background: var(--theme-accent);
+}
+
+.disc-title-detail {
+  display: block;
+  margin-top: 2px;
+  padding-left: 40px;
+  font-size: 14px;
+  color: var(--theme-text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: left;
 }
 
 .chapter-row-remaining {
@@ -1940,6 +2234,14 @@ button:disabled {
 
 .time-label {
   flex: 0 0 auto;
+  /* Real <button> (keyboard-reachable toggle): reset UA chrome, keep the
+     plain-text look, and pad the hit area beyond the 12px glyphs. */
+  appearance: none;
+  background: none;
+  border: 0;
+  margin: 0;
+  padding: 8px 4px;
+  font-family: inherit;
   color: var(--theme-control-foreground);
   font-size: 12px;
   line-height: 1;
@@ -1948,6 +2250,12 @@ button:disabled {
   white-space: nowrap;
   text-shadow: 0 2px 12px rgba(0, 0, 0, .7);
   cursor: pointer;
+}
+
+.time-label:focus-visible {
+  outline: 2px solid var(--theme-focus, #fff);
+  outline-offset: 2px;
+  border-radius: 6px;
 }
 
 .action-pill {
@@ -1996,6 +2304,82 @@ button:disabled {
 
 .action.playback-action:hover {
   background: var(--theme-accent-strong);
+}
+
+/* Customizable player buttons (applyButtonLayout in controls.js).
+   config-hidden is the user's layout choice and must win over every
+   display rule below, including the PiP lock button; availability
+   hiding stays on [hidden]. Overflow buttons show only while the pill
+   is expanded. */
+#playerRoot .config-hidden {
+  display: none !important;
+}
+
+.action.config-overflow {
+  display: none !important;
+}
+
+.action-pill.overflow-expanded .action.config-overflow {
+  display: flex !important;
+}
+
+@media (min-width: 761px) {
+  .action-pill.overflow-expanded .action.config-overflow {
+    display: grid !important;
+  }
+}
+
+.overflow-toggle svg {
+  transition: transform 200ms ease;
+}
+
+.action-pill.overflow-expanded .overflow-toggle svg {
+  transform: rotate(180deg);
+}
+
+/* Toolbar alignment: left is the current layout (pill left, playback
+   status right); center/right move the pill, status stays beside it. */
+.action-row[data-align="center"] .action-pill {
+  margin-inline: auto;
+}
+
+.action-row[data-align="center"] .playback-status,
+.action-row[data-align="right"] .playback-status {
+  margin-left: 0;
+}
+
+.action-row[data-align="right"] .action-pill {
+  margin-left: auto;
+}
+
+/* PiP keeps its compact layout regardless of alignment/overflow: no
+   expand toggle, and the buttons PiP normally shows (subtitles/audio)
+   stay reachable even when placed in overflow. Other overflow buttons
+   remain subject to the PiP hiding list above. */
+.player.pip-mode .action-pill {
+  margin-inline: 0;
+}
+
+.player.pip-mode .overflow-toggle {
+  display: none !important;
+}
+
+.player.pip-mode .action.config-overflow[data-command="subtitles"],
+.player.pip-mode .action.config-overflow[data-command="audio"] {
+  display: flex !important;
+}
+
+@media (max-width: 760px) {
+  /* Small-width optional hiding wins over overflow expansion. */
+  .action-pill.overflow-expanded .action.config-overflow.optional {
+    display: none !important;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .overflow-toggle svg {
+    transition: none;
+  }
 }
 
 @media (min-width: 761px) {
@@ -3782,6 +4166,7 @@ button.action:focus-visible {
   .pause-metadata-overlay,
   .skip-prompt,
   .next-episode-card,
+  .movie-recommendations-card,
   .skip-progress-fill,
   .progress,
   .opening-overlay,
@@ -3931,4 +4316,32 @@ svg {
   display: flex;
   align-items: center;
   gap: 6px;
+}
+
+/* Keyboard shortcut help (? / F1), rows mirror DesktopShortcutHelp.kt. */
+.shortcut-help-body {
+  overflow: auto;
+  padding: 0 20px 20px;
+  color: rgba(255, 255, 255, .82);
+  font-size: 13px;
+  line-height: 1.45;
+}
+.shortcut-help-section {
+  margin: 14px 0 6px;
+  color: #fff;
+  font-weight: 700;
+}
+.shortcut-help-row {
+  display: grid;
+  grid-template-columns: 240px 1fr;
+  gap: 16px;
+  padding: 2px 0;
+}
+.shortcut-help-keys {
+  color: #fff;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.header-button.casting {
+  color: var(--theme-accent, #fff);
 }

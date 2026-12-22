@@ -9,6 +9,7 @@ import com.nuvio.app.core.ui.DialogOption
 import com.nuvio.app.core.ui.DialogSurface
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -23,6 +24,7 @@ import com.nuvio.app.features.player.localizedDescription
 import com.nuvio.app.features.player.IosTargetPrimaries
 import com.nuvio.app.features.player.IosTargetTransfer
 import com.nuvio.app.features.player.PlayerSettingsRepository
+import com.nuvio.app.features.player.manualPictureInPictureSupported
 import com.nuvio.app.isDesktop
 import com.nuvio.app.isIos
 import com.nuvio.app.isWindows
@@ -41,6 +43,7 @@ internal fun PlaybackVideoSettings(
     var showIosHardwareDecoderDialog by remember { mutableStateOf(false) }
     var showIosTargetPrimariesDialog by remember { mutableStateOf(false) }
     var showIosTargetTransferDialog by remember { mutableStateOf(false) }
+    var showAnimePresetDialog by remember { mutableStateOf(false) }
     Column(verticalArrangement = Arrangement.spacedBy(if (isTablet) 18.dp else 12.dp)) {
         if (!isIos) {
             val decoderEnabled = !settings.externalPlayerEnabled
@@ -55,7 +58,7 @@ internal fun PlaybackVideoSettings(
                     if (libmpvOptionsVisible) {
                         SettingsNavigationRow(
                             title = stringResource(Res.string.settings_playback_libmpv_video_output),
-                            description = settings.androidLibmpvVideoOutput.label,
+                            description = settings.androidLibmpvVideoOutput.localizedLabel(),
                             enabled = libmpvOptionsEnabled,
                             isTablet = isTablet,
                             onClick = { showLibmpvVideoOutputDialog = true },
@@ -110,6 +113,14 @@ internal fun PlaybackVideoSettings(
                 }
             }
             if (isWindows) {
+                // RTX Video needs an NVIDIA GPU (enforced again in the Windows
+                // bridge, which probes DXGI adapters), D3D11VA frames (so not
+                // with software decoding, decoderPriority 2), and is forced
+                // off in performance mode / with an external player. The
+                // stored preference is kept; it just cannot be toggled or
+                // take effect while gated.
+                val performanceModeEnabled by PerformanceSettingsRepository.effectiveEnabled.collectAsState()
+                val rtxEnabled = decoderEnabled && !performanceModeEnabled && settings.decoderPriority != 2
                 SettingsSection(
                     title = stringResource(Res.string.settings_playback_nvidia_rtx_video_section),
                     isTablet = isTablet,
@@ -119,6 +130,7 @@ internal fun PlaybackVideoSettings(
                             title = stringResource(Res.string.settings_playback_nvidia_rtx_super_resolution),
                             description = stringResource(Res.string.settings_playback_nvidia_rtx_super_resolution_desc),
                             checked = settings.nvidiaRtxSuperResolutionEnabled,
+                            enabled = rtxEnabled,
                             isTablet = isTablet,
                             onCheckedChange = PlayerSettingsRepository::setNvidiaRtxSuperResolutionEnabled,
                         )
@@ -127,6 +139,7 @@ internal fun PlaybackVideoSettings(
                             title = stringResource(Res.string.settings_playback_nvidia_rtx_hdr),
                             description = stringResource(Res.string.settings_playback_nvidia_rtx_hdr_desc),
                             checked = settings.nvidiaRtxHdrEnabled,
+                            enabled = rtxEnabled,
                             isTablet = isTablet,
                             onCheckedChange = PlayerSettingsRepository::setNvidiaRtxHdrEnabled,
                         )
@@ -178,6 +191,94 @@ internal fun PlaybackVideoSettings(
                 }
             }
         }
+        if (isDesktop) {
+            SettingsSection(
+                title = stringResource(Res.string.settings_playback_section_anime_enhancement),
+                isTablet = isTablet,
+            ) {
+                SettingsGroup(isTablet = isTablet) {
+                    SettingsNavigationRow(
+                        title = stringResource(Res.string.player_anime_preset_title),
+                        description = stringResource(
+                            Res.string.player_anime_preset_with_heavy_gpu_note,
+                            stringResource(
+                                when (settings.animePresetIndex) {
+                                    1 -> Res.string.player_anime_preset_fast
+                                    2 -> Res.string.player_anime_preset_soft
+                                    3 -> Res.string.player_anime_preset_sharp
+                                    else -> Res.string.player_anime_preset_off
+                                },
+                            ),
+                        ),
+                        isTablet = isTablet,
+                        onClick = { showAnimePresetDialog = true },
+                    )
+                    // Anime4K scope (settings-final3 C24): storage/setter/
+                    // consumer existed but the only UI was an unmounted
+                    // in-player panel, so "all media" was unreachable.
+                    if (settings.animePresetIndex > 0) {
+                        SettingsGroupDivider(isTablet = isTablet)
+                        SettingsSwitchRow(
+                            title = stringResource(Res.string.player_anime_scope_all_media),
+                            description = stringResource(
+                                if (settings.animeAllMedia) {
+                                    Res.string.player_anime_scope_all_media_desc
+                                } else {
+                                    Res.string.player_anime_scope_anime_only_desc
+                                },
+                            ),
+                            checked = settings.animeAllMedia,
+                            isTablet = isTablet,
+                            onCheckedChange = PlayerSettingsRepository::setAnimeAllMedia,
+                        )
+                    }
+                    // No PiP on Linux desktop: don't offer a dead toggle.
+                    if (manualPictureInPictureSupported) {
+                        SettingsGroupDivider(isTablet = isTablet)
+                        SettingsSwitchRow(
+                            title = stringResource(Res.string.settings_playback_desktop_mini_player),
+                            description = stringResource(Res.string.settings_playback_desktop_mini_player_description),
+                            checked = settings.miniPlayerEnabled,
+                            isTablet = isTablet,
+                            onCheckedChange = PlayerSettingsRepository::setMiniPlayerEnabled,
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    if (showAnimePresetDialog) {
+        SettingsChoiceDialog(
+            title = stringResource(Res.string.player_anime_preset_title),
+            options = listOf(0, 1, 2, 3),
+            selected = settings.animePresetIndex,
+            label = { index ->
+                stringResource(
+                    when (index) {
+                        1 -> Res.string.player_anime_preset_fast
+                        2 -> Res.string.player_anime_preset_soft
+                        3 -> Res.string.player_anime_preset_sharp
+                        else -> Res.string.player_anime_preset_off
+                    },
+                )
+            },
+            description = { index ->
+                stringResource(
+                    when (index) {
+                        1 -> Res.string.player_anime_preset_fast_desc
+                        2 -> Res.string.player_anime_preset_soft_desc
+                        3 -> Res.string.player_anime_preset_sharp_desc
+                        else -> Res.string.player_anime_preset_off_desc
+                    },
+                )
+            },
+            onSelect = {
+                PlayerSettingsRepository.setAnimePresetIndex(it)
+                showAnimePresetDialog = false
+            },
+            onDismiss = { showAnimePresetDialog = false },
+        )
     }
 
     if (showDecoderPriorityDialog) {
@@ -196,7 +297,7 @@ internal fun PlaybackVideoSettings(
             title = stringResource(Res.string.settings_playback_libmpv_video_output_dialog),
             options = AndroidLibmpvVideoOutput.entries,
             selected = settings.androidLibmpvVideoOutput,
-            label = { it.label },
+            label = { it.localizedLabel() },
             description = { it.localizedDescription() },
             onSelect = {
                 PlayerSettingsRepository.setAndroidLibmpvVideoOutput(it)
@@ -211,7 +312,7 @@ internal fun PlaybackVideoSettings(
             title = stringResource(Res.string.settings_playback_ios_hw_decoder_dialog),
             options = IosHardwareDecoderMode.entries,
             selected = settings.iosHardwareDecoderMode,
-            label = { it.label },
+            label = { it.localizedLabel() },
             onSelect = {
                 PlayerSettingsRepository.setIosHardwareDecoderMode(it)
                 showIosHardwareDecoderDialog = false
@@ -256,11 +357,22 @@ private fun DecoderPriorityDialog(
     onPrioritySelected: (Int) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    val options = listOf(
-        0 to Res.string.settings_playback_decoder_device_only,
-        1 to Res.string.settings_playback_decoder_prefer_device,
-        2 to Res.string.settings_playback_decoder_prefer_app,
-    )
+    // Desktop mpv semantics differ from Android ExoPlayer: 0 disables the
+    // software fallback (unsupported codecs fail), 2 is hwdec=no (full
+    // software decode). Label what each value actually does there.
+    val options = if (isDesktop) {
+        listOf(
+            0 to Res.string.settings_playback_decoder_hardware_only_desktop,
+            1 to Res.string.settings_playback_decoder_hardware_fallback_desktop,
+            2 to Res.string.settings_playback_decoder_software_only_desktop,
+        )
+    } else {
+        listOf(
+            0 to Res.string.settings_playback_decoder_device_only,
+            1 to Res.string.settings_playback_decoder_prefer_device,
+            2 to Res.string.settings_playback_decoder_prefer_app,
+        )
+    }
 
     DialogSurface(
         onDismissRequest = onDismiss,
@@ -289,10 +401,12 @@ private fun DecoderPriorityDialog(
     }
 }
 
-private fun decoderPriorityRes(priority: Int): StringResource = when (priority) {
-    0 -> Res.string.settings_playback_decoder_device_only
-    1 -> Res.string.settings_playback_decoder_prefer_device
-    2 -> Res.string.settings_playback_decoder_prefer_app
+private fun decoderPriorityRes(priority: Int): StringResource = when {
+    isDesktop && priority == 0 -> Res.string.settings_playback_decoder_hardware_only_desktop
+    isDesktop && priority == 2 -> Res.string.settings_playback_decoder_software_only_desktop
+    isDesktop -> Res.string.settings_playback_decoder_hardware_fallback_desktop
+    priority == 0 -> Res.string.settings_playback_decoder_device_only
+    priority == 2 -> Res.string.settings_playback_decoder_prefer_app
     else -> Res.string.settings_playback_decoder_prefer_device
 }
 

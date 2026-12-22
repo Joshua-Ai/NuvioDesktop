@@ -2,8 +2,11 @@ package com.nuvio.app.features.discordrpc
 
 import com.nuvio.app.AppScreenTab
 import com.nuvio.app.core.ui.PresenceSnapshot
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -13,6 +16,9 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import java.io.ByteArrayOutputStream
 import java.io.EOFException
+import java.io.IOException
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.test.Test
@@ -25,23 +31,38 @@ class DiscordIpcClientTest {
     fun rejectedEpisodeIsRetriedWithoutNameAndAssetsOnTheSameConnection() = runBlocking {
         val pipe = ScriptedDiscordPipe(setActivityEvents = listOf(null, "ERROR", null))
         var opened = 0
-        val client = DiscordIpcClient("test-client") { opened++; pipe }
+        val client = DiscordIpcClient("test-client", transportFactory = { opened++; pipe })
         assertTrue(client.connect())
 
         val published = mutableListOf<DiscordActivity>()
-        client.publishPresence(
-            flowOf(
-                PresenceSnapshot.Tab(AppScreenTab.Home),
-                PresenceSnapshot.Player(
-                    title = "Dune: Prophecy",
-                    episodeLabel = "S1E2 - Two Wolves",
-                    posterUrl = "https://img.example/dune.jpg",
-                    isPlaying = true,
-                    positionMs = 600_000L,
-                    durationMs = 3_600_000L,
+        // publishPresence combines the snapshots with the (infinite)
+        // settings/private-viewing StateFlows, so it never returns on its
+        // own -- in production it runs until disconnect. Drive it in a
+        // child job, wait for both publishes, then cancel; the timeout
+        // turns a regression here into a failure instead of a hung suite.
+        val publishing = async {
+            client.publishPresence(
+                flowOf(
+                    PresenceSnapshot.Tab(AppScreenTab.Home),
+                    PresenceSnapshot.Player(
+                        title = "Dune: Prophecy",
+                        episodeLabel = "S1E2 - Two Wolves",
+                        posterUrl = "https://img.example/dune.jpg",
+                        isPlaying = true,
+                        positionMs = 600_000L,
+                        durationMs = 3_600_000L,
+                    ),
                 ),
-            ),
-        ) { published += it }
+                onPublished = { published += it },
+            )
+        }
+        try {
+            withTimeout(10_000L) {
+                while (published.size < 2) delay(10L)
+            }
+        } finally {
+            publishing.cancel()
+        }
 
         assertEquals(1, opened)
         assertEquals(2, published.size)
@@ -58,6 +79,45 @@ class DiscordIpcClientTest {
         val timestamps = retry["timestamps"]!!.jsonObject
         assertEquals(sent[1]["timestamps"], retry["timestamps"])
         assertEquals(3_600L, timestamps.long("end") - timestamps.long("start"))
+    }
+
+    @Test
+    fun wedgedPipeTimesOutInsteadOfBlockingForever() = runBlocking {
+        // Discord accepts the pipe but never answers the handshake: connect
+        // must give up at the IO deadline (watchdog closes the pipe) rather
+        // than parking the caller in readFully forever.
+        val pipe = WedgedDiscordPipe()
+        val client = DiscordIpcClient("test-client", transportFactory = { pipe }, ioTimeoutMs = 200L)
+        val startedAt = System.nanoTime()
+        assertFalse(client.connect())
+        val elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedAt)
+        assertTrue(elapsedMs < 5_000L, "connect took ${elapsedMs}ms")
+        assertTrue(pipe.closed.await(5, TimeUnit.SECONDS), "watchdog did not close the wedged pipe")
+    }
+
+    @Test
+    fun reconnectBackoffGrowsToCapAndResetsAtZeroFailures() {
+        assertEquals(15_000L, discordReconnectDelayMs(0))
+        assertEquals(30_000L, discordReconnectDelayMs(1))
+        assertEquals(60_000L, discordReconnectDelayMs(2))
+        assertEquals(5L * 60_000L, discordReconnectDelayMs(20))
+    }
+}
+
+// Never answers; readFully parks until close() unblocks it, like a wedged
+// named pipe / socket whose peer accepted but stopped responding.
+private class WedgedDiscordPipe : DiscordPipe {
+    val closed = CountDownLatch(1)
+
+    override fun write(bytes: ByteArray) = Unit
+
+    override fun readFully(buffer: ByteArray) {
+        closed.await()
+        throw IOException("pipe closed")
+    }
+
+    override fun close() {
+        closed.countDown()
     }
 }
 

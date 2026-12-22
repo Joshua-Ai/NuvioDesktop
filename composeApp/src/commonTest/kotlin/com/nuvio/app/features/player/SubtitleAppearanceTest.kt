@@ -52,6 +52,58 @@ class SubtitleAppearanceTest {
     }
 
     @Test
+    fun perLineBackgroundMapsToOpaqueBoxBorderStyle() {
+        val bg = Color(0xCC000000)
+        assertEquals(
+            "opaque-box",
+            SubtitleStyleState(backgroundColor = bg).mpvSubtitleBorderStyle,
+        )
+        assertEquals(
+            "background-box",
+            SubtitleStyleState(
+                backgroundColor = bg,
+                appearance = SubtitleAppearance(backgroundPerLine = false),
+            ).mpvSubtitleBorderStyle,
+        )
+        // No background: per-line is irrelevant, outline/shadow geometry applies.
+        assertEquals(
+            "outline-and-shadow",
+            SubtitleStyleState(backgroundColor = Color.Transparent).mpvSubtitleBorderStyle,
+        )
+        assertEquals(
+            "outline-and-shadow",
+            SubtitleStyleState(
+                backgroundColor = Color.Transparent,
+                appearance = SubtitleAppearance(backgroundPerLine = false),
+            ).mpvSubtitleBorderStyle,
+        )
+    }
+
+    @Test
+    fun effectiveBlurExcludesOutlineForPerLineBox() {
+        val bg = Color(0xCC000000)
+        val perLine = SubtitleStyleState(
+            backgroundColor = bg,
+            appearance = SubtitleAppearance(outlineBlur = 10, backgroundPerLine = true),
+        )
+        // Opaque box consumes the outline slot: only shadow blur applies,
+        // so toggling per-line changes the single value bridges cache.
+        assertEquals(4f, perLine.mpvEffectiveSubtitleBlur(shadowBlur = 4f, performanceMode = false))
+        // Performance mode caps even the shadow-only effective value.
+        assertEquals(3f, perLine.mpvEffectiveSubtitleBlur(shadowBlur = 4f, performanceMode = true))
+        val wholeBlock = perLine.copy(
+            appearance = perLine.appearance.copy(backgroundPerLine = false),
+        )
+        // Whole-block includes the outline: level 10 * 1.5 softness = 15,
+        // regardless of the host's global performance mode (Auto low-end
+        // detection must not leak in past the injected performanceMode).
+        assertEquals(15f, wholeBlock.mpvEffectiveSubtitleBlur(shadowBlur = 4f, performanceMode = false))
+        // ...and the injected cap applies to the outline too, not just shadow.
+        assertEquals(3f, wholeBlock.mpvEffectiveSubtitleBlur(shadowBlur = 4f, performanceMode = true))
+        assertEquals(3f, cappedMpvSubtitleBlur(4f, performanceMode = true))
+    }
+
+    @Test
     fun fontImportRejectsTruncatedTablesAndUnsupportedContainers() {
         val truncated = byteArrayOf(0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0)
         assertFalse(isSupportedSubtitleFont("font.ttf", truncated))

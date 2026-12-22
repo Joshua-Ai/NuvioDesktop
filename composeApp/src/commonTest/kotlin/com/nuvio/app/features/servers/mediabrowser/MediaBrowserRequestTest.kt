@@ -1,6 +1,7 @@
 package com.nuvio.app.features.servers.mediabrowser
 
 import com.nuvio.app.features.servers.ServerConnection
+import com.nuvio.app.features.servers.ServerDirectPlayProfile
 import com.nuvio.app.features.servers.ServerTitleQuery
 import com.nuvio.app.features.servers.ServerIndexEntry
 import com.nuvio.app.features.tracking.TrackingExternalIds
@@ -337,9 +338,79 @@ class MediaBrowserRequestTest {
         assertEquals("1000000000", direct.url.parameters["maxStreamingBitrate"])
         assertTrue(direct.text.contains("\"MaxStreamingBitrate\":1000000000"))
         assertTrue(direct.text.contains("\"DirectPlayProfiles\":[{\"Type\":\"Video\"}]"))
-        assertFalse(fallback.text.contains("\"DirectPlayProfiles\":[{\"Type\":\"Video\"}]"))
+        // A restart (allowDirectPlay=false) keeps the profile; only
+        // EnableDirectPlay flips, so the server may still direct-stream copy.
+        assertTrue(fallback.text.contains("\"DirectPlayProfiles\":[{\"Type\":\"Video\"}]"))
+        assertEquals("false", fallback.url.parameters["enableDirectPlay"])
         assertFalse(limited.text.contains("\"DirectPlayProfiles\":[{\"Type\":\"Video\"}]"))
         assertTrue(limited.text.contains("\"AudioCodec\":\"aac,mp3,ac3,eac3,flac,opus,vorbis\""))
+    }
+
+    @Test
+    fun cappedDesktopProfileIsBroadButBoundedTo1080p() = runTest {
+        val http = TestHttp {
+            "{\"PlaySessionId\": \"ps1\", \"MediaSources\": [{\"Id\": \"ms1\", \"SupportsDirectPlay\": true}]}"
+        }
+        val jellyfin = JellyfinProvider(http.client)
+        val target = ServerPlaybackTarget(ServerItemRef("cabc", "i1"), mediaSourceId = "ms1")
+
+        jellyfin.preparePlayback(
+            session("jellyfin", "https://media.example.com/jellyfin"),
+            ServerPlaybackRequest(
+                target,
+                ServerPlayerCapabilities(
+                    directPlayAll = true,
+                    profile = ServerDirectPlayProfile.DESKTOP_MPV_CAPPED,
+                ),
+            ),
+        )
+
+        val text = http.requests.single().text
+        // Broad containers/audio direct-play (no phone-profile remux)...
+        assertTrue(text.contains("avi,ts,m2ts"))
+        // dca/mlp aliases sit between dts/truehd/pcm in the claimed list.
+        assertTrue(text.contains("dts,dca,truehd,mlp,pcm"))
+        // ...but no AV1 claim, resolution bounded by codec conditions,
+        // H.264-first transcode target, and image subtitles embedded
+        // rather than burned in.
+        assertFalse(text.contains("av1"))
+        assertTrue(text.contains("\"CodecProfiles\""))
+        assertTrue(text.contains("\"Property\":\"Width\",\"Value\":\"1920\""))
+        assertTrue(text.contains("\"Property\":\"Height\",\"Value\":\"1080\""))
+        assertTrue(text.contains("\"VideoCodec\":\"h264,hevc\""))
+        assertTrue(text.contains("{\"Format\":\"pgssub\",\"Method\":\"Embed\"}"))
+        assertFalse(text.contains("{\"Format\":\"pgssub\",\"Method\":\"Encode\"}"))
+        // SDR-only + bitrate conditions on every claimed codec, capped
+        // streaming bitrate, DTS alias.
+        assertTrue(text.contains("\"Property\":\"VideoRangeType\",\"Value\":\"SDR\""))
+        assertTrue(text.contains("\"Codec\":\"vc1\""))
+        assertTrue(text.contains("\"MaxStreamingBitrate\":40000000"))
+        assertTrue(text.contains("dts,dca,truehd"))
+        assertEquals("40000000", http.requests.single().url.parameters["maxStreamingBitrate"])
+    }
+
+    @Test
+    fun cappedRestartDoesNotUncap() = runTest {
+        val http = TestHttp {
+            "{\"PlaySessionId\": \"ps1\", \"MediaSources\": [{\"Id\": \"ms1\", \"TranscodingUrl\": \"/videos/i1/master.m3u8?api_key=old\"}]}"
+        }
+        val jellyfin = JellyfinProvider(http.client)
+        val playback = jellyfin.preparePlayback(
+            session("jellyfin", "https://media.example.com/jellyfin"),
+            ServerPlaybackRequest(
+                ServerPlaybackTarget(ServerItemRef("cabc", "i1"), mediaSourceId = "ms1"),
+                ServerPlayerCapabilities(
+                    directPlayAll = true,
+                    allowDirectPlay = false,
+                    profile = ServerDirectPlayProfile.DESKTOP_MPV_CAPPED,
+                ),
+            ),
+        )
+        val text = http.requests.single().text
+        assertFalse(text.contains("av1"))
+        assertTrue(text.contains("dts,dca,truehd"))
+        assertTrue(playback.url.contains("MaxWidth=1920"))
+        assertTrue(playback.url.contains("MaxHeight=1080"))
     }
 
     @Test

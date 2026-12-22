@@ -1,6 +1,7 @@
 package com.nuvio.app.features.servers.plex
 
 import com.nuvio.app.features.servers.ServerConnection
+import com.nuvio.app.features.servers.ServerDirectPlayProfile
 import com.nuvio.app.features.servers.ServerException
 import com.nuvio.app.features.servers.ServerFailure
 import com.nuvio.app.features.servers.ServerItemRef
@@ -263,13 +264,97 @@ class PlexProviderTest {
             if (request.url.encodedPath.startsWith("/library/parts/")) {
                 206 to "x"
             } else {
-                ok(movieItem.replace("\"audioCodec\":\"truehd\"", "\"audioCodec\":\"eac3\""))
+                // canDirectPlay checks the selected audio stream's codec, not
+                // just the media-level summary, so both must become eac3
+                // (the fixture's selected stream is otherwise still TrueHD,
+                // which ExoPlayer cannot play and correctly transcodes).
+                ok(
+                    movieItem
+                        .replace("\"audioCodec\":\"truehd\"", "\"audioCodec\":\"eac3\"")
+                        .replace("\"codec\":\"truehd\"", "\"codec\":\"eac3\""),
+                )
             }
         }
 
         val playback = plex.preparePlayback(session, request.copy(capabilities = ServerPlayerCapabilities(directPlayAll = false)))
 
         assertEquals(ServerPlayMethod.DIRECT_PLAY, playback.playMethod)
+    }
+
+    @Test
+    fun cappedDesktopDirectPlays1080pTrueHdButConverts4k() = runTest {
+        val capped = ServerPlayerCapabilities(
+            directPlayAll = true,
+            profile = ServerDirectPlayProfile.DESKTOP_MPV_CAPPED,
+        )
+        // 1080p HEVC + TrueHD: the phone profile would convert this; the
+        // capped desktop profile direct-plays it.
+        val (plex1080, _) = provider { request ->
+            if (request.url.encodedPath.startsWith("/library/parts/")) {
+                206 to "x"
+            } else {
+                ok(
+                    movieItem
+                        .replace("\"videoResolution\":\"4k\"", "\"videoResolution\":\"1080\",\"width\":1920,\"height\":1080"),
+                )
+            }
+        }
+        assertEquals(
+            ServerPlayMethod.DIRECT_PLAY,
+            plex1080.preparePlayback(session, request.copy(capabilities = capped)).playMethod,
+        )
+
+        // The same file at 4K converts, with transcode ceilings and no
+        // wildcard direct-play profile for Plex to copy it through.
+        val (plex4k, http) = provider { request ->
+            when (request.url.encodedPath) {
+                "/video/:/transcode/universal/decision" ->
+                    ok("{\"MediaContainer\":{\"generalDecisionCode\":1001}}")
+                else -> ok(movieItem)
+            }
+        }
+        val playback = plex4k.preparePlayback(session, request.copy(capabilities = capped))
+        assertEquals(ServerPlayMethod.TRANSCODE, playback.playMethod)
+        val decision = http.requests("/video/:/transcode/universal/decision").single()
+        assertEquals("1920x1080", decision.url.parameters["videoResolution"])
+        assertEquals("20000", decision.url.parameters["maxVideoBitrate"])
+        assertFalse(decision.headers["X-Plex-Client-Profile-Extra"].orEmpty().contains("videoCodec=*"))
+        // DTS aliases + aligned codec lists for direct-stream copy.
+        val extra = decision.headers["X-Plex-Client-Profile-Extra"].orEmpty()
+        assertTrue(extra.contains("dca-ma"))
+        assertTrue(extra.contains("vc1"))
+    }
+
+    @Test
+    fun cappedDesktopDirectPlaysDtsAliasButConvertsHdr() = runTest {
+        val capped = ServerPlayerCapabilities(
+            directPlayAll = true,
+            profile = ServerDirectPlayProfile.DESKTOP_MPV_CAPPED,
+        )
+        val base = movieItem
+            .replace("\"videoResolution\":\"4k\"", "\"videoResolution\":\"1080\",\"width\":1920,\"height\":1080")
+        val (plexDts, _) = provider { request ->
+            if (request.url.encodedPath.startsWith("/library/parts/")) {
+                206 to "x"
+            } else {
+                ok(base.replace("\"codec\":\"truehd\"", "\"codec\":\"dca-ma\""))
+            }
+        }
+        assertEquals(
+            ServerPlayMethod.DIRECT_PLAY,
+            plexDts.preparePlayback(session, request.copy(capabilities = capped)).playMethod,
+        )
+        val (plexHdr, _) = provider { request ->
+            when (request.url.encodedPath) {
+                "/video/:/transcode/universal/decision" ->
+                    ok("{\"MediaContainer\":{\"generalDecisionCode\":1001}}")
+                else -> ok(base.replace("\"Stream\":[", "\"Stream\":[{\"id\":99,\"streamType\":1,\"codec\":\"hevc\",\"colorTrc\":\"smpte2084\"},"))
+            }
+        }
+        assertEquals(
+            ServerPlayMethod.TRANSCODE,
+            plexHdr.preparePlayback(session, request.copy(capabilities = capped)).playMethod,
+        )
     }
 
     @Test
@@ -308,7 +393,9 @@ class PlexProviderTest {
         assertEquals(ServerPlayMethod.TRANSCODE, playback.playMethod)
         assertTrue(playback.url.startsWith("http://192.168.1.20:32400/video/:/transcode/universal/start.m3u8?"))
         assertEquals(listOf("Video is transcoding"), playback.transcodeReasons)
-        assertEquals(listOf(101 to false, 102 to true), playback.burnInSubtitles.map { it.index to it.selected })
+        // 101 is an external SRT sidecar, not a burn-in candidate; only the PGS track is.
+        assertEquals(listOf(102 to true), playback.burnInSubtitles.map { it.index to it.selected })
+        assertEquals("burn", Url(playback.url).parameters["subtitles"])
         val choice = http.requests("/library/parts/5").single()
         assertEquals(HttpMethod.Put, choice.method)
         assertEquals("102", choice.url.parameters["subtitleStreamID"])
@@ -320,6 +407,30 @@ class PlexProviderTest {
             playback.playSessionId,
             http.requests("/video/:/transcode/universal/stop").single().url.parameters["session"],
         )
+    }
+
+    @Test
+    fun externalTextSubtitleIsSidecarNotBurnedIn() = runTest {
+        val (plex, _) = provider { request ->
+            when (request.url.encodedPath) {
+                "/video/:/transcode/universal/decision" ->
+                    ok("""{"MediaContainer":{"generalDecisionCode":1001}}""")
+                "/library/parts/5" -> ok("")
+                else -> ok(movieItem)
+            }
+        }
+
+        val playback = plex.preparePlayback(
+            session,
+            request.copy(
+                capabilities = ServerPlayerCapabilities(directPlayAll = true, allowDirectPlay = false),
+                subtitleStreamIndex = 101,
+            ),
+        )
+
+        assertEquals("none", Url(playback.url).parameters["subtitles"])
+        assertTrue(playback.subtitles.any { it.url.contains("/library/streams/101") })
+        assertTrue(playback.burnInSubtitles.none { it.selected })
     }
 
     @Test

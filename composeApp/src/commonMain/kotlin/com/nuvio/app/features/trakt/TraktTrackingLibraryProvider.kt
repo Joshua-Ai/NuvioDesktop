@@ -1,5 +1,6 @@
 package com.nuvio.app.features.trakt
 
+import com.nuvio.app.core.concurrent.PlaybackWorkGate
 import com.nuvio.app.features.library.LibraryItem
 import com.nuvio.app.features.library.LibrarySection
 import com.nuvio.app.features.tracking.TrackingLibraryProvider
@@ -26,7 +27,13 @@ object TraktTrackingLibraryProvider : TrackingLibraryProvider {
     override fun clearLocalState() = TraktLibraryRepository.clearLocalState()
 
     override suspend fun refresh(intent: TrackingRefreshIntent) = when (intent) {
-        TrackingRefreshIntent.AUTOMATIC -> TraktLibraryRepository.ensureFresh()
+        // Automatic refresh defers behind playback in performance mode; user/invalidated below
+        // stays immediate. (ensureFresh itself is also on the membership-write path, so the
+        // gate lives here, not there.)
+        TrackingRefreshIntent.AUTOMATIC -> {
+            PlaybackWorkGate.awaitNonessentialWorkAllowed()
+            TraktLibraryRepository.ensureFresh()
+        }
         TrackingRefreshIntent.USER_INITIATED,
         TrackingRefreshIntent.INVALIDATED,
         -> TraktLibraryRepository.refreshNow()

@@ -27,23 +27,38 @@ import com.nuvio.app.core.ui.accentBrush
 import com.nuvio.app.core.ui.gradientMask
 import com.nuvio.app.core.ui.nuvio
 import com.nuvio.app.core.ui.themePalette
-import com.nuvio.app.features.downloads.DownloadStatus
 import com.nuvio.app.features.downloads.DownloadsRepository
+import com.nuvio.app.features.settings.PerformanceSettingsRepository
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import nuvio.composeapp.generated.resources.Res
 import nuvio.composeapp.generated.resources.compose_settings_root_downloads_title
 import org.jetbrains.compose.resources.stringResource
 
 @Composable
 internal fun LibraryDownloadsButton(onClick: () -> Unit) {
-    val downloads by remember {
+    // Derived + distinct: progress ticks must not recompose this header
+    // button on every tab; only active/inactive transitions matter.
+    val hasActiveDownload by remember {
         DownloadsRepository.ensureLoaded()
         DownloadsRepository.uiState
-    }.collectAsStateWithLifecycle()
+            .map { state -> state.items.any { it.isActive } }
+            .distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = false)
     val hasUnseenCompleted by DownloadsRepository.hasUnseenCompleted.collectAsStateWithLifecycle()
+    val performanceMode by remember {
+        PerformanceSettingsRepository.ensureLoaded()
+        PerformanceSettingsRepository.effectiveEnabled
+    }.collectAsStateWithLifecycle()
 
     IconButton(onClick = onClick) {
         when {
-            downloads.items.any { it.status == DownloadStatus.Downloading } -> FlowingDownloadIcon()
+            // Static gradient in perf mode: no infinite transition/offscreen.
+            hasActiveDownload && performanceMode -> DownloadIcon(
+                modifier = Modifier.gradientMask(MaterialTheme.themePalette.accentBrush()),
+                tint = Color.White,
+            )
+            hasActiveDownload -> FlowingDownloadIcon()
             hasUnseenCompleted -> DownloadIcon(
                 modifier = Modifier.gradientMask(MaterialTheme.themePalette.accentBrush()),
                 tint = Color.White,

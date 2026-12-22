@@ -68,7 +68,13 @@ fun buildHomeCatalogDefinitions(addons: List<ManagedAddon>): List<HomeCatalogDef
                     descriptorSignature = buildHomeCatalogDescriptorSignature(addon, manifest, catalog),
                 )
             }
-    }.distinctBy(HomeCatalogDefinition::key) + ServerCatalog.homeDefinitions()
+    // Distinct across the combined list: server keys are appended after the
+    // addon distinct, so a server/addon (or server/server) key collision
+    // would otherwise reach the home and collapse two rows into one.
+    }.let { addonDefinitions ->
+        (addonDefinitions.distinctBy(HomeCatalogDefinition::key) + ServerCatalog.homeDefinitions())
+            .distinctBy(HomeCatalogDefinition::key)
+    }
 
 private fun buildHomeCatalogDescriptorSignature(
     addon: ManagedAddon,

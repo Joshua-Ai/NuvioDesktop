@@ -17,6 +17,7 @@
 #include <atomic>
 #include <clocale>
 #include <cmath>
+#include <cstdlib>
 #include <dlfcn.h>
 #include <mutex>
 #include <string>
@@ -47,6 +48,18 @@
 #endif
 
 static constexpr double kMaxVolumePercent = 200.0;
+
+// mpv log floor from the environment: warn normally (info lines would cross
+// JNI only to be discarded), info under NUVIO_DEBUG=1 / NUVIO_BRIDGE_DEBUG.
+// In-app capture raises a live player via setLogLevel and restores this.
+static const char *NuvioMpvLogLevelFromEnv() {
+    const char *debug = std::getenv("NUVIO_DEBUG");
+    if ((debug != nullptr && std::string(debug) == "1") ||
+        std::getenv("NUVIO_BRIDGE_DEBUG") != nullptr) {
+        return "info";
+    }
+    return "warn";
+}
 
 @class PlayerMetalView;
 @class MpvWebPlayer;
@@ -145,7 +158,10 @@ static jstring javaStringFromNSString(JNIEnv *env, NSString *value) {
 - (void)updateControlsJson:(NSString *)controlsJson;
 - (void)requestFocus;
 - (void)beginWindowDrag;
-- (void)reparentSurfaceToHostView:(NSView *)hostView;
+- (BOOL)reparentSurfaceToHostView:(NSView *)hostView;
+// performSelectorOnMainThread cannot return a value; the JNI entry passes
+// @[hostView, NSMutableDictionary] and reads the result back out.
+- (void)reparentSurfaceWithRequest:(NSArray *)request;
 - (void)setPaused:(BOOL)paused;
 - (BOOL)isPaused;
 - (void)seekToMilliseconds:(long long)positionMs;
@@ -162,6 +178,8 @@ static jstring javaStringFromNSString(JNIEnv *env, NSString *value) {
 - (BOOL)isEnded;
 - (NSString *)audioTracksJson;
 - (NSString *)subtitleTracksJson;
+- (BOOL)setStringProperty:(const char *)name value:(NSString *)value;
+- (void)setLogLevel:(BOOL)verbose;
 - (void)selectAudioTrackId:(int)trackId;
 - (void)setAudioLanguages:(NSString *)languages;
 - (void)selectSubtitleTrackId:(int)trackId;
@@ -1181,6 +1199,12 @@ static void setMpvOptionString(mpv_handle *mpv, const char *name, const char *va
     NSString *_appliedSubtitleAssOverride;
     NSString *_appliedSubtitleAssStyleOverride;
     BOOL _appliedSubtitleStripSdh;
+    BOOL _hasAppliedSubtitleAppearance;
+    NSString *_appliedSubtitleFont;
+    NSString *_appliedSubtitleFontsDir;
+    NSString *_appliedSubtitleShadowColor;
+    double _appliedSubtitleShadowOffset;
+    double _appliedSubtitleShadowBlur;
 }
 
 - (instancetype)initWithHostView:(NSView *)hostView
@@ -1326,8 +1350,17 @@ static void setMpvOptionString(mpv_handle *mpv, const char *name, const char *va
     // the native view remains movable through the window manager on macOS.
 }
 
-- (void)reparentSurfaceToHostView:(NSView *)newHostView {
-    if (!newHostView || !newHostView.window) return;
+- (void)reparentSurfaceWithRequest:(NSArray *)request {
+    NSView *hostView = request[0];
+    NSMutableDictionary *result = request[1];
+    result[@"success"] = @([self reparentSurfaceToHostView:hostView]);
+}
+
+- (BOOL)reparentSurfaceToHostView:(NSView *)newHostView {
+    // Truthful result: the old void version early-returned here and Kotlin
+    // read "no exception" as success, stranding the video / disposing the
+    // window that still held the surface on restore.
+    if (!newHostView || !newHostView.window || !_videoView || !_webView) return NO;
     [self endWindowTracking];
     NSView *oldHostView = _hostView;
     [[NSNotificationCenter defaultCenter] removeObserver:self
@@ -1367,6 +1400,7 @@ static void setMpvOptionString(mpv_handle *mpv, const char *name, const char *va
     [_videoView updateMetalLayerLayout];
     [_videoView scheduleRenderUpdate];
     [self requestFocus];
+    return _videoView.superview == newHostView && _webView.superview == newHostView;
 }
 
 - (void)layoutControlsWebViewToBounds:(NSRect)bounds immediate:(BOOL)immediate {
@@ -1764,7 +1798,10 @@ static void setMpvOptionString(mpv_handle *mpv, const char *name, const char *va
     }
     _initialStartSeconds = initialPositionMs > 0 ? (double)initialPositionMs / 1000.0 : 0.0;
 
-    mpv_request_log_messages(_mpv, "info");
+    // Warn floor normally: info lines otherwise cross JNI only to be dropped
+    // by the Kotlin diagnostic filter. NUVIO_DEBUG=1 / NUVIO_BRIDGE_DEBUG
+    // raise to info; in-app capture raises a live player via setLogLevel.
+    mpv_request_log_messages(_mpv, NuvioMpvLogLevelFromEnv());
     setMpvOptionString(_mpv, "config", "no");
     setMpvOptionString(_mpv, "osc", "no");
     setMpvOptionString(_mpv, "input-default-bindings", "yes");
@@ -2638,11 +2675,33 @@ static void nuvioMpvWakeup(void *ctx) {
                           shadowOffset:(double)shadowOffset
                             shadowBlur:(double)shadowBlur {
     if (!_mpv) return;
-    if (fontsDir.length > 0) [self setStringProperty:"sub-fonts-dir" value:fontsDir];
-    [self setStringProperty:"sub-font" value:font];
-    [self setStringProperty:"sub-shadow-color" value:shadowColor];
-    mpv_set_property(_mpv, "sub-shadow-offset", MPV_FORMAT_DOUBLE, &shadowOffset);
-    mpv_set_property(_mpv, "sub-blur", MPV_FORMAT_DOUBLE, &shadowBlur);
+    // Per-field dedupe, mirroring applySubtitleStyle: reapplied on every
+    // controls show/hide (lift-subtitles) and track change, and re-setting
+    // sub-font/sub-fonts-dir forces libass to re-resolve the font and
+    // re-rasterise the current cue even when nothing changed.
+    std::lock_guard<std::mutex> styleLock(_subtitleStyleMutex);
+    BOOL firstApply = !_hasAppliedSubtitleAppearance;
+    if (fontsDir.length > 0 && (firstApply || ![_appliedSubtitleFontsDir isEqualToString:fontsDir])) {
+        [self setStringProperty:"sub-fonts-dir" value:fontsDir];
+        _appliedSubtitleFontsDir = [fontsDir copy];
+    }
+    if (firstApply || ![_appliedSubtitleFont isEqualToString:font]) {
+        [self setStringProperty:"sub-font" value:font];
+        _appliedSubtitleFont = [font copy];
+    }
+    if (firstApply || ![_appliedSubtitleShadowColor isEqualToString:shadowColor]) {
+        [self setStringProperty:"sub-shadow-color" value:shadowColor];
+        _appliedSubtitleShadowColor = [shadowColor copy];
+    }
+    if (firstApply || _appliedSubtitleShadowOffset != shadowOffset) {
+        mpv_set_property(_mpv, "sub-shadow-offset", MPV_FORMAT_DOUBLE, &shadowOffset);
+        _appliedSubtitleShadowOffset = shadowOffset;
+    }
+    if (firstApply || _appliedSubtitleShadowBlur != shadowBlur) {
+        mpv_set_property(_mpv, "sub-blur", MPV_FORMAT_DOUBLE, &shadowBlur);
+        _appliedSubtitleShadowBlur = shadowBlur;
+    }
+    _hasAppliedSubtitleAppearance = YES;
 }
 
 - (void)applySubtitleStyleWithTextColor:(NSString *)textColor
@@ -2810,9 +2869,15 @@ static void nuvioMpvWakeup(void *ctx) {
     return result;
 }
 
-- (void)setStringProperty:(const char *)name value:(NSString *)value {
+- (BOOL)setStringProperty:(const char *)name value:(NSString *)value {
+    if (!_mpv) return NO;
+    return mpv_set_property_string(_mpv, name, (value ?: @"").UTF8String) >= 0;
+}
+
+// In-app debug capture toggle: info while capturing, env floor after.
+- (void)setLogLevel:(BOOL)verbose {
     if (!_mpv) return;
-    mpv_set_property_string(_mpv, name, (value ?: @"").UTF8String);
+    mpv_request_log_messages(_mpv, verbose ? "info" : NuvioMpvLogLevelFromEnv());
 }
 
 - (void)command:(NSArray<NSString *> *)args {
@@ -3595,21 +3660,24 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_layoutNativeSubvie
 ) {
 }
 
-extern "C" JNIEXPORT void JNICALL
+extern "C" JNIEXPORT jboolean JNICALL
 Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_reparentSurfaceNative(
     JNIEnv *, jobject, jlong handle, jlong hostViewPtr
 ) {
-    if (handle == 0 || hostViewPtr == 0) return;
+    if (handle == 0 || hostViewPtr == 0) return JNI_FALSE;
     MpvWebPlayer *player = (__bridge MpvWebPlayer *)(void *)(intptr_t)handle;
     NSView *hostView = (__bridge NSView *)(void *)(intptr_t)hostViewPtr;
+    NSMutableDictionary *result = [NSMutableDictionary dictionary];
     // AWT can query Java focus while the PiP window becomes key. Its main thread
     // then waits in AWTRunLoopMode for the EDT, which is waiting here. GCD's main
     // queue is not serviced in that mode; schedule the move in AWT's loop too.
-    // Keep the move synchronous so the old window is not disposed before it ends.
-    [player performSelectorOnMainThread:@selector(reparentSurfaceToHostView:)
-                            withObject:hostView
+    // Keep the move synchronous so the old window is not disposed before it ends,
+    // and propagate the real result instead of assuming success.
+    [player performSelectorOnMainThread:@selector(reparentSurfaceWithRequest:)
+                            withObject:@[hostView, result]
                          waitUntilDone:YES
                                  modes:@[NSRunLoopCommonModes, @"AWTRunLoopMode"]];
+    return [result[@"success"] boolValue] ? JNI_TRUE : JNI_FALSE;
 }
 
 extern "C" JNIEXPORT void JNICALL
@@ -3823,6 +3891,41 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_stringProperty(
     NSString *value = [player stringProperty:chars fallback:@""];
     env->ReleaseStringUTFChars(name, chars);
     return env->NewStringUTF(value.UTF8String);
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_setStringProperty(
+    JNIEnv *env,
+    jobject /* bridge */,
+    jlong handle,
+    jstring name,
+    jstring value
+) {
+    if (handle == 0 || name == nullptr) return JNI_FALSE;
+    MpvWebPlayer *player = (__bridge MpvWebPlayer *)(void *)(intptr_t)handle;
+    // Not GetStringUTFChars: that yields Modified UTF-8 (CESU-8), so a value
+    // containing a non-BMP character (e.g. an emoji in the cache path handed
+    // to glsl-shaders) is invalid UTF-8, stringWithUTF8String returns nil,
+    // and the property would silently be set to "" while reporting success.
+    // jstringToString converts from UTF-16 like the Linux/Windows bridges,
+    // and maps a null value to "" to match them.
+    std::string propertyName = jstringToString(env, name);
+    std::string propertyValue = jstringToString(env, value);
+    BOOL ok = [player setStringProperty:propertyName.c_str()
+                                  value:[NSString stringWithUTF8String:propertyValue.c_str()] ?: @""];
+    return ok ? JNI_TRUE : JNI_FALSE;
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_setLogLevel(
+    JNIEnv *,
+    jobject /* bridge */,
+    jlong handle,
+    jboolean verbose
+) {
+    if (handle == 0) return;
+    MpvWebPlayer *player = (__bridge MpvWebPlayer *)(void *)(intptr_t)handle;
+    [player setLogLevel:verbose == JNI_TRUE];
 }
 
 extern "C" JNIEXPORT jstring JNICALL

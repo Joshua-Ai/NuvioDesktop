@@ -115,6 +115,12 @@ fun ControllerNavigationHost(
                     backLabel = "Home",
                     rightStickLabel = "Scroll",
                 )
+                selectedTab == AppScreenTab.LiveTv -> ControllerScreenContext(
+                    screenType = ControllerScreenType.Catalog,
+                    selectLabel = "Play",
+                    backLabel = "Home",
+                    rightStickLabel = "Scroll",
+                )
                 selectedTab == AppScreenTab.Settings -> ControllerScreenContext(
                     screenType = ControllerScreenType.Settings,
                     selectLabel = "Select",

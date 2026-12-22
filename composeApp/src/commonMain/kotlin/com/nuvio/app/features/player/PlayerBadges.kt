@@ -2,6 +2,7 @@ package com.nuvio.app.features.player
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.produceState
@@ -30,8 +31,11 @@ internal fun PlayerScreenRuntime.rememberPlayerBadges(): List<StreamBadge> {
     }.collectAsStateWithLifecycle()
     if (!settings.showInPlayer) return emptyList()
     val controller = playerController
-    LaunchedEffect(controller, activeSourceUrl, selectedAudioIndex, controlsVisible, playbackSnapshot.isLoading) {
-        if (controller != null && (controlsVisible || isDesktop) && !playbackSnapshot.isLoading) {
+    // Derived so the 250 ms snapshot tick does not recompose this scope;
+    // only the loading flag matters here.
+    val isLoading by remember(this) { derivedStateOf { playbackSnapshot.isLoading } }
+    LaunchedEffect(controller, activeSourceUrl, selectedAudioIndex, controlsVisible, isLoading) {
+        if (controller != null && (controlsVisible || isDesktop) && !isLoading) {
             streamMediaInfo = controller.getMediaInfo()
         }
     }

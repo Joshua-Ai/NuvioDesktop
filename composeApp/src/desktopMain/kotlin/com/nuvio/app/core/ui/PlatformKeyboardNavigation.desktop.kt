@@ -19,6 +19,8 @@ import com.nuvio.app.controller.rememberIsControllerNavigationActive
 import com.nuvio.app.features.player.PlayerCommand
 import com.nuvio.app.features.player.PlayerControllerBridge
 import com.nuvio.app.features.player.desktop.DesktopHostOs
+import com.nuvio.app.features.player.desktop.DesktopPlayerPictureInPicture
+import com.nuvio.app.features.player.desktop.toggleDesktopAppFullscreen
 import java.awt.AWTEvent
 import java.awt.Component
 import java.awt.Cursor
@@ -79,7 +81,9 @@ private fun resolveComposeInputComponent(): java.awt.Component? {
  * keyboard handling listens for. This mirrors the keyboard path exactly, so text fields keep
  * consuming Enter themselves.
  */
-private fun replayEnterAsKeyEvent() {
+private fun replayEnterAsKeyEvent() = replayKeyAsKeyEvent(KeyEvent.VK_ENTER)
+
+private fun replayKeyAsKeyEvent(keyCode: Int) {
     val focusManager = java.awt.KeyboardFocusManager.getCurrentKeyboardFocusManager()
     val target = resolveComposeInputComponent() ?: return
     target.requestFocusInWindow()
@@ -87,11 +91,11 @@ private fun replayEnterAsKeyEvent() {
     javax.swing.SwingUtilities.invokeLater {
         focusManager.redispatchEvent(
             target,
-            KeyEvent(target, KeyEvent.KEY_PRESSED, timestamp, 0, KeyEvent.VK_ENTER, KeyEvent.CHAR_UNDEFINED),
+            KeyEvent(target, KeyEvent.KEY_PRESSED, timestamp, 0, keyCode, KeyEvent.CHAR_UNDEFINED),
         )
         focusManager.redispatchEvent(
             target,
-            KeyEvent(target, KeyEvent.KEY_RELEASED, timestamp, 0, KeyEvent.VK_ENTER, KeyEvent.CHAR_UNDEFINED),
+            KeyEvent(target, KeyEvent.KEY_RELEASED, timestamp, 0, keyCode, KeyEvent.CHAR_UNDEFINED),
         )
     }
 }
@@ -178,16 +182,120 @@ private fun deepestMouseTarget(component: java.awt.Component): java.awt.Componen
 
 internal fun KeyEvent.navigationShortcut(mac: Boolean): XboxButton? {
     if (isAltDown || isAltGraphDown) return null
-    if (isControlDown && keyCode == KeyEvent.VK_TAB) return if (isShiftDown) XboxButton.LB else XboxButton.RB
+    // Ctrl+B / Ctrl+Tab must not steal keys while typing; Ctrl+K / Ctrl+F
+    // focusing search from a text field is the intended behaviour.
+    val inTextField = component?.inputMethodRequests != null ||
+        ControllerFocusEngine.focusedNodeSnapshot.value?.isTextInput == true
+    if (isControlDown && keyCode == KeyEvent.VK_TAB) {
+        if (inTextField) return null
+        return if (isShiftDown) XboxButton.LB else XboxButton.RB
+    }
     if (!isShiftDown && (isControlDown || mac && isMetaDown)) {
-        if (keyCode == KeyEvent.VK_K) return XboxButton.Y
-        if (keyCode == KeyEvent.VK_B) return XboxButton.Menu
+        if (keyCode == KeyEvent.VK_K || keyCode == KeyEvent.VK_F) return XboxButton.Y
+        if (keyCode == KeyEvent.VK_B) return if (inTextField) null else XboxButton.Menu
     }
     if (keyCode == KeyEvent.VK_CONTEXT_MENU || (isShiftDown && keyCode == KeyEvent.VK_F10)) {
-        if (component?.inputMethodRequests != null || ControllerFocusEngine.focusedNodeSnapshot.value?.isTextInput == true) return null
+        if (inTextField) return null
         return XboxButton.X
     }
     return null
+}
+
+/**
+ * Player letter/page keys for when Compose (not the native controls overlay) owns keyboard focus.
+ *
+ * The overlay (controls.js) handles the same keys while it is focused, so the two paths must
+ * agree — see DesktopShortcutHelp for the shared table. Panel keys toggle their panel in both
+ * layers. Plain letters require no Shift (Shift+letter is only the explicit Shift+N / Shift+J/L
+ * fine-seek / Shift+,/. speed bindings, plus Shift+/ for help), so Caps Lock / Shift accidents
+ * do not open panels. F (fullscreen) is handled by the dispatcher, not a PlayerCommand, because
+ * it toggles the desktop window / PiP rather than player state.
+ */
+internal fun KeyEvent.playerShortcut(): PlayerCommand? {
+    if (isControlDown || isMetaDown || isAltDown || isAltGraphDown) return null
+    // Never steal typing from party chat / subtitle search / any text field in the player.
+    if (component?.inputMethodRequests != null) return null
+    if (isShiftDown) {
+        return when (keyCode) {
+            KeyEvent.VK_J -> PlayerCommand.FineSeekBack
+            KeyEvent.VK_L -> PlayerCommand.FineSeekForward
+            KeyEvent.VK_N -> PlayerCommand.NextEpisode
+            KeyEvent.VK_COMMA -> PlayerCommand.SpeedDown
+            KeyEvent.VK_PERIOD -> PlayerCommand.SpeedUp
+            else -> null
+        }
+    }
+    return when (keyCode) {
+        KeyEvent.VK_J -> PlayerCommand.SeekBack
+        KeyEvent.VK_L -> PlayerCommand.SeekForward
+        KeyEvent.VK_K -> PlayerCommand.TogglePlayback
+        KeyEvent.VK_A, KeyEvent.VK_T -> PlayerCommand.Audio
+        KeyEvent.VK_S -> PlayerCommand.Subtitles
+        KeyEvent.VK_E -> PlayerCommand.Episodes
+        KeyEvent.VK_Q -> PlayerCommand.Sources
+        KeyEvent.VK_R -> PlayerCommand.Quality
+        KeyEvent.VK_C -> PlayerCommand.LiveChannels
+        KeyEvent.VK_G -> PlayerCommand.SubtitleDelayEarlier
+        KeyEvent.VK_H -> PlayerCommand.SubtitleDelayLater
+        KeyEvent.VK_P -> PlayerCommand.PictureInPicture
+        KeyEvent.VK_M -> PlayerCommand.ToggleMute
+        KeyEvent.VK_B -> PlayerCommand.CycleAudioTrack
+        KeyEvent.VK_V -> PlayerCommand.ToggleSubtitles
+        KeyEvent.VK_O -> PlayerCommand.SubtitleOpacityToggle
+        KeyEvent.VK_I -> PlayerCommand.SubtitleOpacityDown
+        KeyEvent.VK_BACK_QUOTE -> PlayerCommand.CycleSpeed
+        KeyEvent.VK_SLASH -> PlayerCommand.SpeedReset
+        KeyEvent.VK_PAGE_UP -> PlayerCommand.ChannelNext
+        KeyEvent.VK_PAGE_DOWN -> PlayerCommand.ChannelPrevious
+        else -> null
+    }
+}
+
+/** Panel commands that may run (to close their panel) while a panel is open. */
+internal val PlayerCommand.isPanelToggle: Boolean
+    get() = this == PlayerCommand.Audio || this == PlayerCommand.Subtitles ||
+        this == PlayerCommand.Episodes || this == PlayerCommand.Sources ||
+        this == PlayerCommand.Quality || this == PlayerCommand.LiveChannels
+
+/**
+ * Keys whose auto-repeat is meaningful (seek / volume / delay / opacity /
+ * speed steps / channel zap). Every other shortcut key is a toggle and its
+ * repeat is swallowed, so holding it cannot flicker panels or playback.
+ */
+internal fun KeyEvent.isRepeatableShortcutKey(): Boolean = when (keyCode) {
+    KeyEvent.VK_LEFT, KeyEvent.VK_RIGHT, KeyEvent.VK_UP, KeyEvent.VK_DOWN,
+    KeyEvent.VK_J, KeyEvent.VK_L, KeyEvent.VK_G, KeyEvent.VK_H, KeyEvent.VK_I,
+    KeyEvent.VK_COMMA, KeyEvent.VK_PERIOD,
+    KeyEvent.VK_PAGE_UP, KeyEvent.VK_PAGE_DOWN,
+    -> true
+    else -> false
+}
+
+/**
+ * Coalesces held plain-skip keys (input-final2 C4): each Seek/FineSeek is an
+ * exact mpv seek, and OS auto-repeat fires ~9.5/s, so a held ArrowLeft/J was
+ * a seek storm on the Go 2's 2 cores. The first press dispatches immediately
+ * (single-tap latency unchanged); auto-repeats dispatch at most once per
+ * [windowMs] (~4/s, still 40 s/s at a 10 s step). Deliberate re-presses
+ * (key released in between, so not a repeat) always dispatch. The command
+ * carries no multiplier, so intermediate repeats are dropped rather than
+ * summed -- accumulating the delta needs a seek-by-amount command in the
+ * player layer.
+ */
+internal class PlainSkipCoalescer(private val windowMs: Long = 250L) {
+    private var lastSeekAtMs = Long.MIN_VALUE
+
+    /** True when [command] should dispatch now; false = swallow this repeat. */
+    fun shouldDispatch(command: PlayerCommand, isRepeat: Boolean, nowMs: Long): Boolean {
+        if (command != PlayerCommand.SeekBack && command != PlayerCommand.SeekForward &&
+            command != PlayerCommand.FineSeekBack && command != PlayerCommand.FineSeekForward
+        ) {
+            return true
+        }
+        if (isRepeat && nowMs - lastSeekAtMs < windowMs) return false
+        lastSeekAtMs = nowMs
+        return true
+    }
 }
 
 @Composable
@@ -251,6 +359,22 @@ actual fun PlatformKeyboardNavigationHost() {
             when (event) {
                 is ControllerEvent.Navigate -> {
                     ControllerManager.notifyNavigationInput()
+                    // A focused range control (rating stars/slider) consumes Left/Right
+                    // itself; replay as a real arrow key instead of moving focus away.
+                    if (HorizontalRangeFocus.hasFocus &&
+                        (event.direction == ControllerDirection.Left ||
+                            event.direction == ControllerDirection.Right)
+                    ) {
+                        replayKeyAsKeyEvent(
+                            if (event.direction == ControllerDirection.Left) {
+                                KeyEvent.VK_LEFT
+                            } else {
+                                KeyEvent.VK_RIGHT
+                            },
+                        )
+                        ControllerSoundPlayer.playNavigate()
+                        return@collect
+                    }
                     val padMoved = activeFocusManager().moveSpatialFocus(event.direction)
                     if (padMoved) {
                         ControllerSoundPlayer.playNavigate()
@@ -277,16 +401,80 @@ actual fun PlatformKeyboardNavigationHost() {
     }
 
     DisposableEffect(Unit) {
+        // AWT has no repeat flag: track pressed keys so toggle shortcuts do
+        // not flicker at the OS repeat rate while held. The timestamp guard
+        // recovers if a release was missed (focus change while held).
+        val pressedShortcutKeys = mutableMapOf<Int, Long>()
+        val seekCoalescer = PlainSkipCoalescer()
         val dispatcher = java.awt.KeyEventDispatcher { event: KeyEvent ->
+            if (event.id == KeyEvent.KEY_RELEASED) {
+                pressedShortcutKeys.remove(event.keyCode)
+                return@KeyEventDispatcher false
+            }
             if (event.id != KeyEvent.KEY_PRESSED) return@KeyEventDispatcher false
+            val nowMs = System.currentTimeMillis()
+            val previousPressMs = pressedShortcutKeys.put(event.keyCode, nowMs)
+            val isRepeat = previousPressMs != null && nowMs - previousPressMs < 1_000L
+            if (isRepeat && !event.isRepeatableShortcutKey() &&
+                event.component?.inputMethodRequests == null &&
+                (event.playerShortcut() != null || event.keyCode == KeyEvent.VK_SPACE ||
+                    event.keyCode == KeyEvent.VK_ENTER || event.keyCode == KeyEvent.VK_F ||
+                    event.navigationShortcut(DesktopHostOs.current == DesktopHostOs.MACOS) != null)
+            ) {
+                return@KeyEventDispatcher true
+            }
 
             val isPlayerActive = ControllerManager.screenContext.value.screenType ==
                 ControllerScreenType.Player
 
+            // With a player panel/modal/chat open, arrows/Space/Enter/letters belong to panel
+            // focus (handled by the generic paths below), not playback — same rule the
+            // controls overlay applies while its modal is open.
+            val playerPanelOpen = isPlayerActive && PlayerControllerBridge.isPanelOpen()
+
             // Inside the player the arrows are playback controls, not focus movement.
+            // With a panel open only the panel-toggle keys run (to close it);
+            // everything else belongs to panel focus below.
             if (isPlayerActive) {
-                if (event.keyCode == KeyEvent.VK_SPACE || event.keyCode == KeyEvent.VK_ENTER) {
-                    if (PlayerControllerBridge.dispatch(PlayerCommand.TogglePlayback)) {
+                val modified = event.isControlDown || event.isMetaDown ||
+                    event.isAltDown || event.isAltGraphDown
+                if (!playerPanelOpen && !modified && !event.isShiftDown &&
+                    event.component?.inputMethodRequests == null &&
+                    (event.keyCode == KeyEvent.VK_SPACE || event.keyCode == KeyEvent.VK_ENTER)
+                ) {
+                    // Enter activates a visible skip prompt first (overlay parity).
+                    val command = if (event.keyCode == KeyEvent.VK_ENTER &&
+                        PlayerControllerBridge.isSkipPromptVisible()
+                    ) {
+                        PlayerCommand.SkipPrompt
+                    } else {
+                        PlayerCommand.TogglePlayback
+                    }
+                    if (PlayerControllerBridge.dispatch(command)) {
+                        return@KeyEventDispatcher true
+                    }
+                }
+                if (!playerPanelOpen && !modified && !event.isShiftDown &&
+                    event.keyCode == KeyEvent.VK_F &&
+                    event.component?.inputMethodRequests == null
+                ) {
+                    // Same as the overlay's F: exit PiP if in it, else fullscreen.
+                    if (DesktopPlayerPictureInPicture.isEnabled) {
+                        DesktopPlayerPictureInPicture.toggle()
+                    } else {
+                        toggleDesktopAppFullscreen()
+                    }
+                    return@KeyEventDispatcher true
+                }
+                val playerCommand = event.playerShortcut()
+                if (playerCommand != null && (!playerPanelOpen || playerCommand.isPanelToggle)) {
+                    // Held J/L: swallow coalesced repeats instead of dispatching
+                    // an exact seek per OS auto-repeat (C4).
+                    if (!seekCoalescer.shouldDispatch(playerCommand, isRepeat, nowMs)) {
+                        return@KeyEventDispatcher true
+                    }
+                    if (PlayerControllerBridge.dispatch(playerCommand)) {
+                        ControllerManager.notifyNavigationInput()
                         return@KeyEventDispatcher true
                     }
                 }
@@ -305,6 +493,9 @@ actual fun PlatformKeyboardNavigationHost() {
             // Enter activates the spatially focused item. Fall through to Compose when the engine
             // has nothing registered, so regular buttons keep their native Enter handling.
             if (event.keyCode == KeyEvent.VK_ENTER) {
+                if (event.isControlDown || event.isMetaDown || event.isAltDown) {
+                    return@KeyEventDispatcher false
+                }
                 if (event.component?.inputMethodRequests != null) return@KeyEventDispatcher false
                 return@KeyEventDispatcher ControllerManager.dispatchKeyboardSelect()
             }
@@ -324,16 +515,36 @@ actual fun PlatformKeyboardNavigationHost() {
             }
 
             val horizontal = direction == ControllerDirection.Left || direction == ControllerDirection.Right
-            if ((horizontal || event.modifiersEx != 0) && event.component?.inputMethodRequests != null) {
+            // Arrows belong to the text field while typing (caret/selection movement,
+            // including Up/Down in multiline fields); Tab/arrows after leaving the
+            // field still move focus. Modified arrows keep their text-editing meaning.
+            if (event.component?.inputMethodRequests != null) {
+                return@KeyEventDispatcher false
+            }
+            // A focused range control (rating stars/slider) adjusts with Left/Right.
+            if (horizontal && event.modifiersEx == 0 && HorizontalRangeFocus.hasFocus) {
                 return@KeyEventDispatcher false
             }
 
-            if (isPlayerActive) {
+            // Modified arrows keep their text/OS meaning (Alt+Left is back,
+            // handled by DesktopKeyboardShortcutHost); never seek/volume.
+            if (event.isControlDown || event.isMetaDown || event.isAltDown || event.isAltGraphDown) {
+                return@KeyEventDispatcher false
+            }
+
+            if (isPlayerActive && !playerPanelOpen) {
                 val command = when (direction) {
-                    ControllerDirection.Left -> PlayerCommand.SeekBack
-                    ControllerDirection.Right -> PlayerCommand.SeekForward
+                    ControllerDirection.Left ->
+                        if (event.isShiftDown) PlayerCommand.FineSeekBack else PlayerCommand.SeekBack
+                    ControllerDirection.Right ->
+                        if (event.isShiftDown) PlayerCommand.FineSeekForward else PlayerCommand.SeekForward
                     ControllerDirection.Up -> PlayerCommand.VolumeUp
                     ControllerDirection.Down -> PlayerCommand.VolumeDown
+                }
+                // Held Left/Right: same coalescing as J/L (C4); volume repeats
+                // pass through (cheap, no exact seek).
+                if (!seekCoalescer.shouldDispatch(command, isRepeat, nowMs)) {
+                    return@KeyEventDispatcher true
                 }
                 if (PlayerControllerBridge.dispatch(command)) {
                     ControllerManager.notifyNavigationInput()

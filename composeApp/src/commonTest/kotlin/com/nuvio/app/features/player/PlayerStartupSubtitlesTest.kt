@@ -15,6 +15,30 @@ class PlayerStartupSubtitlesTest {
         assertTrue("/storage/emulated/0/Movie.en.srt".isLocalSubtitleUri())
         assertFalse("https://opensubtitles.example/download/12345".isLocalSubtitleUri())
         assertFalse("http://example.com/sub.srt".isLocalSubtitleUri())
+        assertTrue("C:\\Users\\joshua\\Downloads\\Movie.en.srt".isLocalSubtitleUri())
+        assertTrue("D:/subs/Movie.en.srt".isLocalSubtitleUri())
+        assertTrue("\\\\server\\share\\Movie.en.srt".isLocalSubtitleUri())
+    }
+
+    @Test
+    fun downloadedLocalSubtitlesJoinThePoolOnDesktopOnly() {
+        val local = StreamSubtitle(
+            url = "file:///downloads/Movie.mkv.subtitles/0.srt",
+            language = "en",
+            name = "English",
+        )
+        // Desktop mpv receives externalSubtitles only as a headers lookup,
+        // so pooling is the only way downloaded subtitles are selectable.
+        assertEquals(
+            listOf(local.url),
+            mergeStreamAndAddonSubtitles(emptyList(), listOf(local), includeLocalSubtitles = true)
+                .map { it.url },
+        )
+        // Android/iOS load them as native tracks; pooling would duplicate.
+        assertEquals(
+            emptyList(),
+            mergeStreamAndAddonSubtitles(emptyList(), listOf(local), includeLocalSubtitles = false),
+        )
     }
 
     @Test
@@ -28,7 +52,11 @@ class PlayerStartupSubtitlesTest {
                 addonName = "OpenSubtitles",
             ),
         )
+        // Pin the non-desktop pooling rule: the default follows isDesktop,
+        // and on desktop the local file below joins the pool by design
+        // (see downloadedLocalSubtitlesJoinThePoolOnDesktopOnly).
         val merged = mergeStreamAndAddonSubtitles(
+            includeLocalSubtitles = false,
             addonSubtitles = fetched,
             streamSubtitles = listOf(
                 StreamSubtitle(

@@ -1,5 +1,6 @@
 package com.nuvio.app.features.watchprogress
 
+import com.nuvio.app.features.profiles.ProfileRepository
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -53,6 +54,19 @@ object ContinueWatchingPreferencesRepository {
     fun clearLocalState() {
         hasLoaded = false
         _uiState.value = ContinueWatchingPreferencesUiState()
+    }
+
+    /**
+     * Profile deletion: erase [profileId]'s stored preferences and card
+     * display settings whether or not it is active, so a recreated index
+     * does not inherit them (incl. dismissed next-up keys).
+     */
+    fun removeProfileData(profileId: Int) {
+        ContinueWatchingPreferencesStorage.removeProfile(profileId)
+        if (ProfileRepository.activeProfileId == profileId) {
+            clearLocalState()
+            ContinueWatchingCardDisplayRepository.clearLocalState()
+        }
     }
 
     internal fun applyFromSync(

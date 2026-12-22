@@ -348,10 +348,14 @@ enum NuvioAppTab: String, CaseIterable, Hashable {
     case home = "Home"
     case search = "Search"
     case library = "Library"
+    case liveTv = "LiveTv"
     case settings = "Settings"
 
     var fallbackTitle: String {
-        String(localized: String.LocalizationValue(rawValue))
+        // Kotlin publishes the localized Live TV title; this is only the
+        // pre-publish fallback ("LiveTv" is not a localization key).
+        if self == .liveTv { return "Live TV" }
+        return String(localized: String.LocalizationValue(rawValue))
     }
 
     static func from(kotlinName: String?) -> NuvioAppTab? {
@@ -359,6 +363,7 @@ enum NuvioAppTab: String, CaseIterable, Hashable {
         case "home": return .home
         case "search": return .search
         case "library": return .library
+        case "livetv", "live_tv", "live-tv": return .liveTv
         case "settings", "profile": return .settings
         default: return nil
         }
@@ -369,6 +374,7 @@ enum NuvioAppTab: String, CaseIterable, Hashable {
         case .home: return "NuvioTabHome"
         case .search: return "NuvioTabSearch"
         case .library: return "NuvioTabLibrary"
+        case .liveTv: return "NuvioTabLiveTv"
         case .settings: return "NuvioTabProfile"
         }
     }
@@ -378,6 +384,7 @@ enum NuvioAppTab: String, CaseIterable, Hashable {
         case .home: return "house.fill"
         case .search: return "magnifyingglass"
         case .library: return "rectangle.stack.fill"
+        case .liveTv: return "tv.fill"
         case .settings: return "person.crop.circle.fill"
         }
     }
@@ -661,10 +668,23 @@ final class AppNavigationCoordinator: ObservableObject {
     @Published private(set) var localizedSwitchProfileTitle = ""
     @Published private(set) var localizedAddProfileTitle = ""
     @Published var isProfileSwitcherPresented = false
+    // Live TV only exists when configured in Kotlin, which publishes
+    // visibility to UserDefaults (LiveTvStorage.ios) with a change
+    // notification; mirror it so the native tab bar matches the
+    // Compose navigation instead of always/never showing the tab.
+    @Published private(set) var isLiveTvVisible =
+        UserDefaults.standard.bool(forKey: "NuvioLiveTvNavigationVisible")
+
+    var visibleTabs: [NuvioAppTab] {
+        NuvioAppTab.allCases.filter { $0 != .liveTv || isLiveTvVisible }
+    }
+
+    private var liveTvVisibilityObserver: NSObjectProtocol?
 
     let homeCoordinator = TabNavigationCoordinator()
     let searchCoordinator = TabNavigationCoordinator()
     let libraryCoordinator = TabNavigationCoordinator()
+    let liveTvCoordinator = TabNavigationCoordinator()
     let settingsCoordinator = TabNavigationCoordinator()
     let appGateController = AppGateController()
     let profileSwitcherController = NativeProfileSwitcherController()
@@ -675,10 +695,34 @@ final class AppNavigationCoordinator: ObservableObject {
             guard let self, self.isAppReady else { return }
             self.isProfileSwitcherPresented = true
         }
+        liveTvVisibilityObserver = NotificationCenter.default.addObserver(
+            forName: Notification.Name("NuvioLiveTvNavigationVisibilityDidChange"),
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                self?.reloadLiveTvVisibility()
+            }
+        }
+    }
+
+    deinit {
+        if let liveTvVisibilityObserver {
+            NotificationCenter.default.removeObserver(liveTvVisibilityObserver)
+        }
+    }
+
+    private func reloadLiveTvVisibility() {
+        isLiveTvVisible = UserDefaults.standard.bool(
+            forKey: "NuvioLiveTvNavigationVisible"
+        )
+        if !isLiveTvVisible && selectedTab == .liveTv {
+            selectedTab = .home
+        }
     }
 
     private var allCoordinators: [TabNavigationCoordinator] {
-        [homeCoordinator, searchCoordinator, libraryCoordinator, settingsCoordinator]
+        [homeCoordinator, searchCoordinator, libraryCoordinator, liveTvCoordinator, settingsCoordinator]
     }
 
     func coordinator(for tab: NuvioAppTab) -> TabNavigationCoordinator {
@@ -686,14 +730,17 @@ final class AppNavigationCoordinator: ObservableObject {
         case .home: return homeCoordinator
         case .search: return searchCoordinator
         case .library: return libraryCoordinator
+        case .liveTv: return liveTvCoordinator
         case .settings: return settingsCoordinator
         }
     }
 
     func activateTab(named tabName: String) {
         guard let tab = NuvioAppTab.from(kotlinName: tabName) else { return }
-        if tab == .home || isAppReady {
-            selectedTab = tab
+        // Hidden Live TV (unconfigured) bounces to Home, matching Kotlin.
+        let destination = (tab == .liveTv && !isLiveTvVisible) ? NuvioAppTab.home : tab
+        if destination == .home || isAppReady {
+            selectedTab = destination
         }
     }
 
@@ -705,6 +752,7 @@ final class AppNavigationCoordinator: ObservableObject {
         home: String,
         search: String,
         library: String,
+        liveTv: String,
         profile: String,
         switchProfile: String,
         addProfile: String
@@ -713,6 +761,7 @@ final class AppNavigationCoordinator: ObservableObject {
             .home: home,
             .search: search,
             .library: library,
+            .liveTv: liveTv,
             .settings: profile,
         ]
         localizedSwitchProfileTitle = switchProfile
@@ -807,11 +856,12 @@ struct NativeNavComposeView: UIViewControllerRepresentable {
             onActivate: { tabName in
                 appCoordinator.activateTab(named: tabName)
             },
-            onTabTitles: { home, search, library, profile, switchProfile, addProfile in
+            onTabTitles: { home, search, library, liveTv, profile, switchProfile, addProfile in
                 appCoordinator.updateTabTitles(
                     home: home,
                     search: search,
                     library: library,
+                    liveTv: liveTv,
                     profile: profile,
                     switchProfile: switchProfile,
                     addProfile: addProfile
@@ -1426,7 +1476,7 @@ struct NativeNavContentView: View {
 
     private var legacyTabs: some View {
         TabView(selection: tabSelection) {
-            ForEach(NuvioAppTab.allCases, id: \.self) { tab in
+            ForEach(appCoordinator.visibleTabs, id: \.self) { tab in
                 TabContentView(
                     tab: tab,
                     usesNativeTabBar: usesNativeTabBar,
@@ -1459,7 +1509,7 @@ struct NativeNavContentView: View {
     @available(iOS 26.0, *)
     private var nativeTabs: some View {
         TabView(selection: tabSelection) {
-            ForEach(NuvioAppTab.allCases, id: \.self) { tab in
+            ForEach(appCoordinator.visibleTabs, id: \.self) { tab in
                 if tab == .settings {
                     Tab(value: tab) {
                         TabContentView(

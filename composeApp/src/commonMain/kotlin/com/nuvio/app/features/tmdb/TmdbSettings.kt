@@ -6,6 +6,8 @@ data class TmdbSettings(
     val language: String = "en",
     val useTrailers: Boolean = true,
     val useArtwork: Boolean = true,
+    /** Prefer artwork (poster/backdrop/logo) in the title's original language. */
+    val preferOriginalArtwork: Boolean = false,
     val useBasicInfo: Boolean = true,
     val useDetails: Boolean = true,
     val useCredits: Boolean = true,

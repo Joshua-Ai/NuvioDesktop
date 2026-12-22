@@ -50,8 +50,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.BiasAlignment
 import androidx.compose.ui.Modifier
@@ -66,6 +66,7 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -100,12 +101,28 @@ import com.nuvio.app.core.ui.ultrawideViewportProgress
 import com.nuvio.app.core.ui.verticalBarWidth
 import com.nuvio.app.core.ui.centeredVerticalBarPadding
 import com.nuvio.app.core.ui.withVerticalBar
+import com.nuvio.app.core.ui.focusedAlignment
+import com.nuvio.app.core.ui.rememberBackdropFocusState
+import com.nuvio.app.core.ui.revealAlpha
+import com.nuvio.app.features.details.HeroTrailerAudioState
+import com.nuvio.app.features.details.HeroTrailerSurface
+import com.nuvio.app.core.ui.LocalDynamicArtworkBackgroundColor
+import com.nuvio.app.core.ui.PrefetchArtworkDominantColors
+import com.nuvio.app.core.ui.applyDesktopHeroPrefetchOptions
+import com.nuvio.app.core.concurrent.PlaybackWorkGate
+import com.nuvio.app.core.ui.rememberDynamicArtworkBackgroundEnabled
+import com.nuvio.app.features.home.HomeCatalogSettingsRepository
+import com.nuvio.app.features.home.HomeHeroStyle
 import com.nuvio.app.features.home.MetaPreview
 import com.nuvio.app.features.home.stableKey
+import com.nuvio.app.features.settings.PerformanceSettingsRepository
 import com.nuvio.app.features.tmdb.originalTmdbImageUrl
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import coil3.SingletonImageLoader
+import coil3.compose.LocalPlatformContext
+import coil3.request.ImageRequest
 import nuvio.composeapp.generated.resources.*
 import org.jetbrains.compose.resources.stringResource
 import kotlin.math.abs
@@ -118,8 +135,19 @@ private const val HERO_SCROLL_PARALLAX = 0.3f
 private const val HERO_SWIPE_THRESHOLD_FRACTION = 0.16f
 private const val HERO_SWIPE_VELOCITY_THRESHOLD = 300f
 private const val HERO_AUTO_SCROLL_INTERVAL_MS = 8_000L
-private const val HERO_TRAILER_START_DELAY_MS = 800L
+internal const val HOME_HERO_TRAILER_MAX_HEIGHT = 1080
+internal const val HOME_HERO_TRAILER_MAX_HEIGHT_PERFORMANCE_MODE = 720
+
+internal fun homeHeroTrailerMaxHeight(performanceModeEnabled: Boolean): Int =
+    if (performanceModeEnabled) {
+        HOME_HERO_TRAILER_MAX_HEIGHT_PERFORMANCE_MODE
+    } else {
+        HOME_HERO_TRAILER_MAX_HEIGHT
+    }
+
 private const val HERO_TRAILER_VISIBLE_SCROLL_FRACTION = 0.35f
+private const val HERO_AUTO_SCROLL_MAX_SCROLL_OFFSET_PX = 160
+private const val HERO_NEXT_ART_PREFETCH_DELAY_MS = 1_200L
 private const val MOBILE_HERO_VIEWPORT_RATIO = 0.82f
 private const val MOBILE_HERO_MIN_HEIGHT_DP = 360f
 private const val MOBILE_HERO_MAX_HEIGHT_DP = 760f
@@ -155,7 +183,9 @@ internal fun HomeHeroSection(
     showImdbRating: Boolean = true,
     showMdbListRatings: Boolean = false,
     backdrop: HomeBackdropState? = null,
+    heroStyle: HomeHeroStyle = HomeHeroStyle.FULL_BLEED,
     onItemClick: ((MetaPreview) -> Unit)? = null,
+    onActiveArtworkChange: ((String?) -> Unit)? = null,
 ) {
     if (items.isEmpty()) return
 
@@ -164,6 +194,16 @@ internal fun HomeHeroSection(
     var pagerDragActive by remember { mutableStateOf(false) }
     var heroTrailerActive by remember { mutableStateOf(false) }
     val autoScrollPage = pagerState.settledPage
+    val activeArtworkUrl = items.getOrNull(pagerState.targetPage.mod(items.size))
+        ?.let { it.banner ?: it.poster }
+    LaunchedEffect(onActiveArtworkChange, activeArtworkUrl) {
+        onActiveArtworkChange?.invoke(activeArtworkUrl)
+    }
+    if (onActiveArtworkChange != null && rememberDynamicArtworkBackgroundEnabled()) {
+        PrefetchArtworkDominantColors(
+            remember(items) { items.mapNotNull { it.banner ?: it.poster } },
+        )
+    }
 
     LaunchedEffect(pagerState) {
         pagerState.scrollToPage(pagerState.currentPage)
@@ -183,7 +223,11 @@ internal fun HomeHeroSection(
         while (
             pagerState.isScrollInProgress ||
             listState?.isScrollInProgress == true ||
-            (listState != null && listState.firstVisibleItemIndex > 0)
+            (listState != null && listState.firstVisibleItemIndex > 0) ||
+            // Half-scrolled hero: paging would crossfade two full-screen
+            // artworks behind the rows for nobody. ~160px of scroll is
+            // still "hero on screen"; beyond that, wait.
+            (listState != null && listState.firstVisibleItemScrollOffset > HERO_AUTO_SCROLL_MAX_SCROLL_OFFSET_PX)
         ) {
             delay(250L)
         }
@@ -192,9 +236,24 @@ internal fun HomeHeroSection(
         pagerState.animateScrollToPage(nextPage)
     }
 
+    val isCardStyle = heroStyle == HomeHeroStyle.CARD
     BoxWithConstraints(
         modifier = modifier
             .fillMaxWidth()
+            .then(
+                if (isCardStyle) {
+                    // Enhanced card hero, adapted: inset from the screen edges
+                    // (aligned with the home section padding on desktop) and
+                    // rounded on every corner instead of edge-to-edge.
+                    Modifier.padding(
+                        top = 16.dp,
+                        start = sectionPadding ?: 16.dp,
+                        end = sectionPadding ?: 16.dp,
+                    )
+                } else {
+                    Modifier
+                },
+            )
             .homeHeroPagerGesture(
                 pagerState = pagerState,
                 itemCount = items.size,
@@ -202,10 +261,10 @@ internal fun HomeHeroSection(
                 onDragActiveChange = { pagerDragActive = it },
             )
             .then(
-                if (isDesktop) {
-                    Modifier
-                } else {
-                    Modifier.clip(RoundedCornerShape(bottomStart = 28.dp, bottomEnd = 28.dp))
+                when {
+                    isCardStyle -> Modifier.clip(RoundedCornerShape(24.dp))
+                    isDesktop -> Modifier
+                    else -> Modifier.clip(RoundedCornerShape(bottomStart = 28.dp, bottomEnd = 28.dp))
                 },
             ),
     ) {
@@ -217,6 +276,38 @@ internal fun HomeHeroSection(
         )
         val heroWidthPx = with(LocalDensity.current) { maxWidth.toPx() }
         val heroHeightPx = with(LocalDensity.current) { layout.heroHeight.toPx() }
+
+        // Prefetch the next hero backdrop while settled, with the exact request
+        // options the incoming layer will use, so the 8 s auto-advance crossfade
+        // does not start a full-bleed decode at animation start. Delayed so it
+        // never competes with first paint / the current hero, next item only,
+        // and skipped while the hero is scrolled past or playback defers
+        // nonessential work. (Logo is not prefetched: its Auto-tier decode size
+        // comes from layout constraints a bare enqueue cannot reproduce.)
+        val platformContext = LocalPlatformContext.current
+        val settledPage = pagerState.settledPage
+        LaunchedEffect(settledPage, items, platformContext, heroWidthPx <= 2048f) {
+            if (!isDesktop || items.size <= 1) return@LaunchedEffect
+            delay(HERO_NEXT_ART_PREFETCH_DELAY_MS)
+            if (pagerState.isScrollInProgress) return@LaunchedEffect
+            if (listState != null && listState.firstVisibleItemIndex > 0) return@LaunchedEffect
+            if (PlaybackWorkGate.shouldDeferNonessentialWork) return@LaunchedEffect
+            val nextItem = items[(settledPage + 1).mod(items.size)]
+            val nextUrl = originalTmdbImageUrl(
+                nextItem.banner ?: nextItem.poster,
+                viewportWidthPx = heroWidthPx,
+            )
+                ?: return@LaunchedEffect
+            val request = ImageRequest.Builder(platformContext)
+                .data(nextUrl)
+                .applyDesktopHeroPrefetchOptions(
+                    // Hero art requests animated playback outside performance
+                    // mode (frozen centrally there); match that cache key.
+                    animated = !PerformanceSettingsRepository.isEnabled,
+                )
+                .build()
+            SingletonImageLoader.get(platformContext).enqueue(request)
+        }
 
         Box(
             modifier = Modifier
@@ -290,10 +381,15 @@ private fun HeroBackgroundLayers(
         itemCount = items.size,
         includePagerNeighbors = includePagerNeighbors,
     )
-
+    // Smart framing stays on in performance mode: capped/cached/off-main
+    // sampling (see BackdropFocus), with a reveal timeout as backstop.
     val backgroundMotionStrength = if (desktopFrame) layout.backgroundMotionStrength else 1f
     layerPages.forEach { page ->
-        key(page) {
+        // Key by item slot, not absolute page: the pager is infinite, so
+        // key(page) remounted composition/layout/text-measure every time an
+        // item came round again. Safe with direction-aware layers (at most
+        // two adjacent pages, distinct slots when itemCount > 2).
+        key(if (items.size > 2) page % items.size else page) {
             val item = items[page % items.size]
             val imageUrl = item.banner ?: item.poster
             var image by remember(imageUrl) { mutableStateOf<coil3.Image?>(null) }
@@ -317,14 +413,28 @@ private fun HeroBackgroundLayers(
                     .height(layout.heroHeight)
                     .heroStretchZoom(stretchPx)
             }
+            val modelUrl = if (desktopFrame) {
+                originalTmdbImageUrl(imageUrl, viewportWidthPx = heroWidthPx)
+            } else {
+                imageUrl
+            }
+            val backdropFocus = rememberBackdropFocusState(
+                modelUrl,
+            )
             AsyncImage(
-                model = if (desktopFrame) originalTmdbImageUrl(imageUrl) else imageUrl,
+                model = modelUrl,
                 contentDescription = item.name,
                 desktopAnimation = NuvioDesktopAnimation.Always,
-                onSuccess = if (desktopFrame) { state -> image = state.result.image } else null,
-                onError = if (backdrop?.enabled == true && !imageUrl.isNullOrBlank()) {
-                    { backdrop.failed(imageUrl) }
-                } else null,
+                onSuccess = { state ->
+                    if (desktopFrame) image = state.result.image
+                    backdropFocus.onImageLoaded(state.result.image)
+                },
+                onError = {
+                    backdropFocus.onImageFailed()
+                    if (backdrop?.enabled == true && !imageUrl.isNullOrBlank()) {
+                        backdrop.failed(imageUrl)
+                    }
+                },
                 modifier = backgroundModifier
                     .graphicsLayer {
                         val pageOffset = heroPageOffset(pagerState, page)
@@ -335,7 +445,7 @@ private fun HeroBackgroundLayers(
                             heroBackgroundScrollScale(scrollOffsetPx)
                         }
 
-                        alpha = heroPageVisibility(pageOffset)
+                        alpha = heroPageVisibility(pageOffset) * backdropFocus.revealAlpha
                         translationX = -pageOffset * heroWidthPx * HERO_BACKGROUND_PARALLAX
                         translationY = if (desktopFrame) {
                             heroDesktopBackgroundScrollTranslationY(scrollOffsetPx) * backgroundMotionStrength
@@ -346,14 +456,16 @@ private fun HeroBackgroundLayers(
                         scaleX = baseScale * scrollScale
                         scaleY = baseScale * scrollScale
                     },
-                alignment = when {
-                    desktopFrame -> BiasAlignment(
-                        horizontalBias = 0f,
-                        verticalBias = DesktopBackdropVerticalBias,
-                    )
-                    layout.isTablet -> Alignment.TopCenter
-                    else -> Alignment.Center
-                },
+                alignment = backdropFocus.focusedAlignment(
+                    when {
+                        desktopFrame -> BiasAlignment(
+                            horizontalBias = 0f,
+                            verticalBias = DesktopBackdropVerticalBias,
+                        )
+                        layout.isTablet -> Alignment.TopCenter
+                        else -> Alignment.Center
+                    },
+                ),
                 contentScale = ContentScale.Crop,
                 desktopImageScaling = NuvioDesktopImageScaling.Disabled,
             )
@@ -376,6 +488,28 @@ private fun HomeHeroTrailerLayer(
     onActiveChange: (Boolean) -> Unit,
     onPlayingChange: (Boolean) -> Unit,
 ) {
+    // Performance mode keeps the hero trailer (it is the home screen's
+    // beauty) but caps it at 720p hardware-decodable and skips speculative
+    // next-title resolution; the user's homeHeroTrailerEnabled preference
+    // is never overwritten. Normal mode is capped at 1080p too: uncapped,
+    // the extractor can pick 2160p/AV1 for an ambient backdrop, which
+    // risks software decode on UHD 615-class GPUs if performance-mode
+    // auto-detection misses. 1080p stays crisp behind the hero gradients.
+    val performanceModeEnabled by remember {
+        PerformanceSettingsRepository.ensureLoaded()
+        PerformanceSettingsRepository.effectiveEnabled
+    }
+        .collectAsStateWithLifecycle()
+    val trailerMaxHeight = homeHeroTrailerMaxHeight(performanceModeEnabled)
+    val homeSettingsUiState by remember {
+        HomeCatalogSettingsRepository.uiState
+    }
+        .collectAsStateWithLifecycle()
+    val trailerStartUnmuted = homeSettingsUiState.heroTrailerStartUnmuted
+    LaunchedEffect(trailerStartUnmuted) {
+        HeroTrailerAudioState.applyStartMuted(HeroTrailerSurface.Home, !trailerStartUnmuted)
+    }
+    val trailerStartDelaySeconds = homeSettingsUiState.heroTrailerStartDelaySeconds
     val enabled = AppFeaturePolicy.trailerPlaybackMode == TrailerPlaybackMode.IN_APP &&
         rememberPosterCardStyleUiState().homeHeroTrailerEnabled
     DisposableEffect(Unit) {
@@ -398,39 +532,60 @@ private fun HomeHeroTrailerLayer(
     val bannerAtRest by remember(pagerState, listState, heroHeightPx) {
         derivedStateOf {
             !pagerState.isScrollInProgress &&
+                listState?.isScrollInProgress != true &&
                 pagerState.currentPage == pagerState.settledPage &&
                 heroScrollOffsetPx(listState, heroHeightPx) < heroHeightPx * HERO_TRAILER_VISIBLE_SCROLL_FRACTION
         }
     }
     val canPlay = screenActive && bannerAtRest
-    var source by remember(item.type, item.id) { mutableStateOf(HomeHeroTrailerSources.cached(item)) }
+    var source by remember(item.type, item.id, trailerMaxHeight) {
+        mutableStateOf(HomeHeroTrailerSources.cached(item, trailerMaxHeight))
+    }
     var resolving by remember(item.type, item.id) { mutableStateOf(false) }
     var finished by remember(item.type, item.id) { mutableStateOf(false) }
+    // The start delay gates playback (not the lookup, which runs in parallel),
+    // so a cached trailer also waits. Default is 0 (instant, Enhanced).
+    var startDelayElapsed by remember(item.type, item.id) {
+        mutableStateOf(trailerStartDelaySeconds <= 0)
+    }
+    LaunchedEffect(item.type, item.id, trailerStartDelaySeconds) {
+        if (trailerStartDelaySeconds <= 0) {
+            startDelayElapsed = true
+        } else {
+            startDelayElapsed = false
+            delay(trailerStartDelaySeconds.toLong() * 1000L)
+            startDelayElapsed = true
+        }
+    }
 
-    LaunchedEffect(item.type, item.id, canPlay) {
+    LaunchedEffect(item.type, item.id, canPlay, trailerMaxHeight) {
         if (!canPlay || finished) return@LaunchedEffect
         if (source == null) {
-            delay(HERO_TRAILER_START_DELAY_MS)
             resolving = true
             try {
-                val resolved = HomeHeroTrailerSources.resolve(item)
+                val resolved = HomeHeroTrailerSources.resolve(item, trailerMaxHeight)
                 source = resolved
                 if (resolved == null) finished = true
             } finally {
                 resolving = false
             }
         }
-        if (nextItem.id != item.id || nextItem.type != item.type) {
-            HomeHeroTrailerSources.resolve(nextItem)
+        // Performance mode: no speculative next-title extraction competing
+        // with the playing trailer for network/CPU (invisible saving).
+        if (
+            PerformanceSettingsRepository.prefetchNextHeroTrailer &&
+            (nextItem.id != item.id || nextItem.type != item.type)
+        ) {
+            HomeHeroTrailerSources.resolve(nextItem, trailerMaxHeight)
         }
     }
 
-    val active = canPlay && !finished && (resolving || source != null)
-    val playing = canPlay && !finished && source != null
+    val active = canPlay && !finished && (!startDelayElapsed || resolving || source != null)
+    val playing = canPlay && !finished && startDelayElapsed && source != null
     LaunchedEffect(active) { onActiveChange(active) }
     LaunchedEffect(playing) { onPlayingChange(playing) }
 
-    if (canPlay && !finished) {
+    if (canPlay && !finished && startDelayElapsed) {
         HomePosterHoverTrailer(
             playbackSource = source,
             soundEnabled = !muted,
@@ -446,23 +601,26 @@ private object HomeHeroTrailerSources {
     private const val MAX_AGE_MS = 30L * 60L * 1000L
     private val entries = mutableMapOf<String, Pair<TimeSource.Monotonic.ValueTimeMark, TrailerPlaybackSource>>()
 
-    fun cached(item: MetaPreview): TrailerPlaybackSource? {
-        val (storedAt, source) = entries[key(item)] ?: return null
+    fun cached(item: MetaPreview, maxHeight: Int?): TrailerPlaybackSource? {
+        val (storedAt, source) = entries[key(item, maxHeight)] ?: return null
         if (storedAt.elapsedNow().inWholeMilliseconds > MAX_AGE_MS) {
-            entries.remove(key(item))
+            entries.remove(key(item, maxHeight))
             return null
         }
         return source
     }
 
-    suspend fun resolve(item: MetaPreview): TrailerPlaybackSource? {
-        cached(item)?.let { return it }
-        val resolved = resolveHomePosterHoverTrailerPlaybackSource(item) ?: return null
-        entries[key(item)] = TimeSource.Monotonic.markNow() to resolved
+    suspend fun resolve(item: MetaPreview, maxHeight: Int?): TrailerPlaybackSource? {
+        cached(item, maxHeight)?.let { return it }
+        val resolved = resolveHomePosterHoverTrailerPlaybackSource(item, maxHeight) ?: return null
+        entries[key(item, maxHeight)] = TimeSource.Monotonic.markNow() to resolved
         return resolved
     }
 
-    private fun key(item: MetaPreview): String = "${item.type}:${item.id}"
+    // Cap is part of the key so toggling performance mode never serves a
+    // source resolved under the other policy.
+    private fun key(item: MetaPreview, maxHeight: Int?): String =
+        "${item.type}:${item.id}|maxHeight=${maxHeight ?: 0}"
 }
 
 @Composable
@@ -546,11 +704,25 @@ private fun rememberHeroLayerPages(
 
     val currentPage = pagerState.currentPage
     val includeNeighbors = includePagerNeighbors || pagerState.isScrollInProgress
-    return remember(currentPage, includeNeighbors, itemCount) {
+    // Direction-aware: only the side actually being revealed mounts. The
+    // target page wins while animating; during a drag the offset sign says
+    // which neighbor is entering (positive offset = moving to next page).
+    // Previously both neighbors mounted, so the invisible trailing layer
+    // still paid an AsyncImage + logo + text layout on every transition.
+    val neighborPage = when {
+        !includeNeighbors -> null
+        pagerState.targetPage != currentPage -> pagerState.targetPage
+        pagerState.currentPageOffsetFraction > 0f -> currentPage + 1
+        pagerState.currentPageOffsetFraction < 0f -> currentPage - 1
+        // Drag just started, no direction yet: mount neither neighbor until
+        // the first delta picks a side (one frame, alpha ~0 either way).
+        else -> null
+    }
+    return remember(currentPage, neighborPage, itemCount) {
         heroLayerPages(
             currentPage = currentPage,
             pageCount = pagerState.pageCount,
-            includeNeighbors = includeNeighbors,
+            neighborPage = neighborPage,
         )
     }
 }
@@ -558,15 +730,12 @@ private fun rememberHeroLayerPages(
 private fun heroLayerPages(
     currentPage: Int,
     pageCount: Int,
-    includeNeighbors: Boolean,
+    neighborPage: Int?,
 ): List<Int> {
-    if (!includeNeighbors || pageCount == 1) return listOf(currentPage)
-
-    val neighbors = listOf(currentPage - 1, currentPage + 1)
-        .map { page -> page.coerceIn(0, pageCount - 1) }
-        .filter { page -> page != currentPage }
-        .distinct()
-    return neighbors + currentPage
+    if (neighborPage == null || pageCount == 1) return listOf(currentPage)
+    val neighbor = neighborPage.coerceIn(0, pageCount - 1)
+    if (neighbor == currentPage) return listOf(currentPage)
+    return listOf(neighbor, currentPage)
 }
 
 @Composable
@@ -587,7 +756,8 @@ private fun HeroDesktopContentLayers(
     )
 
     layerPages.forEach { page ->
-        key(page) {
+        // Item-slot key, as in HeroBackgroundLayers.
+        key(if (items.size > 2) page % items.size else page) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -761,9 +931,14 @@ private fun DesktopHomeHeroFrame(
 ) {
     val colorScheme = MaterialTheme.colorScheme
     val space = NuvioTokens.Space
-    val backgroundColor = { backdrop?.color?.value ?: colorScheme.background }
+    val dynamicWashColor = LocalDynamicArtworkBackgroundColor.current
+    val backgroundColor = {
+        dynamicWashColor?.value ?: backdrop?.color?.value ?: colorScheme.background
+    }
     val cinematic = backdrop?.cinematic == true
-    var heroTrailerMuted by rememberSaveable { mutableStateOf(true) }
+    val heroTrailerMuted by HeroTrailerAudioState
+        .muted(HeroTrailerSurface.Home)
+        .collectAsStateWithLifecycle()
     var heroTrailerPlaying by remember { mutableStateOf(false) }
     val bottomFade = Modifier.heroGradient(backgroundColor) { color ->
         Brush.verticalGradient(
@@ -875,7 +1050,7 @@ private fun DesktopHomeHeroFrame(
             if (heroTrailerPlaying) {
                 HomeHeroTrailerMuteButton(
                     muted = heroTrailerMuted,
-                    onToggle = { heroTrailerMuted = !heroTrailerMuted },
+                    onToggle = { HeroTrailerAudioState.toggleMuted(HeroTrailerSurface.Home) },
                     modifier = Modifier
                         .align(Alignment.TopEnd)
                         .statusBarsPadding()
@@ -940,7 +1115,6 @@ private fun HeroPageIndicatorRow(
     ) {
         repeat(itemCount) { index ->
             val page = heroPageForItem(pagerState.currentPage, index, itemCount)
-            val activeFraction = heroPageVisibility(pagerState, page)
             Box(
                 modifier = Modifier
                     .nuvioFocusBorder(CircleShape, borderWidth = 2.dp)
@@ -951,10 +1125,22 @@ private fun HeroPageIndicatorRow(
                     }
                     .clip(CircleShape)
                     .background(MaterialTheme.colorScheme.onBackground)
+                    // Read the pager fraction in the draw/layout phases only:
+                    // reading it in composition recomposed + re-laid-out the
+                    // indicator row on every pager frame. Visuals unchanged.
                     .graphicsLayer {
-                        alpha = 0.35f + (0.57f * activeFraction)
+                        alpha = 0.35f + (0.57f * heroPageVisibility(pagerState, page))
                     }
-                    .width(8.dp + (24.dp * activeFraction))
+                    .layout { measurable, constraints ->
+                        val widthPx = (8.dp + (24.dp * heroPageVisibility(pagerState, page)))
+                            .roundToPx()
+                        val placeable = measurable.measure(
+                            constraints.copy(minWidth = widthPx, maxWidth = widthPx),
+                        )
+                        layout(widthPx, placeable.height) {
+                            placeable.placeRelative(0, 0)
+                        }
+                    }
                     .height(8.dp),
             )
         }
@@ -989,7 +1175,12 @@ private fun currentHeroItem(
     val currentVisiblePages = heroLayerPages(
         currentPage = currentPage,
         pageCount = pagerState.pageCount,
-        includeNeighbors = true,
+        neighborPage = when {
+            pagerState.targetPage != currentPage -> pagerState.targetPage
+            pagerState.currentPageOffsetFraction > 0f -> currentPage + 1
+            pagerState.currentPageOffsetFraction < 0f -> currentPage - 1
+            else -> null
+        },
     )
     val selectedPage = currentVisiblePages.maxBy { page ->
         heroPageVisibility(pagerState, page)
@@ -1002,10 +1193,20 @@ fun HomeHeroReservedSpace(
     modifier: Modifier = Modifier,
     viewportHeight: Dp? = null,
     mobileBelowSectionHeightHint: Dp? = null,
+    heroStyle: HomeHeroStyle = HomeHeroStyle.FULL_BLEED,
 ) {
     BoxWithConstraints(
         modifier = modifier
             .fillMaxWidth()
+            // Match the card hero's 16dp top inset so empty->card does
+            // not shift the rows below by 16dp.
+            .then(
+                if (heroStyle == HomeHeroStyle.CARD) {
+                    Modifier.padding(top = 16.dp)
+                } else {
+                    Modifier
+                },
+            )
             .clip(RoundedCornerShape(bottomStart = 28.dp, bottomEnd = 28.dp)),
     ) {
         val layout = homeHeroLayout(

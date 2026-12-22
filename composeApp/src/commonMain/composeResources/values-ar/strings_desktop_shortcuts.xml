@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="desktop_shortcut_help_title">اختصارات لوحة المفاتيح</string>
+    <string name="desktop_shortcut_section_anywhere">في أي مكان</string>
+    <string name="desktop_shortcut_section_browsing">التصفح</string>
+    <string name="desktop_shortcut_action_help">اختصارات لوحة المفاتيح (هذه المساعدة)</string>
+    <string name="desktop_shortcut_action_back_close">رجوع / إغلاق اللوحة</string>
+    <string name="desktop_shortcut_action_fullscreen">تبديل ملء الشاشة</string>
+    <string name="desktop_shortcut_action_fullscreen_macos">تبديل ملء الشاشة (تركيبة macOS، تعمل على كل نظام تشغيل)</string>
+    <string name="desktop_shortcut_action_move_focus">نقل التركيز</string>
+    <string name="desktop_shortcut_action_open_focused">فتح / تنشيط العنصر المركّز عليه</string>
+    <string name="desktop_shortcut_action_search">بحث (Cmd على macOS)</string>
+    <string name="desktop_shortcut_action_toggle_navigation">تبديل التنقل (Cmd على macOS)</string>
+    <string name="desktop_shortcut_action_next_previous_tab">علامة التبويب التالية / السابقة</string>
+    <string name="desktop_shortcut_action_options_focused">خيارات العنصر المركّز عليه</string>
+    <string name="desktop_shortcut_action_play_pause">تشغيل / إيقاف مؤقت (اضغط مطولًا على المسافة في الطبقة العلوية لزيادة السرعة)</string>
+    <string name="desktop_shortcut_action_skip_intro_or_play_pause">تخطي المقدمة/الملخص عند ظهور المطالبة، وإلا التشغيل / الإيقاف المؤقت</string>
+    <string name="desktop_shortcut_action_seek_skip">التقديم/الترجيع بثواني التخطي المُعدّة</string>
+    <string name="desktop_shortcut_action_fine_seek">تقديم/ترجيع دقيق بمقدار ثانية واحدة</string>
+    <string name="desktop_shortcut_action_mute">كتم / إلغاء كتم الصوت</string>
+    <string name="desktop_shortcut_action_mini_player">المشغل المصغر (صورة داخل صورة)</string>
+    <string name="desktop_shortcut_action_audio_tracks">المسارات الصوتية</string>
+    <string name="desktop_shortcut_action_next_audio_track">المسار الصوتي التالي</string>
+    <string name="desktop_shortcut_action_toggle_subtitles">إظهار / إخفاء الترجمة</string>
+    <string name="desktop_shortcut_action_subtitle_delay">تأخير الترجمة مبكرًا / متأخرًا (100 مللي ثانية)</string>
+    <string name="desktop_shortcut_action_subtitle_opacity_toggle">تعتيم / استعادة عتامة الترجمة</string>
+    <string name="desktop_shortcut_action_subtitle_opacity_down">خفض عتامة الترجمة بنسبة 10%</string>
+    <string name="desktop_shortcut_action_live_channels">القنوات المباشرة (مصادر خارج Live TV)</string>
+    <string name="desktop_shortcut_action_quality">الجودة (القنوات المباشرة على Live TV)</string>
+    <string name="desktop_shortcut_action_next_previous_channel">القناة المباشرة التالية / السابقة</string>
+    <string name="desktop_shortcut_action_next_episode">الحلقة التالية</string>
+    <string name="desktop_shortcut_action_speed_step">خفض / رفع السرعة</string>
+    <string name="desktop_shortcut_action_speed_reset">إعادة السرعة إلى 1x</string>
+</resources>

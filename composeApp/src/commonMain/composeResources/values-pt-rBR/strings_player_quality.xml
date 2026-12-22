@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="player_quality_current">Qualidade atual</string>
+    <string name="player_quality_currently_playing">Reproduzindo agora</string>
+    <string name="player_quality_no_variants_stream">Esta transmissão não expõe variantes de qualidade selecionáveis.</string>
+    <string name="player_quality_no_variants_channel">Este canal não expõe variantes de qualidade selecionáveis.</string>
+    <string name="player_quality_auto">Auto</string>
+    <string name="player_quality_auto_with_label">Auto (%1$s)</string>
+    <string name="player_quality_recommended_compatible">Qualidade compatível recomendada</string>
+    <string name="player_quality_recommended_with_label">Recomendada: %1$s</string>
+    <string name="player_quality_recommended_for_device">Recomendada para este dispositivo</string>
+    <string name="player_quality_selected">Selecionada</string>
+    <string name="player_quality_inspect_failed">Não foi possível inspecionar as variantes de qualidade HLS.</string>
+    <string name="player_quality_prepare_failed">Não foi possível preparar as variantes de qualidade HLS.</string>
+</resources>

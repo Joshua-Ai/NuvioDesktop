@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="desktop_shortcut_help_title">Raccourcis clavier</string>
+    <string name="desktop_shortcut_section_anywhere">Partout</string>
+    <string name="desktop_shortcut_section_browsing">Navigation</string>
+    <string name="desktop_shortcut_action_help">Raccourcis clavier (cette aide)</string>
+    <string name="desktop_shortcut_action_back_close">Retour / fermer le panneau</string>
+    <string name="desktop_shortcut_action_fullscreen">Basculer en plein écran</string>
+    <string name="desktop_shortcut_action_fullscreen_macos">Basculer en plein écran (combinaison macOS, fonctionne sur tous les systèmes)</string>
+    <string name="desktop_shortcut_action_move_focus">Déplacer le focus</string>
+    <string name="desktop_shortcut_action_open_focused">Ouvrir / activer l’élément ciblé</string>
+    <string name="desktop_shortcut_action_search">Rechercher (Cmd sur macOS)</string>
+    <string name="desktop_shortcut_action_toggle_navigation">Afficher/masquer la navigation (Cmd sur macOS)</string>
+    <string name="desktop_shortcut_action_next_previous_tab">Onglet suivant / précédent</string>
+    <string name="desktop_shortcut_action_options_focused">Options de l’élément ciblé</string>
+    <string name="desktop_shortcut_action_play_pause">Lecture / pause (maintenir Espace dans la superposition pour accélérer)</string>
+    <string name="desktop_shortcut_action_skip_intro_or_play_pause">Passer l’intro/le résumé lorsque l’invite s’affiche, sinon lecture / pause</string>
+    <string name="desktop_shortcut_action_seek_skip">Avancer/reculer du nombre de secondes configuré</string>
+    <string name="desktop_shortcut_action_fine_seek">Saut fin d’1 seconde</string>
+    <string name="desktop_shortcut_action_mute">Couper / rétablir le son</string>
+    <string name="desktop_shortcut_action_mini_player">Mini-lecteur (image dans l’image)</string>
+    <string name="desktop_shortcut_action_audio_tracks">Pistes audio</string>
+    <string name="desktop_shortcut_action_next_audio_track">Piste audio suivante</string>
+    <string name="desktop_shortcut_action_toggle_subtitles">Afficher / masquer les sous-titres</string>
+    <string name="desktop_shortcut_action_subtitle_delay">Décalage des sous-titres plus tôt / plus tard (100 ms)</string>
+    <string name="desktop_shortcut_action_subtitle_opacity_toggle">Atténuer / restaurer l’opacité des sous-titres</string>
+    <string name="desktop_shortcut_action_subtitle_opacity_down">Réduire l’opacité des sous-titres de 10 %</string>
+    <string name="desktop_shortcut_action_live_channels">Chaînes en direct (sources hors Live TV)</string>
+    <string name="desktop_shortcut_action_quality">Qualité (chaînes en direct sur Live TV)</string>
+    <string name="desktop_shortcut_action_next_previous_channel">Chaîne en direct suivante / précédente</string>
+    <string name="desktop_shortcut_action_next_episode">Épisode suivant</string>
+    <string name="desktop_shortcut_action_speed_step">Vitesse inférieure / supérieure</string>
+    <string name="desktop_shortcut_action_speed_reset">Réinitialiser la vitesse à 1x</string>
+</resources>

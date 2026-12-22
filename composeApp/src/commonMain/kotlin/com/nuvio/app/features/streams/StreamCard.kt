@@ -46,7 +46,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import coil3.compose.AsyncImage
+import com.nuvio.app.core.ui.NuvioAsyncImage
 import com.nuvio.app.core.ui.nuvioFocusBorder
 import com.nuvio.app.core.ui.secondaryClickAt
 import com.nuvio.app.core.ui.nuvioDesktopDragScroll
@@ -55,8 +55,13 @@ import com.nuvio.app.core.ui.nuvioFocusBorder
 import com.nuvio.app.features.debrid.DebridProviders
 import com.nuvio.app.isDesktop
 import com.nuvio.app.features.usenet.isLabelBadge
+import nuvio.composeapp.generated.resources.Res
+import nuvio.composeapp.generated.resources.streams_last_used
+import org.jetbrains.compose.resources.stringResource
 
 internal val LocalStreamHighlight = staticCompositionLocalOf<(StreamItem) -> String?> { { null } }
+
+internal val LocalLastUsedStream = staticCompositionLocalOf<(StreamItem) -> Boolean> { { false } }
 
 internal data class SharedStream(
     val label: String,
@@ -80,8 +85,13 @@ internal fun StreamCard(
     isCurrent: Boolean = false,
     currentLabel: String? = null,
     outlined: Boolean = false,
+    showLastUsedWhenCurrent: Boolean = false,
+    // Long-press/right-click actions (pin/copy) stay reachable for streams
+    // that are not selectable for playback (e.g. unsupported Usenet).
+    actionsEnabled: Boolean = enabled,
 ) {
     val partyLabel = if (isCurrent) null else LocalStreamHighlight.current(stream)
+    val lastUsed = (!isCurrent || showLastUsedWhenCurrent) && LocalLastUsedStream.current(stream)
     val cardShape = RoundedCornerShape(12.dp)
     val badgeImages = stream.badges.filter { it.imageURL.isNotBlank() }
     val labelBadges = stream.badges.filter { it.isLabelBadge() }
@@ -119,22 +129,28 @@ internal fun StreamCard(
             )
             .nuvioFocusBorder(cardShape)
             .then(
-                if (isDesktop) {
+                // Only track position when a secondary-click handler needs
+                // it; a state write per layout/scroll frame per card is
+                // pure overhead otherwise (streams-perf C8). The duplicated
+                // focus border that used to follow is gone too.
+                if (isDesktop && onSecondaryClick != null) {
                     Modifier.onGloballyPositioned { coordinates ->
-                        cardPositionInRoot = coordinates.positionInRoot()
+                        val position = coordinates.positionInRoot()
+                        if (position != cardPositionInRoot) cardPositionInRoot = position
                     }
                 } else {
                     Modifier
                 },
             )
-            .nuvioFocusBorder(cardShape)
             .combinedClickable(
-                enabled = enabled,
-                onClick = onClick,
-                onLongClick = if (isDesktop) null else onLongClick,
+                enabled = enabled || actionsEnabled,
+                onClick = { if (enabled) onClick() },
+                // Keep long-press on desktop too: Surface touch/pen has no right-click,
+                // and mouse long-press is harmless (right-click below still works).
+                onLongClick = onLongClick,
             )
             .secondaryClickAt(
-                if (isDesktop && enabled && onSecondaryClick != null) {
+                if (isDesktop && (enabled || actionsEnabled) && onSecondaryClick != null) {
                     { localPosition -> onSecondaryClick(cardPositionInRoot + localPosition) }
                 } else {
                     null
@@ -162,6 +178,10 @@ internal fun StreamCard(
                     Spacer(modifier = Modifier.width(8.dp))
                     CurrentStreamBadge(label = currentLabel)
                 }
+                if (lastUsed) {
+                    Spacer(modifier = Modifier.width(8.dp))
+                    LastUsedStreamBadge()
+                }
                 if (partyLabel != null) {
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
@@ -185,6 +205,8 @@ internal fun StreamCard(
                         lineHeight = 18.sp,
                     ),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
 
@@ -205,7 +227,7 @@ internal fun StreamCard(
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 if (!stream.addonLogo.isNullOrBlank()) {
-                    AsyncImage(
+                    NuvioAsyncImage(
                         model = stream.addonLogo,
                         contentDescription = stream.addonName,
                         modifier = Modifier
@@ -304,6 +326,8 @@ private fun StreamNameWithInstantService(
             modifier = Modifier.weight(1f, fill = false),
             style = nameStyle,
             color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
         )
         AnimatedVisibility(
             visibleState = visibleState,
@@ -347,6 +371,27 @@ private fun CurrentStreamBadge(label: String) {
         )
     }
 }
+
+@Composable
+private fun LastUsedStreamBadge() {
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(6.dp))
+            .background(LastUsedBadgeColor)
+            .padding(horizontal = 6.dp, vertical = 2.dp),
+    ) {
+        Text(
+            text = stringResource(Res.string.streams_last_used).uppercase(),
+            color = Color.Black,
+            fontSize = 10.sp,
+            fontWeight = FontWeight.Bold,
+            letterSpacing = 0.4.sp,
+            maxLines = 1,
+        )
+    }
+}
+
+private val LastUsedBadgeColor = Color(0xFFF5C84C)
 
 private fun StreamItem.instantServiceLabel(): String? {
     val status = debridCacheStatus ?: return null

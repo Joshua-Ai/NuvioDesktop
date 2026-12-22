@@ -75,7 +75,7 @@ object PartyChat {
     }
 
     fun send(text: String) {
-        val body = text.trim().take(MAX_LENGTH)
+        val body = text.trim().takeCodePoints(MAX_LENGTH)
         if (body.isEmpty()) return
         scope.launch {
             val current = room ?: return@launch
@@ -91,10 +91,10 @@ object PartyChat {
                 body = body,
                 sentAt = PartyRepository.nowMs(),
                 mine = true,
-                clientId = clientId,
+                clientId = clientId?.take(128),
                 status = PartyChatStatus.Sending,
             )
-            _messages.update { it + message }
+            _messages.update { (it + message).takeLast(MESSAGE_LIMIT) }
             deliver(current.partyId, message)
         }
     }
@@ -114,6 +114,13 @@ object PartyChat {
             room = next
             ownMemberIds += next.memberId
             sync()
+        }
+    }
+
+    internal fun updateMembers(members: List<PartyMember>) {
+        scope.launch {
+            val current = room ?: return@launch
+            room = current.copy(members = members.cappedPartyMembers())
         }
     }
 
@@ -137,6 +144,10 @@ object PartyChat {
             if (room == null) return@launch
             val message = runCatching { PartyApi.json.decodeFromJsonElement(PartyChatPayload.serializer(), payload) }
                 .getOrNull() ?: return@launch
+            // Broadcast sender identity is client-asserted; only accept chat
+            // attributed to a known member (history sync covers join races).
+            val current = room ?: return@launch
+            if (current.members.none { it.id == message.memberId }) return@launch
             apply(listOf(message), replaceOlder = false, notify = true)
         }
     }
@@ -185,7 +196,8 @@ object PartyChat {
     private fun apply(payloads: List<PartyChatPayload>, replaceOlder: Boolean, notify: Boolean) {
         val result = mergePartyChat(
             current = _messages.value,
-            incoming = payloads.map { it.toMessage() },
+            // Bound work from an oversized history response; merge keeps only the tail anyway.
+            incoming = payloads.takeLast(MESSAGE_LIMIT).map { it.toMessage() },
             replaceOlder = replaceOlder,
             limit = MESSAGE_LIMIT,
         )
@@ -209,18 +221,24 @@ object PartyChat {
         _unread.value = 0
     }
 
-    private fun PartyChatPayload.toMessage() = PartyChatMessage(
-        key = "id:$id",
-        id = id,
-        memberId = memberId,
-        name = name,
-        avatarUrl = avatarUrl,
-        avatarColor = avatarColor,
-        body = body,
-        sentAt = sentAt,
-        mine = mine || memberId in ownMemberIds,
-        clientId = clientId,
-    )
+    private fun PartyChatPayload.toMessage(): PartyChatMessage {
+        // Sender identity is client-asserted on the broadcast path, so a
+        // known member's server-recorded name/avatar wins over whatever
+        // the payload claims, and `mine` is never taken from the payload.
+        val member = room?.members?.firstOrNull { it.id == memberId }
+        return PartyChatMessage(
+            key = "id:$id",
+            id = id,
+            memberId = memberId.take(128),
+            name = (member?.displayName ?: name).takeCodePoints(PARTY_NAME_MAX),
+            avatarUrl = (member?.avatarUrl ?: avatarUrl)?.takeIf { it.length <= PARTY_AVATAR_URL_MAX },
+            avatarColor = (member?.avatarColor ?: avatarColor).cappedAvatarColor(),
+            body = body.takeCodePoints(MAX_LENGTH),
+            sentAt = sentAt.coerceAtLeast(0L),
+            mine = memberId in ownMemberIds,
+            clientId = clientId?.take(128),
+        )
+    }
 
     private fun newClientId(): String =
         buildString { repeat(CLIENT_ID_LENGTH) { append(CLIENT_ID_ALPHABET[Random.nextInt(CLIENT_ID_ALPHABET.length)]) } }

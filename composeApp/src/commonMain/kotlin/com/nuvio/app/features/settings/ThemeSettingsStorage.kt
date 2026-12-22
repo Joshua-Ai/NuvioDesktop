@@ -12,6 +12,10 @@ internal expect object ThemeSettingsStorage {
     fun saveAmoledEnabled(enabled: Boolean)
     fun loadLiquidGlassNativeTabBarEnabled(): Boolean?
     fun saveLiquidGlassNativeTabBarEnabled(enabled: Boolean)
+    fun loadShowCatalogAccentEnabled(): Boolean?
+    fun saveShowCatalogAccentEnabled(enabled: Boolean)
+    fun loadDynamicArtworkBackgroundEnabled(): Boolean?
+    fun saveDynamicArtworkBackgroundEnabled(enabled: Boolean)
     fun loadDesktopNavigationLayout(): String?
     fun saveDesktopNavigationLayout(layoutName: String)
     fun loadSelectedAppLanguage(): String?
@@ -21,6 +25,11 @@ internal expect object ThemeSettingsStorage {
     fun saveNavBarStyle(styleKey: String)
     fun loadNavBarGlowEnabled(): Boolean?
     fun saveNavBarGlowEnabled(enabled: Boolean)
+    // Enhanced nav default icon colour: device-local (not in sync payload).
+    fun loadNavBarDefaultIconColorEnabled(): Boolean?
+    fun saveNavBarDefaultIconColorEnabled(enabled: Boolean)
+    fun loadNavBarDefaultIconColor(): String?
+    fun saveNavBarDefaultIconColor(color: String)
     fun exportToSyncPayload(): JsonObject
     fun replaceFromSyncPayload(payload: JsonObject)
 }

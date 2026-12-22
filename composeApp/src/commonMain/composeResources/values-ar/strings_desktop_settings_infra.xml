@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_advanced_dns_strict">DNS over HTTPS الصارم</string>
+    <string name="settings_advanced_dns_strict_description">إذا تعذر الوصول إلى موفر DNS over HTTPS، يفشل الاستعلام بدلًا من الرجوع إلى DNS النظام. أكثر خصوصية، لكن الاستعلامات تفشل أثناء توقف الموفر أو حظره.</string>
+    <string name="settings_advanced_dns_status_fallback">تعذر الوصول إلى %1$s — يتم استخدام DNS النظام (%2$d مرات رجوع)</string>
+    <string name="settings_advanced_dns_status_strict_failed">تعذر الوصول إلى %1$s — الوضع الصارم يرفض DNS النظام (%2$d حالات فشل)</string>
+    <string name="settings_advanced_dns_provider_filtering">%1$s (يفلتر الإعلانات/البرامج الضارة)</string>
+    <string name="updates_integrity_failed">لم يتطابق التحديث الذي تم تنزيله مع حجمه أو مجموع التحقق المنشور، لذا تم تجاهله.</string>
+    <string name="updates_untrusted_url">لم يكن عنوان تنزيل التحديث عنوان GitHub موثوقًا، لذا تم رفضه.</string>
+    <string name="settings_backup_import_confirm_metadata">تم التصدير في %1$s من الملف الشخصي %2$s (إصدار التطبيق %3$s).</string>
+    <string name="settings_backup_import_confirm_metadata_unknown">لا يذكر هذا الملف متى أو من أي ملف شخصي تم تصديره.</string>
+    <string name="settings_backup_import_partial_sections">تم استيراد الإعدادات، لكن تعذر تطبيق هذه الأقسام: %1$s</string>
+    <string name="settings_backup_undo_import">التراجع عن آخر استيراد</string>
+    <string name="settings_backup_undo_import_description">استعادة الإعدادات من قبل آخر استيراد. تُحفظ اللقطة فقط حتى إغلاق التطبيق</string>
+    <string name="settings_backup_import_confirm_applied_to">سيتم تطبيقه على %1$s.</string>
+    <string name="settings_backup_import_confirm_profile_fallback">الملف الشخصي %1$d</string>
+    <string name="settings_backup_import_confirm_unknown_date">تاريخ غير معروف</string>
+    <string name="settings_backup_import_confirm_unknown">غير معروف</string>
+</resources>

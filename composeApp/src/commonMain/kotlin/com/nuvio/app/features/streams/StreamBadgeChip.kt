@@ -130,7 +130,15 @@ internal fun StreamBadgeChip(
                 .widthIn(min = size.minImageWidth, max = size.maxImageWidth)
                 .clip(shape),
             contentScale = ContentScale.Fit,
-            desktopAnimation = NuvioDesktopAnimation.Always,
+            // Animated badges decode continuously per visible card; keep
+            // them still in performance mode (streams-perf C8).
+            desktopAnimation = if (
+                com.nuvio.app.features.settings.PerformanceSettingsRepository.isEnabled
+            ) {
+                NuvioDesktopAnimation.Off
+            } else {
+                NuvioDesktopAnimation.Always
+            },
         )
     }
 }

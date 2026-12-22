@@ -4,7 +4,9 @@ import androidx.compose.runtime.Composable
 import nuvio.composeapp.generated.resources.Res
 import nuvio.composeapp.generated.resources.player_ios_hardware_decoder_off
 import nuvio.composeapp.generated.resources.player_android_libmpv_output_gpu_desc
+import nuvio.composeapp.generated.resources.player_android_libmpv_output_gpu_label
 import nuvio.composeapp.generated.resources.player_android_libmpv_output_gpu_next_desc
+import nuvio.composeapp.generated.resources.player_android_libmpv_output_gpu_next_label
 import nuvio.composeapp.generated.resources.player_ios_preset_compatibility_desc
 import nuvio.composeapp.generated.resources.player_ios_preset_compatibility_label
 import nuvio.composeapp.generated.resources.player_ios_preset_custom_desc
@@ -164,43 +166,21 @@ enum class AndroidPlaybackEngine(
     Libmpv("libmpv"),
 }
 
+// Labels/descriptions for these two enums are resource-backed only
+// (localizedLabel()/localizedDescription() below); literal English fields
+// here were a second, unlocalized source (localization-final2 C5).
 enum class AndroidLibmpvVideoOutput(
     val mpvValue: String,
-    val label: String,
-    val description: String,
 ) {
-    GpuNext(
-        mpvValue = "gpu-next",
-        label = "GPU next",
-        description = "Modern libmpv renderer with higher quality processing.",
-    ),
-    Gpu(
-        mpvValue = "gpu",
-        label = "GPU",
-        description = "Compatibility renderer for devices that have issues with GPU next.",
-    ),
+    GpuNext(mpvValue = "gpu-next"),
+    Gpu(mpvValue = "gpu"),
 }
 
-enum class IosVideoOutputPreset(
-    val label: String,
-    val description: String,
-) {
-    NativeEdr(
-        label = "Native EDR",
-        description = "Best for HDR-capable iPhones and iPads.",
-    ),
-    SdrToneMapped(
-        label = "SDR tone mapped",
-        description = "More predictable whites and blacks on SDR-style output.",
-    ),
-    Compatibility(
-        label = "Compatibility",
-        description = "Closest to the older iOS MPV behavior.",
-    ),
-    Custom(
-        label = "Custom",
-        description = "Use your advanced values below.",
-    ),
+enum class IosVideoOutputPreset {
+    NativeEdr,
+    SdrToneMapped,
+    Compatibility,
+    Custom,
 }
 
 enum class IosToneMappingMode(
@@ -268,6 +248,12 @@ enum class IosAudioOutputMode(
 }
 
 @Composable
+fun AndroidLibmpvVideoOutput.localizedLabel(): String = when (this) {
+    AndroidLibmpvVideoOutput.GpuNext -> stringResource(Res.string.player_android_libmpv_output_gpu_next_label)
+    AndroidLibmpvVideoOutput.Gpu -> stringResource(Res.string.player_android_libmpv_output_gpu_label)
+}
+
+@Composable
 fun AndroidLibmpvVideoOutput.localizedDescription(): String = when (this) {
     AndroidLibmpvVideoOutput.GpuNext -> stringResource(Res.string.player_android_libmpv_output_gpu_next_desc)
     AndroidLibmpvVideoOutput.Gpu -> stringResource(Res.string.player_android_libmpv_output_gpu_desc)
@@ -315,6 +301,35 @@ data class PlayerPlaybackSnapshot(
     val playbackSpeed: Float = 1f,
     val videoWidth: Int = 0,
     val videoHeight: Int = 0,
+    /** Android Chromecast: a Cast route is available (button may be shown). */
+    val castAvailable: Boolean = false,
+    /** Android Chromecast: connected receiver name, null when not casting. */
+    val castDeviceName: String? = null,
+    /** Blu-ray/DVD disc titles; empty unless the source is a disc with more than one title. */
+    val discTitles: List<PlayerDiscTitle> = emptyList(),
+    val activeDiscTitleIndex: Int = -1,
+    /** A non-feature disc title (an extra) is playing; its position is not the item's. */
+    val discExtraPlaying: Boolean = false,
+    /** Feature position to return to when an extra ends or the feature is reselected. */
+    val discFeaturePositionMs: Long = 0L,
+) {
+    val itemPositionMs: Long
+        get() = if (discExtraPlaying) discFeaturePositionMs else positionMs
+}
+
+/** One title of a Blu-ray/DVD disc, as the engine lists it. */
+data class PlayerDiscTitle(
+    val name: String,
+    val durationMs: Long,
+    /** Clip files the title spans (Android disc reader); 0 when the engine does not report it. */
+    val clipCount: Int = 0,
+    val isFeature: Boolean,
+    val audioLanguages: List<String> = emptyList(),
+    val subtitleLanguages: List<String> = emptyList(),
+    /** Chapters in the title (mpv `chapter-list` of the playing title); 0 when unknown. */
+    val chapterCount: Int = 0,
+    /** Blu-ray playlist file (e.g. `00800.mpls`) when the engine names it. */
+    val playlistName: String? = null,
 )
 
 data class PlayerNowPlayingInfo(

@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="desktop_shortcut_help_title">Tastaturkürzel</string>
+    <string name="desktop_shortcut_section_anywhere">Überall</string>
+    <string name="desktop_shortcut_section_browsing">Stöbern</string>
+    <string name="desktop_shortcut_action_help">Tastaturkürzel (diese Hilfe)</string>
+    <string name="desktop_shortcut_action_back_close">Zurück / Bereich schließen</string>
+    <string name="desktop_shortcut_action_fullscreen">Vollbild umschalten</string>
+    <string name="desktop_shortcut_action_fullscreen_macos">Vollbild umschalten (macOS-Tastenkombination, funktioniert auf jedem Betriebssystem)</string>
+    <string name="desktop_shortcut_action_move_focus">Fokus bewegen</string>
+    <string name="desktop_shortcut_action_open_focused">Fokussiertes Element öffnen / aktivieren</string>
+    <string name="desktop_shortcut_action_search">Suchen (Cmd unter macOS)</string>
+    <string name="desktop_shortcut_action_toggle_navigation">Navigation umschalten (Cmd unter macOS)</string>
+    <string name="desktop_shortcut_action_next_previous_tab">Nächster / vorheriger Tab</string>
+    <string name="desktop_shortcut_action_options_focused">Optionen für fokussiertes Element</string>
+    <string name="desktop_shortcut_action_play_pause">Abspielen / pausieren (Leertaste im Overlay für Geschwindigkeitsschub halten)</string>
+    <string name="desktop_shortcut_action_skip_intro_or_play_pause">Intro/Rückblick überspringen, wenn die Aufforderung gezeigt wird, sonst abspielen / pausieren</string>
+    <string name="desktop_shortcut_action_seek_skip">Um die eingestellten Überspring-Sekunden springen</string>
+    <string name="desktop_shortcut_action_fine_seek">Feinsprung 1 Sekunde</string>
+    <string name="desktop_shortcut_action_mute">Stumm schalten / Ton einschalten</string>
+    <string name="desktop_shortcut_action_mini_player">Mini-Player (Bild-in-Bild)</string>
+    <string name="desktop_shortcut_action_audio_tracks">Audiospuren</string>
+    <string name="desktop_shortcut_action_next_audio_track">Nächste Audiospur</string>
+    <string name="desktop_shortcut_action_toggle_subtitles">Untertitel anzeigen / ausblenden</string>
+    <string name="desktop_shortcut_action_subtitle_delay">Untertitelverzögerung früher / später (100 ms)</string>
+    <string name="desktop_shortcut_action_subtitle_opacity_toggle">Untertitel-Deckkraft abdunkeln / wiederherstellen</string>
+    <string name="desktop_shortcut_action_subtitle_opacity_down">Untertitel-Deckkraft um 10% senken</string>
+    <string name="desktop_shortcut_action_live_channels">Live-Kanäle (Quellen außerhalb von Live TV)</string>
+    <string name="desktop_shortcut_action_quality">Qualität (Live-Kanäle bei Live TV)</string>
+    <string name="desktop_shortcut_action_next_previous_channel">Nächster / vorheriger Live-Kanal</string>
+    <string name="desktop_shortcut_action_next_episode">Nächste Folge</string>
+    <string name="desktop_shortcut_action_speed_step">Geschwindigkeit verringern / erhöhen</string>
+    <string name="desktop_shortcut_action_speed_reset">Geschwindigkeit auf 1x zurücksetzen</string>
+</resources>

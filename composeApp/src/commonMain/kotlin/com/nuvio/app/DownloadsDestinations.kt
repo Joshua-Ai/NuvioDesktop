@@ -7,6 +7,10 @@ import com.nuvio.app.navigation.DetailRoute
 import com.nuvio.app.navigation.DownloadShowRoute
 import com.nuvio.app.navigation.DownloadsRoute
 import com.nuvio.app.navigation.NuvioNavigator
+import com.nuvio.app.navigation.SettingsPageRoute
+import nuvio.composeapp.generated.resources.Res
+import nuvio.composeapp.generated.resources.compose_settings_root_downloads_title
+import org.jetbrains.compose.resources.stringResource
 
 @Composable
 internal fun DownloadsDestination(
@@ -16,10 +20,16 @@ internal fun DownloadsDestination(
     onOpenDownload: (DownloadItem) -> Unit,
 ) {
     val onBack = rememberGuardedPopBackStack(navController, route)
+    val downloadsSettingsTitle = stringResource(Res.string.compose_settings_root_downloads_title)
     DownloadsScreen(
         onBack = onBack,
         onOpenDownload = onOpenDownload,
         onOpenDetails = navController::openDownloadDetails,
+        onOpenSettings = {
+            navController.navigate(
+                SettingsPageRoute(pageName = "Downloads", title = downloadsSettingsTitle),
+            )
+        },
         onNavigateToShow = if (useNativeNavigation) {
             { showId, title -> navController.navigate(DownloadShowRoute(showId, title)) }
         } else {

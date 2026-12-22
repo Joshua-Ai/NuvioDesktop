@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_anilist_paste_link">Anmeldelink einfügen</string>
+    <string name="settings_anilist_paste_title">AniList-Anmeldung abschließen</string>
+    <string name="settings_anilist_paste_description">Auf dem Desktop sendet der Browser dich möglicherweise nicht automatisch an Nuvio zurück. Kopiere nach der Bestätigung die vollständige Adresse aus deinem Browser (sie beginnt mit nuvio://auth/anilist und enthält access_token) und füge sie hier ein. Du kannst auch nur das Zugriffstoken einfügen.</string>
+    <string name="settings_anilist_paste_label">Anmeldelink oder Zugriffstoken</string>
+    <string name="settings_anilist_paste_action">Verbinden</string>
+    <string name="settings_anilist_paste_invalid">Das sieht nicht wie ein AniList-Anmeldelink aus. Kopiere die vollständige Adresse, nachdem du im Browser bestätigt hast, und versuche es erneut.</string>
+</resources>

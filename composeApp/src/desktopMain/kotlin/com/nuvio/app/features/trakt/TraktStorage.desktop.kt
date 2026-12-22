@@ -4,7 +4,7 @@ import com.nuvio.app.core.storage.DesktopStorage
 import com.nuvio.app.core.storage.ProfileScopedKey
 
 internal actual object TraktAuthStorage {
-    private val store = DesktopStorage.store("nuvio_trakt_auth")
+    private val store = DesktopStorage.secureStore("nuvio_trakt_auth")
     private const val legacyPayloadKey = "trakt_auth"
     private const val payloadKey = "trakt_auth_payload"
 

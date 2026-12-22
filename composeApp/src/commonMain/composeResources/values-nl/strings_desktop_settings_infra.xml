@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_advanced_dns_note_desktop">Geldt voor de OkHttp-verbindingen van Nuvio op desktop: add-ons, posterafbeeldingen, automatische ondertitelsynchronisatie en updatedownloads. Dekt geen downloads, mpv-weergave, trailer-extractie, de hoofd-API-client (trackers en mediaservers, Ktor CIO op desktop) of accountsynchronisatie, die de systeem-DNS blijven gebruiken. Als een opzoeking mislukt, valt Nuvio terug op de systeem-DNS en meldt dat hier, tenzij de strikte modus aanstaat. AdGuard en Quad9 filteren ook bekende advertentie- en malwaredomeinen, dus sommige hosts worden met hen niet opgelost.</string>
+    <string name="settings_advanced_dns_note_android">Geldt voor de OkHttp-verbindingen van Nuvio op dit apparaat: add-ons, metadata, afbeeldingen, downloads, ondertitels, updates en de API-client. Dekt geen accountsynchronisatie, de libmpv-engine of webaanmeldpagina’s, die de systeem-DNS blijven gebruiken. Als een opzoeking mislukt, valt Nuvio terug op de systeem-DNS en meldt dat hier, tenzij de strikte modus aanstaat. AdGuard en Quad9 filteren ook bekende advertentie- en malwaredomeinen, dus sommige hosts worden met hen niet opgelost.</string>
+    <string name="settings_advanced_dns_strict">Strikte DNS over HTTPS</string>
+    <string name="settings_advanced_dns_strict_description">Als de DNS-over-HTTPS-provider onbereikbaar is, mislukt de opzoeking in plaats van terug te vallen op de systeem-DNS. Privater, maar opzoekingen mislukken zolang de provider uitvalt of geblokkeerd is.</string>
+    <string name="settings_advanced_dns_status_fallback">%1$s onbereikbaar — systeem-DNS wordt gebruikt (%2$d terugvallen)</string>
+    <string name="settings_advanced_dns_status_strict_failed">%1$s onbereikbaar — strikte modus weigert systeem-DNS (%2$d mislukkingen)</string>
+    <string name="settings_advanced_dns_provider_filtering">%1$s (filtert advertenties/malware)</string>
+    <string name="updates_integrity_failed">De gedownloade update kwam niet overeen met de gepubliceerde grootte of controlesom en is daarom verwijderd.</string>
+    <string name="updates_untrusted_url">Het downloadadres van de update was geen vertrouwd GitHub-adres en is daarom geweigerd.</string>
+    <string name="settings_backup_export_description_desktop">Sla de instellingen van dit profiel op in een JSON-bestand. Dit is een instellingenbestand, geen volledige back-up: wachtwoorden, API-sleutels, tokens, provideraanmeldingen, WebDAV- en mediaservergegevens, URL’s van add-on-/pluginrepository’s, Live TV-bronnen, collecties, trackers en je Nuvio-account worden nooit opgenomen, en bibliotheek, afspeelvoortgang en geschiedenis herstellen alleen via accountsynchronisatie — zonder account worden ze nergens geback-upt. Een paar instellingen in het bestand (DNS, updatekanaal, Discord, P2P, downloads, app-taal en lettertype) gelden voor het hele apparaat. Lokale lettertype- en achtergrondafbeeldingsbestanden kunnen niet worden opgenomen</string>
+    <string name="settings_backup_import_confirm_message_desktop">Instellingen uit dit bestand worden toegepast op het huidige profiel (instellingen die in het bestand ontbreken, behouden hun huidige waarden), en apparaatbrede instellingen erin — DNS, updatekanaal, Discord, P2P, downloads, app-taal en lettertype — veranderen voor elk profiel. Je wachtwoorden, API-sleutels, add-ons, plugins, Live TV-bronnen en aanmeldingen blijven ongewijzigd, omdat ze nooit in het exportbestand worden opgeslagen. Je kunt het importeren daarna vanuit dit gedeelte ongedaan maken.</string>
+    <string name="settings_backup_import_confirm_metadata">Geëxporteerd op %1$s uit profiel %2$s (app-versie %3$s).</string>
+    <string name="settings_backup_import_confirm_metadata_unknown">Dit bestand zegt niet wanneer of uit welk profiel het is geëxporteerd.</string>
+    <string name="settings_backup_import_partial_sections">Instellingen geïmporteerd, maar deze gedeelten konden niet worden toegepast: %1$s</string>
+    <string name="settings_backup_undo_import">Laatste import ongedaan maken</string>
+    <string name="settings_backup_undo_import_description">De instellingen van vóór de laatste import herstellen. De momentopname wordt alleen bewaard tot de app sluit</string>
+    <string name="settings_backup_import_confirm_applied_to">Het wordt toegepast op %1$s.</string>
+    <string name="settings_backup_import_confirm_profile_fallback">profiel %1$d</string>
+    <string name="settings_backup_import_confirm_unknown_date">onbekende datum</string>
+    <string name="settings_backup_import_confirm_unknown">onbekend</string>
+</resources>

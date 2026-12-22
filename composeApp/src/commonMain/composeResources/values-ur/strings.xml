@@ -620,14 +620,11 @@
     <string name="detail_tab_trailer">ٹریلر</string>
     <string name="detail_trailer_category_count">%1$s (%2$d)</string>
     <string name="detail_trailers_title">ٹریلرز</string>
-    <string name="downloads_empty_episodes">کوئی مکمل شدہ قسط نہیں</string>
     <string name="downloads_empty_title">ابھی کوئی ڈاؤن لوڈ نہیں</string>
-    <string name="downloads_episode_count">%1$d ڈاؤن لوڈ شدہ اقساط</string>
     <string name="downloads_open_directory">ڈاؤن لوڈز فولڈر کھولیں</string>
     <string name="downloads_open_directory_failed">ڈاؤن لوڈز فولڈر نہیں کھل سکا</string>
     <string name="downloads_section_active">فعال</string>
     <string name="downloads_section_movies">فلمیں</string>
-    <string name="downloads_section_shows">سیریز</string>
     <string name="downloads_show_downloads">ڈاؤن لوڈز دکھائیں</string>
     <string name="downloads_status_completed">مکمل • %1$s</string>
     <string name="downloads_status_downloading">ڈاؤن لوڈ ہو رہا ہے • %1$s</string>
@@ -1202,7 +1199,7 @@
     <string name="settings_playback_threshold_mode_percentage">فیصد</string>
     <string name="settings_playback_threshold_percentage">Threshold فیصد</string>
     <string name="settings_playback_threshold_percentage_description">اگر Outro timestamp موجود نہ ہو تو اسے متبادل کے طور پر استعمال کریں۔</string>
-    <string name="settings_playback_threshold_percentage_value">%1$s%</string>
+    <string name="settings_playback_threshold_percentage_value">%1$s%%</string>
     <string name="settings_playback_timeout_instant">فوراً</string>
     <string name="settings_playback_timeout_seconds">%1$s سیکنڈ</string>
     <string name="settings_playback_timeout_unlimited">لامحدود</string>
@@ -1640,7 +1637,7 @@
     <string name="streams_no_direct_link">براہِ راست اسٹریم لنک دستیاب نہیں</string>
     <string name="streams_no_metadata">میٹاڈیٹا دستیاب نہیں</string>
     <string name="streams_refresh">اسٹریمز تازہ کریں</string>
-    <string name="streams_resume_from_percent">%1$d% سے جاری رکھیں</string>
+    <string name="streams_resume_from_percent">%1$d%% سے جاری رکھیں</string>
     <string name="streams_resume_from_time">%1$s سے جاری رکھیں</string>
     <string name="streams_size">سائز %1$s</string>
     <string name="streams_torrent_not_supported">اس قسم کی اسٹریم سپورٹ نہیں ہے</string>
@@ -1667,7 +1664,7 @@
     <string name="updates_download_failed">ڈاؤن لوڈ ناکام ہو گیا</string>
     <string name="updates_download_empty_body">ڈاؤن لوڈ کی Response body خالی ہے</string>
     <string name="updates_download_file_missing">ڈاؤن لوڈ کی گئی اپ ڈیٹ فائل موجود نہیں ہے۔</string>
-    <string name="updates_downloading_progress">ڈاؤن لوڈ ہو رہا ہے: %1$d%</string>
+    <string name="updates_downloading_progress">ڈاؤن لوڈ ہو رہا ہے: %1$d%%</string>
     <string name="updates_debug_test_complete">بینر کا ٹیسٹ مکمل ہو گیا</string>
     <string name="updates_debug_test_description">بینر اور ڈاؤن لوڈ کی فرضی پیش رفت کا پیش منظر دیکھیں۔</string>
     <string name="updates_debug_test_title">اپ ڈیٹ بینر ٹیسٹ کریں</string>
@@ -2310,8 +2307,8 @@
     <string name="player_external_loading_subtitles">Addons سے سب ٹائٹلز لوڈ کیے جا رہے ہیں…</string>
     <string name="player_external_downloading_subtitles">سب ٹائٹلز ڈاؤن لوڈ کیے جا رہے ہیں...</string>
     <plurals name="entity_browse_title_count">
-        <item quantity="one">%d title</item>
-        <item quantity="other">%d titles</item>
+        <item quantity="one">%1$d title</item>
+        <item quantity="other">%1$d titles</item>
     </plurals>
     <string name="entity_browse_title_count_one">%1$d title</string>
     <string name="entity_browse_title_count_other">%1$d titles</string>

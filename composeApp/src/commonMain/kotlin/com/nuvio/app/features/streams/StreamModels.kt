@@ -5,6 +5,8 @@ import com.nuvio.app.features.servers.ServerPlaybackTarget
 import com.nuvio.app.features.usenet.UsenetRepository
 import kotlinx.serialization.Serializable
 
+const val DOWNLOADED_ADDON_ID = "downloaded"
+
 @Serializable
 data class StreamSubtitle(
     val url: String,
@@ -154,8 +156,8 @@ data class StreamItem(
         get() = isInstalledAddonStream && (needsLocalDebridResolve || isDirectDebridStream)
 
     val hasPlayableSource: Boolean
-        get() = url != null || infoHash != null || externalUrl != null || clientResolve != null || ytId != null ||
-            serverTarget != null || isUsenet
+        get() = !url.isNullOrBlank() || !infoHash.isNullOrBlank() || !externalUrl.isNullOrBlank() ||
+            clientResolve != null || !ytId.isNullOrBlank() || serverTarget != null || isUsenet
 
     val needsServerPreparation: Boolean
         get() = serverTarget != null && playableDirectUrl == null
@@ -187,6 +189,7 @@ private fun String?.extractTorrentSchemeInfoHash(): String? {
         .substringBefore('?')
         .trim()
         .takeIf { it.isValidInfoHash() }
+        ?.canonicalInfoHashCase()
 }
 
 private fun String?.extractTorrentSchemeFileIdx(): Int? {
@@ -199,14 +202,27 @@ private fun String?.extractTorrentSchemeFileIdx(): Int? {
         ?.toIntOrNull()
 }
 
+/**
+ * The case a valid info hash is kept in: hex (40/64 chars) lowercase, base32
+ * (32 chars) uppercase, its RFC 4648 alphabet. Either way the same hash
+ * always yields the same string, so cache/pin matching is case-stable
+ * without handing debrid/magnet consumers a non-canonical base32 hash.
+ */
+private fun String.canonicalInfoHashCase(): String =
+    if (length == 32) uppercase() else lowercase()
+
 private fun String.isValidInfoHash(): Boolean =
-    (length == 40 && all { it in '0'..'9' || it.lowercaseChar() in 'a'..'f' }) ||
+    // v1 hex (40) / base32 (32), plus v2 SHA-256 hex (64).
+    ((length == 40 || length == 64) && all { it in '0'..'9' || it.lowercaseChar() in 'a'..'f' }) ||
         (length == 32 && all { it in '2'..'7' || it.lowercaseChar() in 'a'..'z' })
 
 private fun String?.normalizedInfoHash(): String? =
     this
         ?.trim()
-        ?.takeIf { it.isNotEmpty() }
+        // Garbage hashes must not become a selectable p2pInfoHash sent to
+        // debrid checks; canonical case so cache/pin matching is case-stable.
+        ?.takeIf { it.isValidInfoHash() }
+        ?.canonicalInfoHashCase()
 
 private fun String?.extractBtihInfoHash(): String? {
     val raw = this?.trim()?.takeIf { it.startsWith("magnet:", ignoreCase = true) } ?: return null
@@ -217,11 +233,17 @@ private fun String?.extractBtihInfoHash(): String? {
     val end = raw.indexOf('&', start).takeIf { it >= 0 } ?: raw.length
     return raw.substring(start, end)
         .trim()
-        .takeIf { it.isNotEmpty() }
+        .takeIf { it.isValidInfoHash() }
+        ?.canonicalInfoHashCase()
 }
 
 fun StreamItem.isSelectableForPlayback(debridEnabled: Boolean): Boolean =
-    playableDirectUrl != null ||
+    // Cloud-as-stream-source hook: cloud streams carry no URL until
+    // CloudStreamSource.resolve() runs lazily in StreamDestination, but
+    // they are playable, so manual selection and smart ranking may pick
+    // them. (Addon id literal mirrors CLOUD_ADDON_ID in features/cloud.)
+    addonId == "nuvio-cloud" ||
+        playableDirectUrl != null ||
         (isUsenet && UsenetRepository.isSupported) ||
         serverTarget != null ||
         shouldOpenExternally ||
@@ -333,11 +355,19 @@ data class AddonStreamGroup(
     val error: String? = null,
 )
 
+val StreamItem.isLocalDownload: Boolean
+    get() = addonId == DOWNLOADED_ADDON_ID
+
+val AddonStreamGroup.isLocalDownload: Boolean
+    get() = addonId == DOWNLOADED_ADDON_ID
+
 enum class StreamsEmptyStateReason {
     NoAddonsInstalled,
     NoCompatibleAddons,
     NoStreamsFound,
     StreamFetchFailed,
+    /** Some sources errored and the rest returned nothing: not "no streams exist". */
+    SomeSourcesFailed,
 }
 
 data class StreamsUiState(
@@ -353,6 +383,7 @@ data class StreamsUiState(
     val isDirectAutoPlayFlow: Boolean = false,
     val showDirectAutoPlayOverlay: Boolean = false,
     val overlayMessage: String? = null,
+    val smartAutoPlaySearch: SmartAutoPlaySearch? = null,
 ) {
     val filteredGroups: List<AddonStreamGroup>
         get() = if (selectedFilter == null) groups
@@ -364,3 +395,10 @@ data class StreamsUiState(
     val hasAnyStreams: Boolean
         get() = groups.any { it.streams.isNotEmpty() }
 }
+
+/** Progress of a smart auto-play search, shown on the loading screen. */
+data class SmartAutoPlaySearch(
+    val loadedSources: Int,
+    val totalSources: Int,
+    val candidateSummary: String?,
+)

@@ -16,6 +16,8 @@ data class SearchUiState(
     val sections: List<HomeCatalogSection> = emptyList(),
     val emptyStateReason: SearchEmptyStateReason? = null,
     val errorMessage: String? = null,
+    /** Sources that errored; >0 with sections present means partial results. */
+    val failedSourceCount: Int = 0,
 )
 
 enum class DiscoverEmptyStateReason {
@@ -48,6 +50,8 @@ data class DiscoverUiState(
     val isLoading: Boolean = false,
     val nextSkip: Int? = null,
     val consecutiveDuplicatePages: Int = 0,
+    /** A load-more page failed; nextSkip is preserved for manual retry. */
+    val loadMoreFailed: Boolean = false,
     val emptyStateReason: DiscoverEmptyStateReason? = null,
     val errorMessage: String? = null,
 ) {
@@ -57,6 +61,9 @@ data class DiscoverUiState(
     val genreOptions: List<String>
         get() = selectedCatalog?.genreOptions.orEmpty()
 
+    // Excludes the failed state so the scroll-triggered loader does not
+    // immediately re-fire (and loop) after a load-more failure; the
+    // footer retry calls loadMoreDiscover() directly.
     val canLoadMore: Boolean
-        get() = nextSkip != null
+        get() = nextSkip != null && !loadMoreFailed
 }

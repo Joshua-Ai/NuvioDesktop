@@ -36,4 +36,36 @@ class DesktopWindowGeometryTest {
         assertTrue(geometry(width = 1280f, height = 820f).hasUsableSize)
         assertTrue(geometry(width = 200f, height = 200f).hasUsableSize)
     }
+
+    @Test
+    fun oversized_geometry_from_a_bigger_monitor_is_clamped_to_the_work_area() {
+        // Saved on an ultrawide, restored on a 1280x800 panel (taskbar below).
+        val clamped = clampDesktopWindowGeometry(
+            DesktopWindowGeometry(x = -900f, y = -300f, width = 3000f, height = 1600f),
+            Rectangle(0, 0, 1280, 760),
+        )
+        assertEquals(1280f, clamped.width)
+        assertEquals(760f, clamped.height)
+        assertTrue(clamped.x >= -1080f && clamped.x <= 1080f)
+        // Title bar back on-screen.
+        assertEquals(0f, clamped.y)
+    }
+
+    @Test
+    fun geometry_inside_the_work_area_is_unchanged() {
+        val geometry = DesktopWindowGeometry(x = 100f, y = 80f, width = 1280f, height = 700f)
+        assertEquals(
+            geometry,
+            clampDesktopWindowGeometry(geometry, Rectangle(0, 0, 1920, 1040)),
+        )
+    }
+
+    @Test
+    fun negative_origin_monitor_keeps_its_placement() {
+        val geometry = DesktopWindowGeometry(x = -1800f, y = 40f, width = 1200f, height = 800f)
+        assertEquals(
+            geometry,
+            clampDesktopWindowGeometry(geometry, Rectangle(-1920, 0, 1920, 1040)),
+        )
+    }
 }

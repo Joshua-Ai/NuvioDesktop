@@ -41,4 +41,37 @@ class DesktopPlayerPipSizingTest {
         val veryWide = desktopPipBoundsForAspectRatio(bounds, 3f)
         assertEquals(Rectangle(40, 50, 540, 180), veryWide)
     }
+
+    @Test
+    fun `bounds clamp into the work area preserving ratio`() {
+        val workArea = Rectangle(0, 0, 1366, 768)
+        // Portrait at default width would be 480x853, top off-screen.
+        val portrait = desktopPipBoundsClampedToWorkArea(
+            Rectangle(862, -109, 480, 853), 9f / 16f, workArea,
+        )
+        assertEquals(Rectangle(862, 0, 432, 768), portrait)
+        // Parked at the bottom, then aspect grows downward: pulled back up.
+        val grown = desktopPipBoundsClampedToWorkArea(
+            Rectangle(862, 500, 480, 853), 9f / 16f, workArea,
+        )
+        assertEquals(0, grown.y)
+        assertEquals(768, grown.height)
+        // Already inside: unchanged.
+        val inside = desktopPipBoundsClampedToWorkArea(
+            Rectangle(862, 474, 480, 270), 16f / 9f, workArea,
+        )
+        assertEquals(Rectangle(862, 474, 480, 270), inside)
+        // Offset work area (second monitor / taskbar insets).
+        val offset = desktopPipBoundsClampedToWorkArea(
+            Rectangle(-2000, 0, 480, 270), 16f / 9f, Rectangle(-1366, 40, 1366, 728),
+        )
+        assertEquals(Rectangle(-1366, 40, 480, 270), offset)
+    }
+
+    @Test
+    fun `minimum size follows ratio`() {
+        assertEquals(java.awt.Dimension(320, 180), desktopPipMinimumSize(16f / 9f))
+        assertEquals(java.awt.Dimension(320, 569), desktopPipMinimumSize(9f / 16f))
+        assertEquals(java.awt.Dimension(540, 180), desktopPipMinimumSize(3f))
+    }
 }

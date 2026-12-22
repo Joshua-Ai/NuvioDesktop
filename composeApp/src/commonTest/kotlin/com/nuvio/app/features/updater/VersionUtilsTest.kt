@@ -36,10 +36,17 @@ class VersionUtilsTest {
     }
 
     @Test
-    fun `legacy comparison accepts changed release labels`() {
-        assertTrue(VersionUtils.isRemoteNewerLegacy("desktop-preview", "desktop-alpha"))
+    fun `legacy comparison never offers a relabelled or older release`() {
+        // A changed non-numeric label alone is not an update (downgrade/replay).
+        assertFalse(VersionUtils.isRemoteNewerLegacy("desktop-preview", "desktop-alpha"))
         assertFalse(VersionUtils.isRemoteNewerLegacy("desktop-preview", "desktop-preview"))
         assertFalse(VersionUtils.isRemoteNewerLegacy("", "desktop-preview"))
+        assertFalse(VersionUtils.isRemoteNewerLegacy("0.1.43", "0.1.44-beta"))
+        assertFalse(VersionUtils.isRemoteNewerLegacy("0.1.44-beta", "0.1.44"))
+        // Semver ordering applies on the desktop channel, prereleases included.
+        assertTrue(VersionUtils.isRemoteNewerLegacy("0.1.44", "0.1.44-beta"))
+        assertTrue(VersionUtils.isRemoteNewerLegacy("0.1.45-beta", "0.1.44"))
+        assertTrue(VersionUtils.isRemoteNewerLegacy("v0.2.0", "0.1.44-beta"))
     }
 
     @Test

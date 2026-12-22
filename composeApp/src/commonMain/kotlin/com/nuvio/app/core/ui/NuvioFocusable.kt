@@ -123,6 +123,21 @@ fun Modifier.nuvioTrackFocusPresence(): Modifier =
     onFocusChanged { FocusPresence.hasAnyFocus = it.hasFocus }
 
 /**
+ * Reports whether keyboard focus sits on a control that consumes Left/Right itself
+ * (rating stars, sliders). The desktop arrow dispatcher intercepts arrows before
+ * Compose, so without this flag Left/Right would move focus away instead of
+ * adjusting the focused control; with it, the dispatcher lets Compose handle them
+ * and gamepad Left/Right is replayed as a real arrow key.
+ */
+internal object HorizontalRangeFocus {
+    @Volatile
+    var hasFocus: Boolean = false
+}
+
+fun Modifier.nuvioTrackHorizontalRangeFocus(): Modifier =
+    onFocusChanged { HorizontalRangeFocus.hasFocus = it.isFocused }
+
+/**
  * Reports whether keyboard focus currently sits inside the desktop navigation rail (sidebar).
  *
  * The rail sits beside the content, but its items do not overlap the poster grid, so Compose's

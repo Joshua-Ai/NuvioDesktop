@@ -14,17 +14,10 @@ import okhttp3.Request
 import okhttp3.Response
 import java.net.HttpURLConnection
 import java.net.URL
-import java.security.SecureRandom
-import java.security.cert.X509Certificate
 import java.util.Collections
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
-import javax.net.ssl.HostnameVerifier
-import javax.net.ssl.HttpsURLConnection
-import javax.net.ssl.SSLContext
-import javax.net.ssl.TrustManager
-import javax.net.ssl.X509TrustManager
 
 internal object PlayerPlaybackNetworking {
     internal const val DEFAULT_USER_AGENT =
@@ -35,19 +28,11 @@ internal object PlayerPlaybackNetworking {
         "User-Agent" to DEFAULT_USER_AGENT,
     )
 
-    private val trustAllManager = object : X509TrustManager {
-        override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) = Unit
-
-        override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) = Unit
-
-        override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
-    }
-
-    private val playbackHostnameVerifier = HostnameVerifier { _, _ -> true }
-
     internal const val FALLBACK_USER_AGENT = "NuvioPlayer/1.0"
     internal val UA_REJECTION_CODES = setOf(428, 403)
     private const val FALLBACK_UA_HOSTS_MAX = 64
+    private val REDIRECT_CODES = setOf(301, 302, 303, 307, 308)
+    private const val MAX_HTTPS_UPGRADES = 5
 
     /**
      * Hosts that rejected a browser (Mozilla) User-Agent with 428/403 and accepted
@@ -61,27 +46,71 @@ internal object PlayerPlaybackNetworking {
 
     internal val userAgentFallbackInterceptor: Interceptor = UserAgentFallbackInterceptor()
 
-    private val sslContext: SSLContext by lazy {
-        SSLContext.getInstance("TLS").apply {
-            init(null, arrayOf<TrustManager>(trustAllManager), SecureRandom())
-        }
-    }
+    internal val httpsUpgradeInterceptor: Interceptor = HttpsUpgradeInterceptor()
 
+    /**
+     * Platform-default TLS: no trust-all manager and no hostname-verifier
+     * bypass, so a MITM with any certificate cannot impersonate a stream
+     * host (self-signed LAN servers now fail like they do in a browser;
+     * supporting them needs an explicit per-host opt-in with pinning).
+     *
+     * `followSslRedirects(false)` stops OkHttp following https -> http
+     * downgrade redirects (which would resend Cookie/custom stream headers
+     * in cleartext; OkHttp only strips Authorization). It also stops
+     * http -> https upgrades, which stream CDNs commonly use, so
+     * [HttpsUpgradeInterceptor] follows that one direction manually.
+     */
     internal val playbackHttpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
             .dns(IPv4FirstDns())
-            .sslSocketFactory(sslContext.socketFactory, trustAllManager)
-            .hostnameVerifier(playbackHostnameVerifier)
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(15, TimeUnit.SECONDS)
             .writeTimeout(15, TimeUnit.SECONDS)
             .followRedirects(true)
-            .followSslRedirects(true)
+            .followSslRedirects(false)
             .retryOnConnectionFailure(true)
+            .addInterceptor(httpsUpgradeInterceptor)
             .addInterceptor(userAgentFallbackInterceptor)
             .addInterceptor(NetworkErrorInterceptor())
             .addInterceptor(SentryNetworkBreadcrumbInterceptor())
             .build()
+    }
+
+    /**
+     * Follows http -> https redirects that `followSslRedirects(false)`
+     * leaves unfollowed. Same-scheme redirects are already handled by
+     * OkHttp below this application interceptor, and https -> http is
+     * deliberately returned to the caller unfollowed. On a cross-host
+     * upgrade, Authorization/Cookie are dropped (mirroring OkHttp's own
+     * cross-host stripping); a same-host upgrade keeps them.
+     */
+    internal class HttpsUpgradeInterceptor : Interceptor {
+        override fun intercept(chain: Interceptor.Chain): Response {
+            var request = chain.request()
+            var response = chain.proceed(request)
+            var upgrades = 0
+            while (request.url.scheme == "http" && response.code in REDIRECT_CODES) {
+                val location = response.header("Location") ?: break
+                val target = request.url.resolve(location) ?: break
+                if (target.scheme != "https" || ++upgrades > MAX_HTTPS_UPGRADES) break
+                response.close()
+                val builder = request.newBuilder().url(target)
+                if (target.host != request.url.host) {
+                    builder.removeHeader("Authorization")
+                    builder.removeHeader("Cookie")
+                }
+                if (response.code == 303 ||
+                    ((response.code == 301 || response.code == 302) && request.method == "POST")
+                ) {
+                    builder.method("GET", null)
+                    builder.removeHeader("Content-Length")
+                    builder.removeHeader("Content-Type")
+                }
+                request = builder.build()
+                response = chain.proceed(request)
+            }
+            return response
+        }
     }
 
     private val loopbackPlaybackHttpClient: OkHttpClient by lazy {
@@ -103,24 +132,14 @@ internal object PlayerPlaybackNetworking {
         useLongReadTimeout: Boolean = false,
     ): DataSource.Factory {
         val requestHeaders = sanitizeHeaders(defaultHeaders)
-        val baseClient = if (useLongReadTimeout) loopbackPlaybackHttpClient else playbackHttpClient
-        val client = requestHeaders.headerValue("Authorization")?.let { authorization ->
-            baseClient.newBuilder()
-                .addNetworkInterceptor { chain ->
-                    val request = chain.request()
-                    if (request.header("Authorization") == null) {
-                        chain.proceed(
-                            request.newBuilder()
-                                .header("Authorization", authorization)
-                                .build()
-                        )
-                    } else {
-                        chain.proceed(request)
-                    }
-                }
-                .build()
-        } ?: baseClient
-
+        val client = if (useLongReadTimeout) loopbackPlaybackHttpClient else playbackHttpClient
+        // No Authorization re-adding network interceptor: default request
+        // properties already put the header on every request ExoPlayer
+        // opens (manifest and segments alike), so a request reaching the
+        // network without it is a redirect hop where OkHttp deliberately
+        // stripped it (cross-host or scheme change). Re-adding it there
+        // resent stream credentials to redirect targets, including
+        // https -> http downgrades.
         return OkHttpDataSource.Factory(client).apply {
             setDefaultRequestProperties(requestHeaders)
             if (requestHeaders.headerValue("User-Agent") == null) {
@@ -191,10 +210,9 @@ internal object PlayerPlaybackNetworking {
         range: String?,
     ): HttpURLConnection {
         return (URL(url).openConnection() as HttpURLConnection).apply {
-            if (this is HttpsURLConnection) {
-                sslSocketFactory = sslContext.socketFactory
-                hostnameVerifier = playbackHostnameVerifier
-            }
+            // Platform-default TLS verification (no trust-all socket
+            // factory / hostname verifier). HttpURLConnection only follows
+            // same-protocol redirects, so https -> http cannot downgrade.
             instanceFollowRedirects = true
             connectTimeout = connectTimeoutMs
             readTimeout = readTimeoutMs

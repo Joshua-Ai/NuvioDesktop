@@ -5,11 +5,16 @@ import kotlinx.serialization.json.put
 import kotlin.random.Random
 
 private const val CLIENT_ID_LENGTH = 32
-private const val CLIENT_ID_PREFIX = "nuvio-mobile-"
+// Desktop clients must not identify as mobile: if the server uses the
+// origin id for echo suppression / platform partitioning, a shared
+// prefix makes desktop and phone indistinguishable.
+private val CLIENT_ID_PREFIX: String
+    get() = if (com.nuvio.app.isDesktop) "nuvio-desktop-" else "nuvio-mobile-"
 private const val ORIGIN_CLIENT_ID_PARAM = "p_origin_client_id"
 private const val CLIENT_ID_ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789"
 
 object SyncClientIdentity {
+    @kotlin.concurrent.Volatile
     private var cachedClientId: String? = null
 
     fun currentClientId(): String {

@@ -18,6 +18,7 @@ actual object TmdbSettingsStorage {
     private const val languageKey = "tmdb_language"
     private const val useTrailersKey = "tmdb_use_trailers"
     private const val useArtworkKey = "tmdb_use_artwork"
+    private const val preferOriginalArtworkKey = "tmdb_prefer_original_artwork"
     private const val useBasicInfoKey = "tmdb_use_basic_info"
     private const val useDetailsKey = "tmdb_use_details"
     private const val useCreditsKey = "tmdb_use_credits"
@@ -32,6 +33,7 @@ actual object TmdbSettingsStorage {
         languageKey,
         useTrailersKey,
         useArtworkKey,
+        preferOriginalArtworkKey,
         useBasicInfoKey,
         useDetailsKey,
         useCreditsKey,
@@ -85,6 +87,12 @@ actual object TmdbSettingsStorage {
 
     actual fun saveUseArtwork(enabled: Boolean) {
         saveBoolean(useArtworkKey, enabled)
+    }
+
+    actual fun loadPreferOriginalArtwork(): Boolean? = loadBoolean(preferOriginalArtworkKey)
+
+    actual fun savePreferOriginalArtwork(enabled: Boolean) {
+        saveBoolean(preferOriginalArtworkKey, enabled)
     }
 
     actual fun loadUseBasicInfo(): Boolean? = loadBoolean(useBasicInfoKey)
@@ -163,6 +171,7 @@ actual object TmdbSettingsStorage {
         loadLanguage()?.let { put(languageKey, encodeSyncString(it)) }
         loadUseTrailers()?.let { put(useTrailersKey, encodeSyncBoolean(it)) }
         loadUseArtwork()?.let { put(useArtworkKey, encodeSyncBoolean(it)) }
+        loadPreferOriginalArtwork()?.let { put(preferOriginalArtworkKey, encodeSyncBoolean(it)) }
         loadUseBasicInfo()?.let { put(useBasicInfoKey, encodeSyncBoolean(it)) }
         loadUseDetails()?.let { put(useDetailsKey, encodeSyncBoolean(it)) }
         loadUseCredits()?.let { put(useCreditsKey, encodeSyncBoolean(it)) }
@@ -183,6 +192,7 @@ actual object TmdbSettingsStorage {
         payload.decodeSyncString(languageKey)?.let(::saveLanguage)
         payload.decodeSyncBoolean(useTrailersKey)?.let(::saveUseTrailers)
         payload.decodeSyncBoolean(useArtworkKey)?.let(::saveUseArtwork)
+        payload.decodeSyncBoolean(preferOriginalArtworkKey)?.let(::savePreferOriginalArtwork)
         payload.decodeSyncBoolean(useBasicInfoKey)?.let(::saveUseBasicInfo)
         payload.decodeSyncBoolean(useDetailsKey)?.let(::saveUseDetails)
         payload.decodeSyncBoolean(useCreditsKey)?.let(::saveUseCredits)

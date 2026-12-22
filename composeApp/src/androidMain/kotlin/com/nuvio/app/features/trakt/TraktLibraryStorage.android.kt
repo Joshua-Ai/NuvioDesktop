@@ -12,6 +12,9 @@ internal actual object TraktLibraryStorage {
 
     fun initialize(context: Context) {
         preferences = context.getSharedPreferences(preferencesName, Context.MODE_PRIVATE)
+        // MainActivity does not initialize the sync storage yet; piggyback on
+        // this call (same startup path) so the snapshot store is never dead.
+        TraktSyncStorage.initialize(context)
     }
 
     actual fun loadPayload(): String? =

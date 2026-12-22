@@ -24,6 +24,7 @@ data class SimklAuthUiState(
     val isLoading: Boolean = false,
     val username: String? = null,
     val accountId: Long? = null,
+    val accountType: String? = null,
     val tokenExpiresAtEpochMs: Long? = null,
     val pendingAuthorizationStartedAtEpochMs: Long? = null,
     val usesPinFlow: Boolean = false,
@@ -37,6 +38,7 @@ data class SimklAuthUiState(
 internal data class SimklStoredAuthState(
     val username: String? = null,
     val accountId: Long? = null,
+    val accountType: String? = null,
     val hasFetchedUserSettings: Boolean = false,
     val settingsActivityWatermark: String? = null,
     val tokenExpiresAtEpochMs: Long? = null,
@@ -46,6 +48,7 @@ internal data class SimklStoredAuthState(
     val pendingPinVerificationUrl: String? = null,
     val pendingPinIntervalSeconds: Int? = null,
     val pendingPinExpiresAtEpochMs: Long? = null,
+    val authenticationMethod: String? = null,
 ) {
     val hasPendingPinAuthorization: Boolean
         get() = !pendingPinUserCode.isNullOrBlank() &&

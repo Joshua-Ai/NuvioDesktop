@@ -58,6 +58,7 @@ import nuvio.composeapp.generated.resources.party_error_ended
 import nuvio.composeapp.generated.resources.party_error_full
 import nuvio.composeapp.generated.resources.party_error_network
 import nuvio.composeapp.generated.resources.party_error_not_found
+import nuvio.composeapp.generated.resources.party_error_private_viewing
 import nuvio.composeapp.generated.resources.party_error_rate_limited
 import nuvio.composeapp.generated.resources.party_error_removed
 import nuvio.composeapp.generated.resources.party_media_changed
@@ -344,6 +345,7 @@ internal val PartyError.messageRes: StringResource
         PartyError.RateLimited -> Res.string.party_error_rate_limited
         PartyError.SignInRequired -> Res.string.party_sign_in_required
         PartyError.Unavailable -> Res.string.party_unavailable
+        PartyError.PrivateViewing -> Res.string.party_error_private_viewing
         PartyError.Network -> Res.string.party_error_network
     }
 

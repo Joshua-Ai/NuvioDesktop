@@ -2,6 +2,7 @@ package com.nuvio.app.features.servers.silo
 
 import com.nuvio.app.features.tracking.TrackingExternalIds
 import com.nuvio.app.features.servers.ServerConnection
+import com.nuvio.app.features.servers.ServerDirectPlayProfile
 import com.nuvio.app.features.servers.ServerException
 import com.nuvio.app.features.servers.ServerFailure
 import com.nuvio.app.features.servers.ServerItemRef
@@ -330,6 +331,49 @@ class SiloProviderTest {
     }
 
     @Test
+    fun crossOriginPlaybackLinksGetNoAuthHeaders() = runTest {
+        val (silo, _) = provider { request ->
+            if (request.url.encodedPath == "/api/v2/playback/start") {
+                ok(
+                    """{"outcome":"playable","session_id":"s1","playback_plan":{"plan_id":"p","plan_attempt_key":"k","delivery":"original_http",
+                       "stream":{"url":"https://cdn.example.net/stream/s1"},
+                       "selected_tracks":{"audio":{"id":"a0","index":0}},
+                       "subtitle":{"inventory":[{"track_id":"t1","combined_index":3,"source":"sidecar","language":"eng","label":"English","delivery":"sidecar","url":"https://cdn.example.net/subs/t1.vtt"}]},
+                       "timeline":{"timeline_offset_seconds":0,"can_seek_anywhere":true}}}"""
+                )
+            } else {
+                playbackRoute(request)
+            }
+        }
+
+        val playback = silo.preparePlayback(session(), request)
+
+        assertEquals("https://cdn.example.net/stream/s1", playback.url)
+        assertTrue(playback.headers.isEmpty())
+        assertTrue(playback.subtitles.single().headers.isNullOrEmpty())
+    }
+
+    @Test
+    fun httpsSessionRefusesHttpDowngradeStream() = runTest {
+        val (silo, _) = provider { request ->
+            if (request.url.encodedPath == "/api/v2/playback/start") {
+                ok(
+                    """{"outcome":"playable","session_id":"s1","playback_plan":{"plan_id":"p","plan_attempt_key":"k","delivery":"original_http",
+                       "stream":{"url":"http://silo.example.com/api/v2/stream/s1/original"},
+                       "selected_tracks":{"audio":{"id":"a0","index":0}},
+                       "subtitle":{"inventory":[]},
+                       "timeline":{"timeline_offset_seconds":0,"can_seek_anywhere":true}}}"""
+                )
+            } else {
+                playbackRoute(request)
+            }
+        }
+
+        val error = runCatching { silo.preparePlayback(session(), request) }.exceptionOrNull()
+        assertTrue(error is ServerException)
+    }
+
+    @Test
     fun stopsThePlayWithItsSequenceAndPosition() = runTest {
         val (silo, http) = provider(playbackRoute)
         val playback = silo.preparePlayback(session(), request)
@@ -516,13 +560,70 @@ class SiloProviderTest {
     }
 
     @Test
+    fun cappedDesktopClaims1080pHardwareCodecsOnly() = runTest {
+        val (silo, http) = provider(playbackRoute)
+
+        silo.preparePlayback(
+            session(),
+            request.copy(
+                capabilities = ServerPlayerCapabilities(
+                    directPlayAll = true,
+                    profile = ServerDirectPlayProfile.DESKTOP_MPV_CAPPED,
+                ),
+            ),
+        )
+
+        val start = Json.parseToJsonElement(http.requests("/api/v2/playback/start").single().text).jsonObject
+        val capabilities = start["client_capabilities"]!!.jsonObject
+        assertEquals("1080p", capabilities["max_resolution"]?.jsonPrimitive?.content)
+        assertEquals("false", capabilities["hdr"]?.jsonPrimitive?.content)
+        val video = capabilities["codecs_video"].toString()
+        assertTrue("hevc" in video)
+        assertFalse("av1" in video)
+        // Broad audio stays: DTS/TrueHD direct-play instead of remuxing.
+        val audio = capabilities["codecs_audio"].toString()
+        assertTrue("truehd" in audio)
+        assertTrue("dts" in audio)
+        assertFalse(start.toString().contains("client_managed_dynamic_range_v1"))
+    }
+
+    @Test
+    fun cappedRestartKeepsCeilings() = runTest {
+        val (silo, http) = provider(playbackRoute)
+
+        silo.preparePlayback(
+            session(),
+            request.copy(
+                capabilities = ServerPlayerCapabilities(
+                    directPlayAll = true,
+                    allowDirectPlay = false,
+                    profile = ServerDirectPlayProfile.DESKTOP_MPV_CAPPED,
+                ),
+            ),
+        )
+
+        val start = Json.parseToJsonElement(http.requests("/api/v2/playback/start").single().text).jsonObject
+        val capabilities = start["client_capabilities"]!!.jsonObject
+        assertEquals("1080p", capabilities["max_resolution"]?.jsonPrimitive?.content)
+        assertEquals("false", capabilities["hdr"]?.jsonPrimitive?.content)
+        assertFalse(capabilities.toString().contains("12"))
+        assertFalse(start.toString().contains("client_managed_dynamic_range_v1"))
+    }
+
+    @Test
     fun downloadsTheChosenFileDirectlyWithTheProfileHeaders() = runTest {
-        val (silo, http) = provider { error("no request expected: ${it.url}") }
+        val (silo, http) = provider { request ->
+            if (request.url.encodedPath.startsWith("/api/v2/watch/")) {
+                ok("{\"content_id\":\"movie:7\",\"versions\":[{\"file_id\":\"42\"}]}")
+            } else {
+                error("no request expected: ${request.url}")
+            }
+        }
         val download = silo.download(session(), ServerPlaybackTarget(ServerItemRef("c1", "movie:7"), mediaSourceId = "42"))
         assertEquals("$address/api/v2/direct-download?file_id=42", download.url)
         assertEquals("Bearer access-1", download.headers["Authorization"])
         assertEquals("p1", download.headers["X-Profile-Id"])
         assertEquals("pin-token", download.headers["X-Profile-Token"])
-        assertTrue(http.requests.isEmpty())
+        assertEquals(1, http.requests.size)
     }
 }

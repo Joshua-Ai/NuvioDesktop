@@ -65,6 +65,18 @@ internal expect object UsenetPlatform {
     /** Validates and stores the profile's sources; throws [IllegalArgumentException] with the reason. */
     fun saveSources(profileId: Int, value: UsenetSourceConfiguration)
 
+    /**
+     * The credential-bearing sources changed (provider/indexer added, removed,
+     * rotated or disabled, Usenet switched off, or the profile switched):
+     * drop any prefetched/prepared session and the key-bearing season cache
+     * so the old credentials do not stay live in the engine (debrid-final2
+     * U3). A session already playing is left alone.
+     */
+    fun onSourcesChanged()
+
+    /** These indexers were edited/removed/disabled: drop their caps/cooldown state (U3). */
+    fun invalidateIndexers(indexers: List<UsenetIndexer>)
+
     fun removeProfile(profileId: Int)
 
     /** Removes every profile's sources and the device-local search state, for an account reset. */

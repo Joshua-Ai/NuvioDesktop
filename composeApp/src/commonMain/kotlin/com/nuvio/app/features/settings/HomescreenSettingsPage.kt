@@ -21,6 +21,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -32,6 +33,7 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.nuvio.app.core.ui.Chip
 import com.nuvio.app.core.ui.LocalNuvioReorderSession
 import com.nuvio.app.core.ui.NuvioReorderableItem
 import com.nuvio.app.core.ui.NuvioActionLabel
@@ -43,6 +45,7 @@ import com.nuvio.app.core.ui.rememberPosterCardStyleUiState
 import com.nuvio.app.features.addons.AddonRepository
 import com.nuvio.app.features.home.HomeCatalogSettingsItem
 import com.nuvio.app.features.home.HomeCatalogSettingsRepository
+import com.nuvio.app.features.home.HomeHeroStyle
 import com.nuvio.app.features.home.components.HomeEmptyStateCard
 import com.nuvio.app.isDesktop
 import nuvio.composeapp.generated.resources.Res
@@ -69,7 +72,18 @@ import nuvio.composeapp.generated.resources.settings_homescreen_section_collecti
 import nuvio.composeapp.generated.resources.settings_homescreen_section_hero
 import nuvio.composeapp.generated.resources.settings_homescreen_section_hero_sources
 import nuvio.composeapp.generated.resources.settings_homescreen_selected_count
+import nuvio.composeapp.generated.resources.settings_homescreen_hero_style
+import nuvio.composeapp.generated.resources.settings_homescreen_hero_style_card
+import nuvio.composeapp.generated.resources.settings_homescreen_hero_style_card_description
+import nuvio.composeapp.generated.resources.settings_homescreen_hero_style_description
+import nuvio.composeapp.generated.resources.settings_homescreen_hero_style_full_bleed
+import nuvio.composeapp.generated.resources.settings_homescreen_hero_style_full_bleed_description
 import nuvio.composeapp.generated.resources.settings_homescreen_show_hero
+import nuvio.composeapp.generated.resources.settings_hero_trailer_start_delay
+import nuvio.composeapp.generated.resources.settings_hero_trailer_start_delay_instant
+import nuvio.composeapp.generated.resources.settings_hero_trailer_start_delay_value
+import nuvio.composeapp.generated.resources.settings_hero_trailer_start_unmuted
+import nuvio.composeapp.generated.resources.settings_hero_trailer_start_unmuted_description
 import nuvio.composeapp.generated.resources.settings_homescreen_show_hero_description
 import nuvio.composeapp.generated.resources.settings_homescreen_summary
 import nuvio.composeapp.generated.resources.settings_homescreen_summary_hint
@@ -86,6 +100,10 @@ internal fun LazyListScope.homescreenSettingsContent(
 ) {
     val selectedHeroSourceCount = items.count { it.heroSourceEnabled }
     item {
+        val homeHeroTrailerEnabled = rememberPosterCardStyleUiState().homeHeroTrailerEnabled
+        val homeSettingsUiState by remember {
+            HomeCatalogSettingsRepository.uiState
+        }.collectAsStateWithLifecycle()
         SettingsSection(
             title = stringResource(Res.string.settings_homescreen_section_hero),
             isTablet = isTablet,
@@ -98,6 +116,68 @@ internal fun LazyListScope.homescreenSettingsContent(
                     isTablet = isTablet,
                     onCheckedChange = HomeCatalogSettingsRepository::setHeroEnabled,
                 )
+                if (heroEnabled) {
+                    SettingsGroupDivider(isTablet = isTablet)
+                    SettingsChipRow(
+                        title = stringResource(Res.string.settings_homescreen_hero_style),
+                        description = stringResource(
+                            Res.string.settings_homescreen_hero_style_description,
+                        ),
+                        isTablet = isTablet,
+                        footer = stringResource(
+                            when (homeSettingsUiState.heroStyle) {
+                                HomeHeroStyle.FULL_BLEED ->
+                                    Res.string.settings_homescreen_hero_style_full_bleed_description
+                                HomeHeroStyle.CARD ->
+                                    Res.string.settings_homescreen_hero_style_card_description
+                            },
+                        ),
+                    ) {
+                        Chip(
+                            label = stringResource(
+                                Res.string.settings_homescreen_hero_style_full_bleed,
+                            ),
+                            selected = homeSettingsUiState.heroStyle == HomeHeroStyle.FULL_BLEED,
+                            onClick = {
+                                HomeCatalogSettingsRepository.setHeroStyle(HomeHeroStyle.FULL_BLEED)
+                            },
+                        )
+                        Chip(
+                            label = stringResource(Res.string.settings_homescreen_hero_style_card),
+                            selected = homeSettingsUiState.heroStyle == HomeHeroStyle.CARD,
+                            onClick = {
+                                HomeCatalogSettingsRepository.setHeroStyle(HomeHeroStyle.CARD)
+                            },
+                        )
+                    }
+                }
+                if (heroEnabled && homeHeroTrailerEnabled) {
+                    SettingsGroupDivider(isTablet = isTablet)
+                    SettingsSwitchRow(
+                        title = stringResource(Res.string.settings_hero_trailer_start_unmuted),
+                        description = stringResource(Res.string.settings_hero_trailer_start_unmuted_description),
+                        checked = homeSettingsUiState.heroTrailerStartUnmuted,
+                        isTablet = isTablet,
+                        onCheckedChange = HomeCatalogSettingsRepository::setHeroTrailerStartUnmuted,
+                    )
+                    SettingsGroupDivider(isTablet = isTablet)
+                    SettingsSliderRow(
+                        title = stringResource(Res.string.settings_hero_trailer_start_delay),
+                        value = homeSettingsUiState.heroTrailerStartDelaySeconds,
+                        valueText = { seconds ->
+                            if (seconds <= 0) {
+                                stringResource(Res.string.settings_hero_trailer_start_delay_instant)
+                            } else {
+                                stringResource(Res.string.settings_hero_trailer_start_delay_value, seconds)
+                            }
+                        },
+                        valueRange = HomeCatalogSettingsRepository.MIN_HERO_TRAILER_START_DELAY_SECONDS..
+                            HomeCatalogSettingsRepository.MAX_HERO_TRAILER_START_DELAY_SECONDS,
+                        step = 1,
+                        isTablet = isTablet,
+                        onValueChange = HomeCatalogSettingsRepository::setHeroTrailerStartDelaySeconds,
+                    )
+                }
                 if (isDesktop && heroEnabled) {
                     SettingsGroupDivider(isTablet = isTablet)
                     BackgroundModeRow(

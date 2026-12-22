@@ -14,6 +14,8 @@ internal actual fun createApiHttpClient(): HttpClient = HttpClient(OkHttp) {
     }
     engine {
         config {
+            // System DNS by default; DNS-over-HTTPS when enabled in settings.
+            dns(NuvioDns)
             followRedirects(false)
             followSslRedirects(false)
             retryOnConnectionFailure(false)

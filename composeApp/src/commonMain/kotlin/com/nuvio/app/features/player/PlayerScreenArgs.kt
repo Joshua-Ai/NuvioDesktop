@@ -51,6 +51,7 @@ internal data class PlayerScreenArgs(
     val launchId: Long? = null,
     val sourceFilename: String? = null,
     val onOpenPartyMedia: (PartyMedia) -> Unit = {},
+    val onOpenMetaDetails: ((com.nuvio.app.features.home.MetaPreview) -> Unit)? = null,
     val stream: com.nuvio.app.features.streams.StreamItem? = null,
     val sourceFromLinkCache: Boolean = false,
     val sourceAutoSelected: Boolean = false,

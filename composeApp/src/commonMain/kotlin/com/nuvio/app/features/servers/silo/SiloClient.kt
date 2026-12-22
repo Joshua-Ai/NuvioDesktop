@@ -84,11 +84,15 @@ internal class SiloClient(
                     status = response.status.value,
                     body = readBoundedResponseBody(response.bodyAsChannel(), response.contentLength()),
                     location = response.headers["Location"],
+                    retryAfter = response.headers["Retry-After"],
                 )
             }
         } catch (error: CancellationException) {
             throw error
-        } catch (_: Exception) {
+        } catch (error: Exception) {
+            if (error.message?.contains("size limit", ignoreCase = true) == true) {
+                throw ServerException(ServerFailure.FAILED, "Server reply too large")
+            }
             throw ServerException(ServerFailure.UNREACHABLE)
         }
         if (response.status in 200..299 || allowRedirect && response.status in 300..399) return response
@@ -108,21 +112,28 @@ internal class SiloClient(
     }
 }
 
-internal class SiloResponse(val status: Int, val body: String, val location: String?) {
+internal class SiloResponse(
+    val status: Int,
+    val body: String,
+    val location: String?,
+    val retryAfter: String? = null,
+) {
     override fun toString(): String = "SiloResponse(status=$status)"
 }
 
 /** A refused request: the HTTP status and Silo's problem code, when it sent one. */
-internal class SiloProblem(val status: Int, val code: String?) {
+internal class SiloProblem(val status: Int, val code: String?, val retryAfter: String? = null) {
     fun toServerException(): ServerException {
         val failure = when {
             status == 401 -> ServerFailure.AUTH_REQUIRED
             status == 403 -> ServerFailure.FORBIDDEN
             status == 404 -> ServerFailure.NOT_FOUND
+            status == 429 || status == 413 -> ServerFailure.FAILED
             status in 500..599 -> ServerFailure.UNREACHABLE
             else -> ServerFailure.FAILED
         }
-        return ServerException(failure, "$PREFIX$status ${code.orEmpty()}".trim())
+        val suffix = retryAfter?.takeIf { it.isNotBlank() }?.let { " retry-after=$it" }.orEmpty()
+        return ServerException(failure, "$PREFIX$status ${code.orEmpty()}$suffix".trim())
     }
 
     companion object {
@@ -138,14 +149,14 @@ internal class SiloProblem(val status: Int, val code: String?) {
             } catch (_: IllegalArgumentException) {
                 null
             }
-            return SiloProblem(response.status, code)
+            return SiloProblem(response.status, code, response.retryAfter)
         }
 
         /** The status and code a [ServerException] thrown for a Silo reply carries; null for any other failure. */
         fun of(error: ServerException): SiloProblem? {
             val text = error.message?.takeIf { it.startsWith(PREFIX) }?.removePrefix(PREFIX) ?: return null
             val status = text.substringBefore(' ').toIntOrNull() ?: return null
-            return SiloProblem(status, text.substringAfter(' ', "").takeIf { it.isNotBlank() })
+            return SiloProblem(status, text.substringAfter(' ', "").substringBefore(' ').takeIf { it.isNotBlank() })
         }
     }
 }

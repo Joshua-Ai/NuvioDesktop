@@ -72,10 +72,11 @@ internal actual fun CollectionCardRemoteImage(
     modifier: Modifier,
     contentScale: ContentScale,
     animateIfPossible: Boolean,
+    animateOnHoverOnly: Boolean,
 ) {
     if (!animateIfPossible) {
         AsyncImage(
-            model = imageUrl,
+            model = collectionCardBaseImageUrl(imageUrl, staticImageUrl),
             contentDescription = contentDescription,
             modifier = modifier,
             contentScale = contentScale,

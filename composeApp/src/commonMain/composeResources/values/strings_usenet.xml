@@ -419,4 +419,6 @@
     <string name="usenet_provider_tune_test_data">Could not download the test data. Check the internet connection and try again.</string>
     <string name="usenet_provider_tune_missing">This provider does not have the test articles, so its speed could not be measured.</string>
     <string name="usenet_provider_tune_too_slow">Too little arrived to measure a speed. Try again later.</string>
+    <string name="usenet_stream_formatter">Use Debrid formatting</string>
+    <string name="usenet_stream_formatter_description">Show each result with the templates from Connected Services → Formatting, like Debrid sources, instead of its usual details.</string>
 </resources>

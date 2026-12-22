@@ -144,7 +144,8 @@ class StreamModelsTest {
     fun `p2pInfoHash extracts uppercase hex hash from uppercase scheme`() {
         val upperHash = hexHash.uppercase()
         val stream = stream(url = "TORRENT://$upperHash")
-        assertEquals(upperHash, stream.p2pInfoHash)
+        // Normalized to lowercase for case-stable debrid/pin matching.
+        assertEquals(hexHash, stream.p2pInfoHash)
     }
 
     @Test
@@ -305,6 +306,13 @@ class StreamModelsTest {
         assertEquals("https://megogo.net/ua/search-extended?query=Barbie", stream.externalOpenUrl)
         assertTrue(stream.shouldOpenExternally)
         assertTrue(stream.isSelectableForPlayback(debridEnabled = false))
+    }
+
+    @Test
+    fun `garbage infoHash yields null p2pInfoHash and blank url is not playable`() {
+        assertNull(stream(infoHash = "not-a-hash").p2pInfoHash)
+        assertNull(stream(url = "magnet:?xt=urn:btih:garbage&dn=Test").p2pInfoHash)
+        assertFalse(stream(url = "  ").hasPlayableSource)
     }
 
     // -----------------------------------------------------------------------

@@ -46,6 +46,8 @@ import nuvio.composeapp.generated.resources.shuffle_save_failed
 import androidx.compose.runtime.key
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -82,7 +84,14 @@ import nuvio.composeapp.generated.resources.settings_meta_comments_description
 import nuvio.composeapp.generated.resources.settings_meta_details
 import nuvio.composeapp.generated.resources.settings_meta_details_description
 import nuvio.composeapp.generated.resources.settings_meta_hero_trailer_playback
+import nuvio.composeapp.generated.resources.settings_meta_icon_action_row
+import nuvio.composeapp.generated.resources.settings_meta_icon_action_row_description
 import nuvio.composeapp.generated.resources.settings_meta_hero_trailer_playback_description
+import nuvio.composeapp.generated.resources.settings_hero_trailer_start_delay
+import nuvio.composeapp.generated.resources.settings_hero_trailer_start_delay_instant
+import nuvio.composeapp.generated.resources.settings_hero_trailer_start_delay_value
+import nuvio.composeapp.generated.resources.settings_hero_trailer_start_unmuted
+import nuvio.composeapp.generated.resources.settings_hero_trailer_start_unmuted_description
 import nuvio.composeapp.generated.resources.settings_meta_hero_trailer_playback_description_direct_only
 import nuvio.composeapp.generated.resources.settings_meta_episode_cards
 import nuvio.composeapp.generated.resources.settings_meta_episode_cards_description
@@ -153,6 +162,14 @@ internal fun LazyListScope.metaScreenSettingsContent(
                         onCheckedChange = MetaScreenSettingsRepository::setPosterTransitionEnabled,
                     )
                 }
+                SettingsGroupDivider(isTablet = isTablet)
+                SettingsSwitchRow(
+                    title = stringResource(Res.string.settings_meta_icon_action_row),
+                    description = stringResource(Res.string.settings_meta_icon_action_row_description),
+                    checked = uiState.iconActionRow,
+                    isTablet = isTablet,
+                    onCheckedChange = { MetaScreenSettingsRepository.setIconActionRow(it) },
+                )
                 if (showHeroTrailerPlaybackSetting) {
                     SettingsGroupDivider(isTablet = isTablet)
                     SettingsSwitchRow(
@@ -168,6 +185,33 @@ internal fun LazyListScope.metaScreenSettingsContent(
                         isTablet = isTablet,
                         onCheckedChange = { MetaScreenSettingsRepository.setHeroTrailerPlayback(it) },
                     )
+                    if (uiState.heroTrailerPlayback) {
+                        SettingsGroupDivider(isTablet = isTablet)
+                        SettingsSwitchRow(
+                            title = stringResource(Res.string.settings_hero_trailer_start_unmuted),
+                            description = stringResource(Res.string.settings_hero_trailer_start_unmuted_description),
+                            checked = uiState.heroTrailerStartUnmuted,
+                            isTablet = isTablet,
+                            onCheckedChange = MetaScreenSettingsRepository::setHeroTrailerStartUnmuted,
+                        )
+                        SettingsGroupDivider(isTablet = isTablet)
+                        SettingsSliderRow(
+                            title = stringResource(Res.string.settings_hero_trailer_start_delay),
+                            value = uiState.heroTrailerStartDelaySeconds,
+                            valueText = { seconds ->
+                                if (seconds <= 0) {
+                                    stringResource(Res.string.settings_hero_trailer_start_delay_instant)
+                                } else {
+                                    stringResource(Res.string.settings_hero_trailer_start_delay_value, seconds)
+                                }
+                            },
+                            valueRange = MetaScreenSettingsRepository.MIN_HERO_TRAILER_START_DELAY_SECONDS..
+                                MetaScreenSettingsRepository.MAX_HERO_TRAILER_START_DELAY_SECONDS,
+                            step = 1,
+                            isTablet = isTablet,
+                            onValueChange = MetaScreenSettingsRepository::setHeroTrailerStartDelaySeconds,
+                        )
+                    }
                 }
                 SettingsGroupDivider(isTablet = isTablet)
                 SettingsSwitchRow(
@@ -364,9 +408,13 @@ private fun MetaSectionRow(
                     }
                 }
             }
+            val sectionTitle = stringResource(item.key.titleRes)
             Switch(
                 checked = item.enabled,
                 onCheckedChange = onEnabledChange,
+                modifier = Modifier.semantics {
+                    contentDescription = sectionTitle
+                },
                 colors = SwitchDefaults.colors(
                     checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
                     checkedTrackColor = MaterialTheme.colorScheme.primary,

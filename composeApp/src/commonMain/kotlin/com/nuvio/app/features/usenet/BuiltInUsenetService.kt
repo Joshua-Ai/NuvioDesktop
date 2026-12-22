@@ -1,10 +1,14 @@
 package com.nuvio.app.features.usenet
 
 import co.touchlab.kermit.Logger
+import com.nuvio.app.core.concurrent.PlaybackConcurrencyLimiter
+import com.nuvio.app.core.concurrent.PlaybackWorkGate
+import com.nuvio.app.features.debrid.DebridSettings
 import com.nuvio.app.features.details.MetaDetails
 import com.nuvio.app.features.details.MetaDetailsRepository
 import com.nuvio.app.features.details.parseRuntimeMinutes
 import com.nuvio.app.features.player.skip.SimklIdResolver
+import com.nuvio.app.features.settings.PerformanceSettingsRepository
 import com.nuvio.app.features.streams.AddonStreamGroup
 import com.nuvio.app.features.streams.StreamBadge
 import com.nuvio.app.features.streams.StreamBehaviorHints
@@ -103,6 +107,11 @@ internal class BuiltInUsenetService(
     private val catalog: UsenetCatalogSource? = null,
     /** Whether results show the size badge; unit tests keep the size in the details. */
     private val sizeBadges: suspend () -> Boolean = { false },
+    /**
+     * The stream formatter's templates, which debrid results use; read when
+     * [UsenetSourceConfiguration.useStreamFormatter] is on. Without them results keep their usual text.
+     */
+    private val streamTemplates: suspend () -> DebridSettings? = { null },
 ) {
     /** [contentId] is the title's own id, its meta's, when known. */
     fun search(config: UsenetSourceConfiguration, type: String, videoId: String,
@@ -110,6 +119,11 @@ internal class BuiltInUsenetService(
         groupId: String = BUILT_IN_USENET_GROUP_ID, contentId: String? = null): Flow<UsenetSearchUpdate> = flow {
         if (!config.ready || type.lowercase() !in BUILT_IN_USENET_TYPES) return@flow
         val text = labels()
+        val templates = if (config.useStreamFormatter) {
+            try { streamTemplates() }
+            catch (e: CancellationException) { throw e }
+            catch (_: Exception) { null }
+        } else null
         val series = type.lowercase() != "movie"
         val (idSeason, idEpisode) = episodeNumbers(videoId)
         val baseImdb = videoId.substringBefore(':').takeIf { it.matches(Regex("tt\\d+")) }
@@ -216,6 +230,19 @@ internal class BuiltInUsenetService(
                 }
             }
             val enabled = config.indexers.filter { it.enabled }
+            // Indexer fan-out cap: every indexer (episode + season searches,
+            // up to 4 MiB XML each) at once is fine on a desktop, but not on
+            // 2 cores while a hero/trailer loads or a title plays. The cap is
+            // re-read while jobs queue, so playback starting mid-search
+            // tightens it; user-initiated search still progresses.
+            val indexerLimiter = PlaybackConcurrencyLimiter {
+                when {
+                    PlaybackWorkGate.shouldDeferNonessentialWork -> PERFORMANCE_PLAYBACK_INDEXERS
+                    PlaybackWorkGate.isPlaybackActive -> PLAYBACK_INDEXERS
+                    PerformanceSettingsRepository.isEnabled -> PERFORMANCE_INDEXERS
+                    else -> Int.MAX_VALUE
+                }
+            }
             // Every indexer is searched at once unless the user chose priority fallback: then equal
             // priorities are searched together and lower ones only when nothing playable was found.
             val tiers = if (config.indexerFallback) enabled.groupBy { it.priority }.entries.sortedBy { it.key }.map { it.value } else listOf(enabled)
@@ -223,7 +250,7 @@ internal class BuiltInUsenetService(
                 val results = Channel<Pair<UsenetIndexer, Result<List<UsenetRelease>>>>(Channel.UNLIMITED)
                 val jobs = tier.map { indexer ->
                     launch {
-                        val result = try {
+                        val result = indexerLimiter.withPermit { try {
                             val caps = client.capabilities(indexer)
                             val canSearchId = NewznabProtocol.searchUrl(indexer, request, caps) != null
                             val search = if (canSearchId) request else titleLookup.await() ?: error("Metadata unavailable")
@@ -232,7 +259,17 @@ internal class BuiltInUsenetService(
                             if (!canSearchId && NewznabProtocol.searchUrl(indexer, search, caps) == null) {
                                 error("Metadata unavailable")
                             }
-                            val fetchLimit = config.indexerResults(indexer)
+                            // Performance mode reads fewer results per indexer
+                            // (stored choice untouched); 0 means unlimited.
+                            val fetchLimit = config.indexerResults(indexer).let { limit ->
+                                if (PerformanceSettingsRepository.isEnabled &&
+                                    (limit == 0 || limit > PERFORMANCE_INDEXER_RESULTS)
+                                ) {
+                                    PERFORMANCE_INDEXER_RESULTS
+                                } else {
+                                    limit
+                                }
+                            }
                             // A series' results, found by ID or by title, are checked as found when its
                             // metadata is already known, so that results of another series alone are
                             // asked again by title; a movie's title results were checked by the search,
@@ -254,7 +291,7 @@ internal class BuiltInUsenetService(
                                 } else found,
                             )
                         } catch (e: CancellationException) { throw e }
-                        catch (e: Exception) { Result.failure(e) }
+                        catch (e: Exception) { Result.failure(e) } }
                         countSearch(indexer, if (series) ContentKind.SHOW else ContentKind.MOVIE, result)
                         results.send(indexer to result)
                     }
@@ -275,7 +312,7 @@ internal class BuiltInUsenetService(
                             it.toStream(config, series, groupName, groupId, text, outcome.failed, outcome.played,
                                 pack = series && it.packSeasons.isNotEmpty(), seasonEpisodes = seasonCounts(),
                                 sibling = outcome.sibling, searched = searched, runtimeMinutes = minutes,
-                                profile = profile, sizeBadge = sizeBadge)
+                                profile = profile, sizeBadge = sizeBadge, templates = templates)
                         }, isLoading = loading)))
                 }
                 // The list appears whole once every indexer answered, unless one is slow: after a short
@@ -444,12 +481,14 @@ internal class BuiltInUsenetService(
      * [searched] is the season and episode the release was searched by, when they differ from the
      * episode's own. [runtimeMinutes], the movie's or episode's, gives the bitrate; [profile], the
      * ranking profile, the release's quality tier. With [sizeBadge], the size badge results show, a
-     * single video's size is left out of the details: the badge shows the same.
+     * single video's size is left out of the details: the badge shows the same. With [templates], the
+     * stream formatter's, they name and describe the result.
      */
     private fun UsenetRelease.toStream(config: UsenetSourceConfiguration, series: Boolean, groupName: String,
         groupId: String, text: UsenetLabels, failed: Boolean = false, played: Boolean = false, pack: Boolean = false,
         seasonEpisodes: Map<Int, Int>? = null, sibling: SiblingOutcome? = null, searched: Pair<Int, Int>? = null,
-        runtimeMinutes: Int? = null, profile: StreamRankingProfile? = null, sizeBadge: Boolean = false): StreamItem {
+        runtimeMinutes: Int? = null, profile: StreamRankingProfile? = null, sizeBadge: Boolean = false,
+        templates: DebridSettings? = null): StreamItem {
         fun gb(bytes: Long) = "${formatDecimal(bytes / (1024.0 * 1024 * 1024), 2)} GB"
         // A pack's size is its seasons', not the episode's that plays: with their episode counts, the
         // size badge shows an episode's share and the details keep the whole size.
@@ -489,10 +528,17 @@ internal class BuiltInUsenetService(
         val details = listOfNotNull(named.audio, UsenetReleaseLabels.languages(named.languages), sizeLabel, bitrate, age,
             indexerName.takeIf { it.isNotBlank() }, named.group.takeIf { !config.showReleaseNames })
             .joinToString(" • ")
+        // With the stream formatter on, its templates name and describe the result; either keeps the
+        // usual text when its template renders nothing.
+        val formatted = templates?.let {
+            StreamResultFormatter.render(it, UsenetResultValues.of(this, episodeShare, failed,
+                StreamResultFormatter::languageEmoji, bitrate = bitrate, tier = tier, addonName = groupName))
+        }
         return StreamItem(
-            name = name,
+            name = formatted?.first?.ifBlank { null } ?: name,
             title = title,
-            description = listOfNotNull(title.takeIf { config.showReleaseNames }, details.ifEmpty { null }).joinToString("\n"),
+            description = formatted?.second?.ifBlank { null }
+                ?: listOfNotNull(title.takeIf { config.showReleaseNames }, details.ifEmpty { null }).joinToString("\n"),
             sourceName = groupName,
             addonName = groupName,
             addonId = groupId,
@@ -622,6 +668,14 @@ internal class BuiltInUsenetService(
         private const val NAMESAKE_EPISODE_WAIT_MS = 1_500L
         /** How long a search waits for every indexer before it shows what came. */
         const val COMPLETE_RESULTS_WAIT_MS = 5_000L
+        /** Indexers searched at once in performance mode (each also runs a season search). */
+        private const val PERFORMANCE_INDEXERS = 3
+        /** Indexers searched at once while a title plays, on any device. */
+        private const val PLAYBACK_INDEXERS = 3
+        /** Indexers searched at once while a title plays in performance mode. */
+        private const val PERFORMANCE_PLAYBACK_INDEXERS = 2
+        /** Results read per indexer in performance mode, whatever the stored fetch limit. */
+        private const val PERFORMANCE_INDEXER_RESULTS = 100
         private const val BLURAY_COLOR = "#0B5ED7"
         /** Above a UHD disc's peak: such a bitrate comes from a runtime that is not this release's. */
         private const val MAX_LISTED_MBPS = 150.0

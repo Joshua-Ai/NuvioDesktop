@@ -14,7 +14,11 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performMouseInput
 import androidx.compose.ui.unit.dp
+import com.nuvio.app.features.settings.PerformanceMode
+import com.nuvio.app.features.settings.PerformanceSettingsRepository
 import com.sun.net.httpserver.HttpServer
+import org.junit.After
+import org.junit.Before
 import org.junit.Rule
 import java.awt.Color
 import java.awt.image.BufferedImage
@@ -30,6 +34,27 @@ import kotlin.test.assertEquals
 class CollectionCardRemoteImageTest {
     @get:Rule
     val compose = createComposeRule()
+
+    private var originalPerformanceMode: PerformanceMode? = null
+
+    // In the app the caller resolves performance mode / animated-artwork
+    // gating into animateIfPossible; these tests call the component
+    // directly with animation enabled, so pin performance mode off (Auto
+    // enables it on small CI/test VMs) and restore it afterwards, matching
+    // AnimatedImagePlaybackTest and HomePrefetchTest. Without this the
+    // ambient mode depends on which test class ran first.
+    @Before
+    fun disablePerformanceMode() {
+        PerformanceSettingsRepository.ensureLoaded()
+        originalPerformanceMode = PerformanceSettingsRepository.mode.value
+        PerformanceSettingsRepository.setMode(PerformanceMode.Off)
+    }
+
+    @After
+    fun restorePerformanceMode() {
+        originalPerformanceMode?.let { PerformanceSettingsRepository.setMode(it) }
+        originalPerformanceMode = null
+    }
 
     @Test
     fun animatedWebpPlaysOnHoverAndRestoresCoverOnExit() = assertHoverPlayback("focus.webp", WEBP)
@@ -64,6 +89,7 @@ class CollectionCardRemoteImageTest {
                                 modifier = Modifier.size(64.dp),
                                 contentScale = ContentScale.Crop,
                                 animateIfPossible = true,
+                                animateOnHoverOnly = false,
                             )
                         }
                     }
@@ -135,17 +161,29 @@ class CollectionCardRemoteImageTest {
                     modifier = Modifier.size(64.dp).testTag("card"),
                     contentScale = ContentScale.Crop,
                     animateIfPossible = true,
+                    animateOnHoverOnly = false,
                 )
             }
             val card = compose.onNodeWithTag("card")
             fun waitForColor(channel: Int) {
-                compose.waitUntil(timeoutMillis = 5_000) {
-                    val color = card.captureToImage().toPixelMap()[16, 16]
-                    when (channel) {
-                        0 -> color.red > 0.8f && color.green < 0.1f
-                        1 -> color.green > 0.4f && color.red < 0.1f
-                        else -> color.blue > 0.8f && color.red < 0.1f
+                try {
+                    compose.waitUntil(timeoutMillis = 5_000) {
+                        val color = card.captureToImage().toPixelMap()[16, 16]
+                        when (channel) {
+                            0 -> color.red > 0.8f && color.green < 0.1f
+                            1 -> color.green > 0.4f && color.red < 0.1f
+                            else -> color.blue > 0.8f && color.red < 0.1f
+                        }
                     }
+                } catch (error: AssertionError) {
+                    // Surface how far the load got: 0 requests means the
+                    // prefetch/hover load never ran, 1 with no frames means
+                    // decode or the animator stalled after downloading.
+                    throw AssertionError(
+                        "Timed out waiting for channel $channel for /$path " +
+                            "after ${requests.get()} animation request(s)",
+                        error,
+                    )
                 }
             }
             waitForColor(2)

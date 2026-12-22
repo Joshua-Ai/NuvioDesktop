@@ -25,6 +25,14 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # Packaging is gated on the merged CI workflow (compile + desktop/common
+  # tests + player-ui). Runs in dry-run too, so validating a release
+  # actually compiles and tests the tree. (Android/iOS host tests are not
+  # in CI yet; see ci.yml.)
+  tests:
+    name: CI tests
+    uses: ./.github/workflows/ci.yml
+
   prepare:
     name: Prepare ${{ inputs.mode }} release
     runs-on: ubuntu-latest
@@ -156,7 +164,7 @@ jobs:
   android:
     name: Build Android APKs
     if: inputs.mode != 'dry-run'
-    needs: prepare
+    needs: [prepare, tests]
     runs-on: ubuntu-latest
     env:
       RELEASE_VERSION: ${{ needs.prepare.outputs.tag }}
@@ -212,7 +220,7 @@ jobs:
   ios:
     name: Build iOS IPA
     if: inputs.mode != 'dry-run'
-    needs: prepare
+    needs: [prepare, tests]
     runs-on: xcode-27
     timeout-minutes: 180
     env:

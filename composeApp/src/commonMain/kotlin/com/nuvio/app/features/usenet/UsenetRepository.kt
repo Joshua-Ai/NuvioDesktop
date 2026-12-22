@@ -38,19 +38,24 @@ object UsenetRepository {
 
     fun onProfileChanged() {
         if (!isSupported) return
+        // The previous profile's prepared session holds its provider
+        // credentials in the engine; reuse is keyed by profile, but the
+        // credentials themselves must not stay live until expiry (U3).
+        runCatching { UsenetPlatform.onSourcesChanged() }
         load()
     }
 
     /** After an account reset: every profile's sources and the search state are gone. */
     fun clearLocalState() {
         hasLoaded = false
-        if (isSupported) runCatching { UsenetPlatform.clearAll() }
+        // Not gated on isSupported: stored sources must go even on a build
+        // where the engine is unavailable (debrid-final2 D1 residual).
+        runCatching { UsenetPlatform.clearAll() }
         _uiState.value = UsenetUiState()
     }
 
     /** A deleted profile's sources and credentials are removed from this device. */
     fun removeProfile(profileId: Int) {
-        if (!isSupported) return
         runCatching { UsenetPlatform.removeProfile(profileId) }
         if (_uiState.value.profileId == profileId) load()
     }
@@ -89,6 +94,21 @@ object UsenetRepository {
         return runCatching {
             UsenetPlatform.saveSources(current.profileId, updated)
             _uiState.value = current.copy(sources = updated, error = false)
+            // Removing/rotating/disabling a provider or indexer, or
+            // switching Usenet off, invalidates live state built on the old
+            // credentials: prefetched/prepared session and season cache
+            // (U3). Pure presentation edits (sort, filters, templates)
+            // keep the prepared session.
+            if (updated.enabled != current.sources.enabled ||
+                updated.providers != current.sources.providers ||
+                updated.indexers != current.sources.indexers
+            ) {
+                UsenetPlatform.onSourcesChanged()
+                // Edited/removed/disabled indexers lose their caps/cooldown
+                // entry now, not at retention expiry (U3).
+                val stale = staleIndexers(current.sources.indexers, updated.indexers)
+                if (stale.isNotEmpty()) UsenetPlatform.invalidateIndexers(stale)
+            }
             updated
         }
     }
@@ -113,5 +133,19 @@ object UsenetRepository {
                 UsenetUiState(profileId, engine = engine, error = true)
             },
         )
+    }
+}
+
+/**
+ * Indexers whose credential-bearing identity (endpoint or key) is gone from
+ * [updated], or that were disabled: their stored caps/cooldown state must
+ * be invalidated. A rename/reprioritise keeps the entry.
+ */
+internal fun staleIndexers(
+    previous: List<UsenetIndexer>,
+    updated: List<UsenetIndexer>,
+): List<UsenetIndexer> = previous.filter { old ->
+    updated.none { new ->
+        new.enabled && new.apiUrl == old.apiUrl && new.apiPath == old.apiPath && new.apiKey == old.apiKey
     }
 }

@@ -111,6 +111,9 @@ actual fun ManagePlayerPictureInPicture(
     }
 }
 
+// System PiP auto-enters on user-leave-hint; there is no manual toggle.
+internal actual val manualPictureInPictureSupported: Boolean = false
+
 actual fun togglePlayerPictureInPicture() = Unit
 
 @Composable

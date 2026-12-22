@@ -72,6 +72,7 @@ import com.nuvio.app.features.trakt.TraktAuthRepository
 import com.nuvio.app.features.trakt.TraktAuthUiState
 import com.nuvio.app.features.trakt.TraktBrandAsset
 import com.nuvio.app.features.trakt.TraktConnectionMode
+import com.nuvio.app.features.trakt.TraktSyncRepository
 import com.nuvio.app.features.trakt.traktBrandPainter
 import com.nuvio.app.features.watchprogress.WatchProgressSourceCoordinator
 import kotlinx.coroutines.launch
@@ -118,6 +119,15 @@ import nuvio.composeapp.generated.resources.settings_trakt_device_finish_sign_in
 import nuvio.composeapp.generated.resources.settings_trakt_device_instructions
 import nuvio.composeapp.generated.resources.settings_trakt_save_actions_description
 import nuvio.composeapp.generated.resources.settings_trakt_sign_in_description
+import nuvio.composeapp.generated.resources.settings_trakt_sync_now
+import nuvio.composeapp.generated.resources.anilist_logo
+import nuvio.composeapp.generated.resources.publicmetadb_logo
+import nuvio.composeapp.generated.resources.settings_anilist_disconnect_description
+import nuvio.composeapp.generated.resources.settings_publicmetadb_disconnect_description
+import nuvio.composeapp.generated.resources.settings_tracking_connect_with_code
+import nuvio.composeapp.generated.resources.settings_wetrakr_disconnect_description
+import nuvio.composeapp.generated.resources.wetrakr_logo
+import org.jetbrains.compose.resources.painterResource
 import org.jetbrains.compose.resources.stringResource
 
 internal enum class TrackingBrand(val displayName: String) {
@@ -126,6 +136,9 @@ internal enum class TrackingBrand(val displayName: String) {
     SIMKL("Simkl"),
     MDBLIST("MDBList"),
     TMDB("TMDB"),
+    ANILIST("AniList"),
+    WETRAKR("WeTrakr"),
+    PUBLICMETADB("PublicMetaDB"),
 }
 
 internal enum class TrackingConnectionCardMode {
@@ -139,6 +152,9 @@ internal fun isTrackingBrandAvailable(
     traktConnected: Boolean,
     simklConnected: Boolean,
     mdblistConnected: Boolean = false,
+    anilistConnected: Boolean = false,
+    wetrakrConnected: Boolean = false,
+    publicMetaDbConnected: Boolean = false,
 ): Boolean = when (brand) {
     TrackingBrand.NUVIO,
     TrackingBrand.TMDB,
@@ -146,6 +162,9 @@ internal fun isTrackingBrandAvailable(
     TrackingBrand.TRAKT -> traktConnected
     TrackingBrand.SIMKL -> simklConnected
     TrackingBrand.MDBLIST -> mdblistConnected
+    TrackingBrand.ANILIST -> anilistConnected
+    TrackingBrand.WETRAKR -> wetrakrConnected
+    TrackingBrand.PUBLICMETADB -> publicMetaDbConnected
 }
 
 internal fun TraktConnectionMode.toTrackingConnectionCardMode(): TrackingConnectionCardMode = when (this) {
@@ -170,8 +189,35 @@ internal fun TrackingProviderCards(
         SimklSyncRepository.ensureLoaded()
         SimklSyncRepository.state
     }.collectAsStateWithLifecycle()
+    val traktSyncState by remember {
+        TraktSyncRepository.ensureLoaded()
+        TraktSyncRepository.state
+    }.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
+    val uriHandler = LocalUriHandler.current
     var showSyncInfo by rememberSaveable { mutableStateOf(false) }
+    var deviceCodeBrand by remember { mutableStateOf<TrackingBrand?>(null) }
+    // Trakt "Sync now" (C25), mirroring Simkl below.
+    val onTraktSyncRequested: () -> Unit = {
+        scope.launch {
+            WatchProgressSourceCoordinator.refreshProviderAndActiveSource(
+                profileId = ProfileRepository.activeProfileId,
+                providerId = TrackingProviderId.TRAKT,
+                refreshProvider = {
+                    // Trakt refresh returns Unit; report success from its
+                    // post-refresh state, and only for the profile that
+                    // started the sync (a switch mid-refresh must not let
+                    // the new profile's state vouch for the old one).
+                    val profileId = ProfileRepository.activeProfileId
+                    TraktSyncRepository.refresh(TrackingRefreshIntent.USER_INITIATED)
+                    ProfileRepository.activeProfileId == profileId &&
+                        TraktSyncRepository.state.value.let {
+                            it.hasLoaded && !it.isLoading && it.errorMessage == null
+                        }
+                },
+            )
+        }
+    }
     val onSimklSyncRequested: () -> Unit = {
         scope.launch {
             WatchProgressSourceCoordinator.refreshProviderAndActiveSource(
@@ -190,6 +236,10 @@ internal fun TrackingProviderCards(
     ) {
         TraktProviderCard(
             uiState = traktUiState,
+            isSyncing = traktSyncState.isLoading,
+            syncErrorMessage = traktSyncState.errorMessage,
+            onSyncRequested = onTraktSyncRequested,
+            onConnectWithCodeRequested = { deviceCodeBrand = TrackingBrand.TRAKT },
             modifier = Modifier.fillMaxWidth(),
         )
         SimklProviderCard(
@@ -198,9 +248,36 @@ internal fun TrackingProviderCards(
             syncErrorMessage = syncState.errorMessage,
             onSyncRequested = onSimklSyncRequested,
             onInfoRequested = { showSyncInfo = true },
+            onConnectWithCodeRequested = { deviceCodeBrand = TrackingBrand.SIMKL },
             modifier = Modifier.fillMaxWidth(),
         )
         MdbListProviderCard(Modifier.fillMaxWidth())
+        AniListProviderCard(Modifier.fillMaxWidth())
+        WeTrakrProviderCard(Modifier.fillMaxWidth())
+        PublicMetaDbProviderCard(Modifier.fillMaxWidth())
+    }
+
+    deviceCodeBrand?.let { brand ->
+        val isTrakt = brand == TrackingBrand.TRAKT
+        TrackingDeviceCodeSheet(
+            userCode = if (isTrakt) traktUiState.pendingDeviceUserCode else simklUiState.pendingPinUserCode,
+            verificationUrl = if (isTrakt) {
+                traktUiState.pendingDeviceVerificationUrl ?: "https://trakt.tv/activate"
+            } else {
+                simklUiState.pendingPinVerificationUrl ?: SIMKL_WEBSITE_URL
+            },
+            isConnected = if (isTrakt) {
+                traktUiState.mode == TraktConnectionMode.CONNECTED
+            } else {
+                simklUiState.mode == SimklConnectionMode.CONNECTED
+            },
+            onOpenVerificationPage = { url -> runCatching { uriHandler.openUri(url) } },
+            onCancel = {
+                if (isTrakt) TraktAuthRepository.onCancelAuthorization()
+                else SimklAuthRepository.onCancelAuthorization()
+            },
+            onDismiss = { deviceCodeBrand = null },
+        )
     }
 
     if (showSyncInfo) {
@@ -211,6 +288,10 @@ internal fun TrackingProviderCards(
 @Composable
 private fun TraktProviderCard(
     uiState: TraktAuthUiState,
+    isSyncing: Boolean,
+    syncErrorMessage: String?,
+    onSyncRequested: () -> Unit,
+    onConnectWithCodeRequested: () -> Unit,
     modifier: Modifier,
 ) {
     val usesDeviceCodeFlow = uiState.usesDeviceCodeFlow
@@ -248,6 +329,8 @@ private fun TraktProviderCard(
             },
         ),
         disconnectLabel = stringResource(Res.string.settings_trakt_disconnect),
+        syncLabel = stringResource(Res.string.settings_trakt_sync_now),
+        isSyncing = isSyncing,
         missingCredentialsMessage = stringResource(Res.string.settings_trakt_missing_credentials),
         approvalCode = uiState.pendingDeviceUserCode,
         approvalUrl = uiState.pendingDeviceVerificationUrl,
@@ -255,13 +338,15 @@ private fun TraktProviderCard(
         statusMessage = uiState.statusMessage.takeUnless {
             uiState.mode == TraktConnectionMode.CONNECTED
         },
-        errorMessage = uiState.errorMessage,
+        errorMessage = uiState.errorMessage ?: syncErrorMessage,
         onConnectRequested = TraktAuthRepository::onConnectRequested,
+        onConnectWithCodeRequested = onConnectWithCodeRequested,
         onResumeAuthorization = {
             TraktAuthRepository.pendingAuthorizationUrl()
                 ?: TraktAuthRepository.onConnectRequested()
         },
         onCancelAuthorization = TraktAuthRepository::onCancelAuthorization,
+        onSyncRequested = onSyncRequested,
         onDisconnect = TraktAuthRepository::onDisconnectRequested,
         modifier = modifier,
     )
@@ -274,6 +359,7 @@ private fun SimklProviderCard(
     syncErrorMessage: String?,
     onSyncRequested: () -> Unit,
     onInfoRequested: () -> Unit,
+    onConnectWithCodeRequested: () -> Unit,
     modifier: Modifier,
 ) {
     val usesPinFlow = uiState.usesPinFlow
@@ -322,6 +408,7 @@ private fun SimklProviderCard(
         websiteLabel = stringResource(Res.string.settings_simkl_visit),
         websiteUrl = SIMKL_WEBSITE_URL,
         onConnectRequested = SimklAuthRepository::onConnectRequested,
+        onConnectWithCodeRequested = onConnectWithCodeRequested,
         onResumeAuthorization = {
             SimklAuthRepository.pendingAuthorizationUrl()
                 ?: SimklAuthRepository.onConnectRequested()
@@ -362,6 +449,7 @@ internal fun TrackingProviderCard(
     websiteLabel: String? = null,
     websiteUrl: String? = null,
     onConnectRequested: suspend () -> String?,
+    onConnectWithCodeRequested: (() -> Unit)? = null,
     onResumeAuthorization: suspend () -> String?,
     onCancelAuthorization: () -> Unit,
     onSyncRequested: (() -> Unit)? = null,
@@ -493,6 +581,29 @@ internal fun TrackingProviderCard(
                             actionScope.launch { openUrl(onConnectRequested()) }
                         },
                     )
+                    if (onConnectWithCodeRequested != null) {
+                        OutlinedButton(
+                            onClick = {
+                                // Desktop Trakt/SIMKL connect already starts the device/PIN
+                                // flow; this also surfaces the code in the device-code sheet.
+                                actionScope.launch {
+                                    openUrl(onConnectRequested())
+                                    onConnectWithCodeRequested()
+                                }
+                            },
+                            enabled = credentialsConfigured && !isLoading,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp),
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.44f)),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                contentColor = Color.White,
+                                disabledContentColor = Color.White.copy(alpha = 0.45f),
+                            ),
+                        ) {
+                            Text(stringResource(Res.string.settings_tracking_connect_with_code))
+                        }
+                    }
                     if (!credentialsConfigured) {
                         TrackingBrandMessage(
                             text = missingCredentialsMessage,
@@ -727,6 +838,9 @@ private fun TrackingDisconnectDialog(
                 TrackingBrand.SIMKL ->
                     stringResource(Res.string.settings_simkl_disconnect_description)
                 TrackingBrand.MDBLIST -> stringResource(Res.string.settings_mdblist_disconnect_description)
+                TrackingBrand.ANILIST -> stringResource(Res.string.settings_anilist_disconnect_description)
+                TrackingBrand.WETRAKR -> stringResource(Res.string.settings_wetrakr_disconnect_description)
+                TrackingBrand.PUBLICMETADB -> stringResource(Res.string.settings_publicmetadb_disconnect_description)
                 TrackingBrand.NUVIO,
                 TrackingBrand.TMDB,
                 -> stringResource(
@@ -776,6 +890,24 @@ internal fun TrackingBrandGlyph(
             modifier = modifier,
             contentScale = ContentScale.Fit,
         )
+        TrackingBrand.ANILIST -> Image(
+            painter = painterResource(Res.drawable.anilist_logo),
+            contentDescription = contentDescription,
+            modifier = modifier,
+            contentScale = ContentScale.Fit,
+        )
+        TrackingBrand.WETRAKR -> Image(
+            painter = painterResource(Res.drawable.wetrakr_logo),
+            contentDescription = contentDescription,
+            modifier = modifier,
+            contentScale = ContentScale.Fit,
+        )
+        TrackingBrand.PUBLICMETADB -> Image(
+            painter = painterResource(Res.drawable.publicmetadb_logo),
+            contentDescription = contentDescription,
+            modifier = modifier,
+            contentScale = ContentScale.Fit,
+        )
         TrackingBrand.TMDB -> Image(
             painter = integrationLogoPainter(IntegrationLogo.Tmdb),
             contentDescription = contentDescription,
@@ -800,9 +932,29 @@ private fun TrackingBrandWordmark(
         TrackingBrand.TRAKT -> traktBrandPainter(TraktBrandAsset.Wordmark)
         TrackingBrand.SIMKL -> simklBrandPainter(SimklBrandAsset.Wordmark)
         TrackingBrand.MDBLIST -> integrationLogoPainter(IntegrationLogo.MdbList)
+        TrackingBrand.ANILIST -> painterResource(Res.drawable.anilist_logo)
+        TrackingBrand.WETRAKR -> painterResource(Res.drawable.wetrakr_logo)
+        TrackingBrand.PUBLICMETADB -> painterResource(Res.drawable.publicmetadb_logo)
         TrackingBrand.NUVIO,
         TrackingBrand.TMDB,
         -> return
+    }
+    if (brand == TrackingBrand.MDBLIST || brand == TrackingBrand.ANILIST ||
+        brand == TrackingBrand.WETRAKR || brand == TrackingBrand.PUBLICMETADB
+    ) {
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Image(painter, contentDescription = null, modifier = Modifier.size(32.dp))
+            Text(
+                contentDescription,
+                style = MaterialTheme.typography.titleLarge,
+                color = Color.White,
+                fontWeight = FontWeight.Bold,
+            )
+        }
+        return
     }
     Image(
         painter = painter,
@@ -814,7 +966,11 @@ private fun TrackingBrandWordmark(
             TrackingBrand.SIMKL -> Modifier
                 .width(124.dp)
                 .height(30.dp)
-            TrackingBrand.MDBLIST -> Modifier.width(130.dp).height(32.dp)
+            TrackingBrand.MDBLIST,
+            TrackingBrand.ANILIST,
+            TrackingBrand.WETRAKR,
+            TrackingBrand.PUBLICMETADB,
+            -> Modifier.width(130.dp).height(32.dp)
             TrackingBrand.NUVIO,
             TrackingBrand.TMDB,
             -> Modifier
@@ -833,6 +989,15 @@ private fun TrackingBrand.cardBrush(): Brush = when (this) {
     )
     TrackingBrand.MDBLIST -> Brush.linearGradient(
         colors = listOf(Color(0xFF173D69), Color(0xFF225C97), Color(0xFF16385D)),
+    )
+    TrackingBrand.ANILIST -> Brush.linearGradient(
+        colors = listOf(Color(0xFF0B1622), Color(0xFF152232), Color(0xFF0B1622)),
+    )
+    TrackingBrand.WETRAKR -> Brush.linearGradient(
+        colors = listOf(Color(0xFF0A0A0C), Color(0xFF1F1C0A), Color(0xFF0A0A0C)),
+    )
+    TrackingBrand.PUBLICMETADB -> Brush.linearGradient(
+        colors = listOf(Color(0xFF0A0A0B), Color(0xFF1C2333), Color(0xFF0A0A0B)),
     )
     TrackingBrand.NUVIO,
     TrackingBrand.TMDB,

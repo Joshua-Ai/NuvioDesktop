@@ -14,16 +14,19 @@ import coil3.PlatformContext
 import coil3.SingletonImageLoader
 import coil3.compose.LocalPlatformContext
 import coil3.request.ImageRequest
+import com.nuvio.app.core.concurrent.PlaybackWorkGate
 import com.nuvio.app.core.poster.CustomPosterFallbackInterceptor
 import com.nuvio.app.core.ui.AnimatedArtworkMode
 import com.nuvio.app.core.ui.NuvioShelfSection
 import com.nuvio.app.core.ui.NuvioViewAllPillSize
+import com.nuvio.app.core.ui.PosterPrefetchPolicy
 import com.nuvio.app.core.ui.applyDesktopCardPrefetchOptions
 import com.nuvio.app.core.ui.rememberPosterCardStyleUiState
 import com.nuvio.app.isDesktop
 import com.nuvio.app.features.home.HomeCatalogSection
 import com.nuvio.app.features.home.MetaPreview
 import com.nuvio.app.features.home.stableKey
+import com.nuvio.app.features.settings.PerformanceSettingsRepository
 import com.nuvio.app.features.watching.application.WatchingState
 import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
@@ -103,7 +106,7 @@ private fun HomeCatalogRowSectionContent(
                         platformContext = platformContext,
                         items = entries,
                         startIndex = lastVisible + 1,
-                        endIndexExclusive = lastVisible + DesktopRowPrefetchAheadCount + 1,
+                        endIndexExclusive = lastVisible + PosterPrefetchPolicy.RowAheadCount + 1,
                         isLandscapeMode = isLandscapeMode,
                         alwaysShowLandscapeClearlogo = alwaysShowLandscapeClearlogo,
                         animated = animatedPrefetch,
@@ -140,7 +143,10 @@ private fun HomeCatalogRowSectionContent(
     }
 }
 
-private const val DesktopRowPrefetchAheadCount = 6
+// Batch caps / animated gating live in PosterPrefetchPolicy
+// (core/ui/PosterImagePrefetch.kt) and are applied centrally below so
+// every call site (catalog ahead/behind, home rows, in-row) scales down
+// together in performance mode and during playback.
 private const val DesktopRowPrefetchSettleDelayMs = 60L
 private const val DesktopPrefetchedKeyCapacity = 200
 
@@ -159,8 +165,26 @@ internal fun prefetchDesktopPosterItems(
     animated: Boolean,
 ) {
     if (!isDesktop || items.isEmpty()) return
+    // Speculative poster hydration behind the player: performance mode
+    // defers it entirely (keys stay unrecorded, so it re-prefetches after
+    // playback); other devices enqueue a small static-only batch.
+    if (PlaybackWorkGate.shouldDeferNonessentialWork) return
+    val playbackActive = PlaybackWorkGate.isPlaybackActive
+    // Read at enqueue time, so toggling performance mode applies to the
+    // next scroll trigger without restarting the call sites' effects.
+    val performanceMode = PerformanceSettingsRepository.isEnabled
+    val effectiveAnimated = PosterPrefetchPolicy.effectiveAnimated(
+        requested = animated,
+        performanceMode = performanceMode,
+        playbackActive = playbackActive,
+    )
     val start = startIndex.coerceIn(0, items.size)
-    val end = endIndexExclusive.coerceIn(start, items.size)
+    val requestedEnd = endIndexExclusive.coerceIn(start, items.size)
+    val end = start + PosterPrefetchPolicy.batchCount(
+        requested = requestedEnd - start,
+        performanceMode = performanceMode,
+        playbackActive = playbackActive,
+    )
     if (start >= end) return
 
     val imageLoader = SingletonImageLoader.get(platformContext)
@@ -172,7 +196,7 @@ internal fun prefetchDesktopPosterItems(
         } else {
             item.poster
         } ?: continue
-        val cacheTrackingKey = if (animated) "$imageUrl#anim" else imageUrl
+        val cacheTrackingKey = if (effectiveAnimated) "$imageUrl#anim" else imageUrl
         if (!recordDesktopPrefetchedKey(cacheTrackingKey)) continue
         val fallbackUrl = if (isLandscapeMode && !effectiveLandscapePoster.isNullOrBlank()) {
             item.banner ?: item.rawPosterUrl
@@ -182,7 +206,7 @@ internal fun prefetchDesktopPosterItems(
         val hasFallback = !fallbackUrl.isNullOrBlank() && fallbackUrl != imageUrl
         val request = ImageRequest.Builder(platformContext)
             .data(imageUrl)
-            .applyDesktopCardPrefetchOptions(animated = animated)
+            .applyDesktopCardPrefetchOptions(animated = effectiveAnimated)
             .apply {
                 if (hasFallback) {
                     memoryCacheKeyExtra(CustomPosterFallbackInterceptor.FALLBACK_URL_KEY, fallbackUrl!!)

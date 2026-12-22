@@ -46,6 +46,7 @@ fun DetailPosterRailSection(
     headerHorizontalPadding: Dp = 0.dp,
     horizontalScrollPadding: Dp = 0.dp,
     sourceLabel: String? = null,
+    onViewAllClick: (() -> Unit)? = null,
     onPosterClick: ((MetaPreview) -> Unit)? = null,
     onPosterLongClick: ((MetaPreview) -> Unit)? = null,
 ) {
@@ -73,6 +74,11 @@ fun DetailPosterRailSection(
                 end = rowEdgePadding,
                 bottom = rowHoverInset,
             ),
+            // Not gated on showHeader: in a tabbed section group the
+            // header title is suppressed, but More Like This View All
+            // must stay reachable (the shelf header row renders either
+            // way, so this adds no extra height).
+            onViewAllClick = onViewAllClick,
             key = { item -> item.stableKey() },
         ) { item ->
             val landscape = posterCardStyle.catalogLandscapeModeEnabled || item.posterShape == PosterShape.Landscape

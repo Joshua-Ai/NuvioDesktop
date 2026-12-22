@@ -47,12 +47,15 @@ import com.nuvio.app.core.ui.nuvio
 import com.nuvio.app.features.player.PlayerDialogButton
 import com.nuvio.app.features.player.PlayerPanelHeader
 import com.nuvio.app.features.player.PlayerSidePanel
+import com.nuvio.app.features.player.PlayerSettingsRepository
 import com.nuvio.app.features.player.formatPlaybackTime
 import nuvio.composeapp.generated.resources.Res
 import nuvio.composeapp.generated.resources.action_close
 import nuvio.composeapp.generated.resources.party_behind_title
 import nuvio.composeapp.generated.resources.party_catch_up
+import nuvio.composeapp.generated.resources.party_error_private_viewing
 import nuvio.composeapp.generated.resources.party_experimental
+import nuvio.composeapp.generated.resources.party_live_tv_unavailable
 import nuvio.composeapp.generated.resources.party_now_watching
 import nuvio.composeapp.generated.resources.party_share_unavailable
 import nuvio.composeapp.generated.resources.party_sign_in_required
@@ -90,6 +93,7 @@ internal fun PartyPanel(
     playerMedia: PartyMedia,
     isSupported: Boolean,
     canStart: Boolean,
+    liveTv: Boolean = false,
     onStart: () -> Unit,
     onSwitchParty: () -> Unit,
     onWatchWithParty: () -> Unit,
@@ -104,6 +108,7 @@ internal fun PartyPanel(
     onDismiss: () -> Unit,
 ) {
     val haptic = LocalHapticFeedback.current
+    val playerSettings by PlayerSettingsRepository.uiState.collectAsStateWithLifecycle()
     val unread by PartyChat.unread.collectAsStateWithLifecycle()
     val partyId = state.party?.id
     var lastPartyId by remember { mutableStateOf(partyId) }
@@ -165,7 +170,9 @@ internal fun PartyPanel(
                         target.page == PanelPage.Start || current == null -> StartContent(
                             busy = state.busy,
                             isSupported = isSupported,
-                            canStart = canStart,
+                            canStart = canStart && !playerSettings.privateViewingEnabled,
+                            liveTv = liveTv,
+                            privateViewing = playerSettings.privateViewingEnabled,
                             onStart = onStart,
                         )
                         target.page == PanelPage.Chat -> PartyChatContent(
@@ -185,6 +192,7 @@ internal fun PartyPanel(
                             onHostOnlyChange = onHostOnlyChange,
                             canShareStream = canShareStream,
                             onSharingChange = onSharingChange,
+                            liveTv = liveTv,
                         )
                     }
                 }
@@ -198,6 +206,8 @@ private fun StartContent(
     busy: Boolean,
     isSupported: Boolean,
     canStart: Boolean,
+    liveTv: Boolean = false,
+    privateViewing: Boolean = false,
     onStart: () -> Unit,
 ) {
     val tokens = MaterialTheme.nuvio
@@ -225,6 +235,8 @@ private fun StartContent(
             color = tokens.colors.textSecondary,
         )
         when {
+            privateViewing -> PartyNote(stringResource(Res.string.party_error_private_viewing))
+            liveTv -> PartyNote(stringResource(Res.string.party_live_tv_unavailable))
             !isSupported -> PartyNote(stringResource(Res.string.party_unavailable))
             !canStart -> PartyNote(stringResource(Res.string.party_sign_in_required))
             else -> DialogButton(
@@ -255,6 +267,7 @@ private fun PartyContent(
     onHostOnlyChange: (Boolean) -> Unit,
     canShareStream: Boolean,
     onSharingChange: (Boolean) -> Unit,
+    liveTv: Boolean = false,
 ) {
     val tokens = MaterialTheme.nuvio
     var confirmSwitch by remember { mutableStateOf(false) }
@@ -324,7 +337,9 @@ private fun PartyContent(
                     style = DialogButtonStyle.Primary,
                     modifier = Modifier.fillMaxWidth(),
                 )
-                if (party.isHost) {
+                if (liveTv) {
+                    PartyNote(stringResource(Res.string.party_live_tv_unavailable))
+                } else if (party.isHost) {
                     DialogButton(
                         text = stringResource(Res.string.party_switch, playerMedia.displayTitle()),
                         onClick = { confirmSwitch = true },

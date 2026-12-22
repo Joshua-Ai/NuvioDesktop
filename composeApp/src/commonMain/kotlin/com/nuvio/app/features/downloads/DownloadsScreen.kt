@@ -12,7 +12,9 @@ import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Download
-import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.rounded.Settings
+import com.nuvio.app.core.ui.nuvio
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -26,6 +28,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.style.TextAlign
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -45,6 +48,7 @@ import nuvio.composeapp.generated.resources.Res
 import nuvio.composeapp.generated.resources.action_cancel
 import nuvio.composeapp.generated.resources.action_delete
 import nuvio.composeapp.generated.resources.action_delete_confirm_message
+import nuvio.composeapp.generated.resources.compose_settings_page_root
 import nuvio.composeapp.generated.resources.compose_settings_root_downloads_title
 import nuvio.composeapp.generated.resources.downloads_delete_message
 import nuvio.composeapp.generated.resources.downloads_delete_title
@@ -56,6 +60,7 @@ import nuvio.composeapp.generated.resources.downloads_open_directory_failed
 import nuvio.composeapp.generated.resources.downloads_pause_all
 import nuvio.composeapp.generated.resources.downloads_resume_all
 import nuvio.composeapp.generated.resources.downloads_section_active
+import nuvio.composeapp.generated.resources.downloads_section_active_queued
 import nuvio.composeapp.generated.resources.downloads_section_downloaded
 import nuvio.composeapp.generated.resources.downloads_show_downloads
 import nuvio.composeapp.generated.resources.downloads_titles
@@ -73,6 +78,7 @@ fun DownloadsScreen(
     initialShowId: String? = null,
     onNavigateToShow: ((showId: String, title: String) -> Unit)? = null,
     onBackFromShow: (() -> Unit)? = null,
+    onOpenSettings: (() -> Unit)? = null,
 ) {
     val uiState by remember {
         DownloadsRepository.ensureLoaded()
@@ -93,11 +99,11 @@ fun DownloadsScreen(
     var selectedShowId by rememberSaveable(initialShowId) { mutableStateOf(initialShowId) }
     var actionsItemId by rememberSaveable { mutableStateOf<String?>(null) }
     var deleteItemId by rememberSaveable { mutableStateOf<String?>(null) }
+    var showQueueDialog by rememberSaveable { mutableStateOf(false) }
     val speeds = rememberDownloadSpeeds(uiState.items)
     val watchStatusOf = remember(watchProgressState, watchedState) {
         { item: DownloadItem -> item.watchStatus(watchProgressState) }
     }
-    val openDownloadsDirectoryFailedText = stringResource(Res.string.downloads_open_directory_failed)
     val selectedShowTitle = remember(selectedShowId, uiState.items) {
         selectedShowId?.let { showId ->
             uiState.items.firstOrNull { it.isEpisode && it.parentMetaId == showId }?.title
@@ -125,17 +131,24 @@ fun DownloadsScreen(
                     }
                 },
                 actions = {
-                    IconButton(
-                        onClick = {
-                            if (!DownloadsPlatformDownloader.openDownloadsDirectory()) {
-                                NuvioToastController.show(openDownloadsDirectoryFailedText)
-                            }
-                        },
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Folder,
-                            contentDescription = stringResource(Res.string.downloads_open_directory),
-                        )
+                    OpenDownloadsFolderButton(tint = MaterialTheme.nuvio.colors.textPrimary)
+                    if (selectedShowId == null) {
+                        IconButton(onClick = { showQueueDialog = true }) {
+                            Icon(
+                                imageVector = Icons.Rounded.Schedule,
+                                contentDescription = stringResource(Res.string.downloads_section_active_queued),
+                                tint = MaterialTheme.nuvio.colors.textPrimary,
+                            )
+                        }
+                    }
+                    if (selectedShowId == null && onOpenSettings != null) {
+                        IconButton(onClick = onOpenSettings) {
+                            Icon(
+                                imageVector = Icons.Rounded.Settings,
+                                contentDescription = stringResource(Res.string.compose_settings_page_root),
+                                tint = MaterialTheme.nuvio.colors.textPrimary,
+                            )
+                        }
                     }
                 },
             )
@@ -164,6 +177,13 @@ fun DownloadsScreen(
                 onOpenActions = onOpenActions,
             )
         }
+    }
+
+    if (showQueueDialog) {
+        DownloadsQueueDialog(
+            onDismissRequest = { showQueueDialog = false },
+            onOpenDownload = onOpenDownload,
+        )
     }
 
     val actionsItem = actionsItemId?.let { id -> uiState.items.firstOrNull { it.id == id } }
@@ -274,6 +294,13 @@ private fun LazyListScope.downloadsRootContent(
                 )
             }
         }
+    }
+
+    item(key = "downloads_device_storage_bar") {
+        DeviceStorageBar(
+            appDownloadsBytes = items.sumOf { it.downloadedBytes },
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
+        )
     }
 }
 
@@ -485,9 +512,8 @@ private fun List<DownloadItem>.downloadedEntries(): List<DownloadedEntry> {
 
 private fun DownloadItem.toggleTransfer() {
     when (status) {
-        DownloadStatus.Downloading -> DownloadsRepository.pauseDownload(id)
-        DownloadStatus.Paused -> DownloadsRepository.resumeDownload(id)
-        DownloadStatus.Failed -> DownloadsRepository.retryDownload(id)
+        DownloadStatus.Downloading, DownloadStatus.Queued -> DownloadsRepository.pauseDownload(id)
+        DownloadStatus.Paused, DownloadStatus.Failed -> DownloadsRepository.resumeDownload(id)
         DownloadStatus.Completed -> Unit
     }
 }

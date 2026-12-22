@@ -113,9 +113,15 @@ enum class NightMode(val settingValue: String) {
     }
 }
 
-/** The downmix setting only works through the app's FFmpeg audio decoder ("Prefer app decoders"). */
+/**
+ * On Android the downmix only works through the app's FFmpeg audio decoder
+ * ("Prefer app decoders"). Desktop mpv downmixes itself (`audio-channels`),
+ * so there is no decoder-priority gate there — and there must not be: on
+ * desktop that priority value means `hwdec=no`, so gating on it told users
+ * to disable hardware video decode to unlock a toggle that did nothing.
+ */
 val PlayerSettingsUiState.effectiveDownmixEnabled: Boolean
-    get() = downmixEnabled && decoderPriority == 2
+    get() = downmixEnabled && (isDesktop || decoderPriority == 2)
 
 /** Linear gain factor for an amplification of [db] decibels. */
 internal fun audioAmplificationGain(db: Int): Double =

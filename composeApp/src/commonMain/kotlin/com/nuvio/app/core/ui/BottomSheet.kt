@@ -13,6 +13,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -34,6 +37,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import com.nuvio.app.controller.ControllerFocusEngine
@@ -58,12 +64,25 @@ fun NuvioModalBottomSheet(
     contentColor: Color = MaterialTheme.nuvio.colors.textPrimary,
     showDragHandle: Boolean = true,
     fullHeight: Boolean = false,
+    scrollContent: Boolean = true,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     // Sheets are Compose overlays with their own scrollable content. Let Compose own focus while a
     // sheet is visible: arrow keys then scroll long option lists natively, instead of the spatial
     // engine moving between registered rows without being able to scroll the sheet.
     val focusManager = LocalFocusManager.current
+    val sheetContent: @Composable ColumnScope.() -> Unit = if (scrollContent && !fullHeight) {
+        {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                content = content,
+            )
+        }
+    } else {
+        content
+    }
     // Route the desktop arrows/pad into this popup's focus owner while it is visible.
     DisposableEffect(focusManager) {
         ComposePopupFocus.push(focusManager)
@@ -106,7 +125,7 @@ fun NuvioModalBottomSheet(
             contentColor = contentColor,
             showDragHandle = showDragHandle,
             fullHeight = fullHeight,
-            content = content,
+            content = sheetContent,
         )
     } else {
         val tokens = MaterialTheme.nuvio
@@ -134,9 +153,9 @@ fun NuvioModalBottomSheet(
                         // Inside the sheet's draggable, so content scrolls before
                         // the sheet can claim its drag. Keep the handle outside
                         // this scope so dragging it still moves the sheet.
-                        Column(modifier = Modifier.platformTouchScroll(), content = content)
+                        Column(modifier = Modifier.platformTouchScroll(), content = sheetContent)
                     } else {
-                        content()
+                        sheetContent()
                     }
                 }
             }
@@ -163,6 +182,9 @@ fun NuvioBottomSheetActionRow(
     modifier: Modifier = Modifier,
     icon: ImageVector? = null,
     selected: Boolean = false,
+    // True when the row is one option of a set (sort/filter/picker):
+    // announces radio + selected/not-selected instead of a plain button.
+    isOption: Boolean = false,
     focusId: String? = null,
     trailingContent: (@Composable RowScope.() -> Unit)? = null,
 ) {
@@ -186,7 +208,22 @@ fun NuvioBottomSheetActionRow(
             .heightIn(min = NuvioTokens.Space.s56)
             .clip(tokens.shapes.compactCard)
             .background(if (selected) tokens.colors.accent.copy(alpha = tokens.opacity.hover) else Color.Transparent)
-            .clickable(onClick = onClick)
+            // Selected state must reach assistive tech, not just the tint.
+            // Plain actions stay buttons; option rows are radios so the
+            // unselected options announce "not selected" too.
+            .then(
+                if (isOption) {
+                    Modifier.selectable(
+                        selected = selected,
+                        role = Role.RadioButton,
+                        onClick = onClick,
+                    )
+                } else {
+                    Modifier
+                        .semantics { if (selected) this.selected = true }
+                        .clickable(role = Role.Button, onClick = onClick)
+                },
+            )
             .padding(NuvioTokens.Space.s8),
         horizontalArrangement = Arrangement.spacedBy(NuvioTokens.Space.s14),
         verticalAlignment = Alignment.CenterVertically,

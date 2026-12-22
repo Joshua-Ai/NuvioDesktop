@@ -30,7 +30,12 @@ class MdbListSyncRepository(
     private val now: () -> Long = { kotlin.time.Clock.System.now().toEpochMilliseconds() },
     private val dispatcher: CoroutineDispatcher = Dispatchers.Default,
     private val ratingsEnabled: () -> Boolean = {
-        TrackingSettingsRepository.uiState.value.ratingSource == TrackingProviderId.MDBLIST
+        // Ratings must sync for the multi-provider sheet too, not only when MDBList is
+        // the legacy single rating source; otherwise the sheet chip is permanently
+        // unrated and every sync nulls previously fetched ratings.
+        TrackingSettingsRepository.uiState.value.ratingSource == TrackingProviderId.MDBLIST ||
+            com.nuvio.app.features.ratings.UserRatingsStorage
+                .loadInAppRatingEnabled(com.nuvio.app.features.profiles.ProfileRepository.activeProfileId) != false
     },
     private val remote: (MdbListAuthScope) -> MdbListSyncRemote = { MdbListHttpSyncRemote(api, it) }
 ) {
@@ -76,7 +81,7 @@ class MdbListSyncRepository(
 
     suspend fun refresh(intent: TrackingRefreshIntent): Unit = withContext(dispatcher) {
         val scope = auth.scope()
-        gate.runIfNeeded(scope.generation, shouldRun = {
+        gate.runIfNeeded(scope.generation, intent = intent, shouldRun = {
             auth.state.value.isAuthenticated && matchesCurrent(scope) && shouldRefresh(intent)
         }) {
             mutex.withLock {

@@ -13,6 +13,8 @@ import com.nuvio.app.features.party.PartyChat
 import com.nuvio.app.features.party.PartyChatStatus
 import com.nuvio.app.features.party.PartyMember
 import com.nuvio.app.features.party.PartyRepository
+import com.nuvio.app.features.party.isShareableStreamUrl
+import com.nuvio.app.features.party.takeCodePoints
 import com.nuvio.app.features.party.partyChatRows
 import com.nuvio.app.features.party.behindMs
 import com.nuvio.app.features.party.displayTitle
@@ -37,6 +39,7 @@ import nuvio.composeapp.generated.resources.party_catch_up
 import nuvio.composeapp.generated.resources.party_code_label
 import nuvio.composeapp.generated.resources.party_copy_invite
 import nuvio.composeapp.generated.resources.party_end
+import nuvio.composeapp.generated.resources.party_error_private_viewing
 import nuvio.composeapp.generated.resources.party_end_message
 import nuvio.composeapp.generated.resources.party_end_title
 import nuvio.composeapp.generated.resources.party_experimental
@@ -47,6 +50,7 @@ import nuvio.composeapp.generated.resources.party_host_only_title
 import nuvio.composeapp.generated.resources.party_invite_copied
 import nuvio.composeapp.generated.resources.party_invite_message
 import nuvio.composeapp.generated.resources.party_leave
+import nuvio.composeapp.generated.resources.party_live_tv_unavailable
 import nuvio.composeapp.generated.resources.party_now_watching
 import nuvio.composeapp.generated.resources.party_open_seat
 import nuvio.composeapp.generated.resources.party_reconnecting
@@ -102,21 +106,29 @@ internal fun PlayerScreenRuntime.rememberPartyControlsState(): PlayerControlPart
         PartyChat.setOpen(chatVisible)
         onDispose { PartyChat.setOpen(false) }
     }
-    val canStart = PartyRepository.canUse
+    val settings by PlayerSettingsRepository.uiState.collectAsStateWithLifecycle()
+    val privateViewing = settings.privateViewingEnabled
+    val canStart = PartyRepository.canUse && !isLiveTvPlayback && !privateViewing
     val base = PlayerControlPartyState(
         available = available,
         panelToken = partyPanelToken,
         busy = partyState.busy,
         canStart = canStart,
         startNote = when {
+            privateViewing -> stringResource(Res.string.party_error_private_viewing)
+            isLiveTvPlayback -> stringResource(Res.string.party_live_tv_unavailable)
             !available -> stringResource(Res.string.party_unavailable)
             !canStart -> stringResource(Res.string.party_sign_in_required)
             else -> ""
         },
         profile = PlayerControlPartyMember(
-            name = avatar.name,
+            name = avatar.name.takeCodePoints(40),
             initial = avatar.name.initial(),
-            imageUrl = avatar.imageUrl.orEmpty(),
+            // Pin like member/chat avatars: a synced profile avatar must not
+            // make the WebView fetch a LAN/private URL.
+            imageUrl = avatar.imageUrl
+                ?.takeIf { it.length <= 512 && it.startsWith("https://") && isShareableStreamUrl(it) }
+                .orEmpty(),
             color = avatar.color.orEmpty(),
         ),
         message = partyMessage,
@@ -185,10 +197,10 @@ internal fun PlayerScreenRuntime.rememberPartyControlsState(): PlayerControlPart
     } else {
         PlayerControlChatState(unread = unread)
     }
-    val canSwitch = elsewhere && party.isHost
+    val canSwitch = elsewhere && party.isHost && !isLiveTvPlayback
     return base.copy(
         active = true,
-        synced = !elsewhere,
+        synced = !elsewhere && !isLiveTvPlayback,
         code = party.code,
         connected = party.connected,
         isHost = party.isHost,
@@ -212,6 +224,9 @@ internal fun PlayerScreenRuntime.rememberPartyControlsState(): PlayerControlPart
 @OptIn(ExperimentalEncodingApi::class)
 internal fun PlayerScreenRuntime.handlePartyControlsEvent(type: String, value: Double): Boolean {
     if (type.startsWith(CHAT_SEND_EVENT)) {
+        // Reject oversized payloads before decoding (500 code points is
+        // well under this bound even fully escaped).
+        if (type.length > CHAT_SEND_EVENT.length + 8192) return true
         val text = runCatching {
             Base64.UrlSafe.withPadding(Base64.PaddingOption.ABSENT_OPTIONAL)
                 .decode(type.removePrefix(CHAT_SEND_EVENT))

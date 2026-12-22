@@ -8,7 +8,7 @@ import kotlinx.serialization.json.Json
  * They are never part of profile or cloud sync.
  */
 internal class DesktopUsenetSourceStorage {
-    private val store = DesktopStorage.store("nuvio_usenet_sources")
+    private val store = DesktopStorage.secureStore("nuvio_usenet_sources")
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = false }
 
     // Screens read the sources on the main thread: each profile is decoded once, every later read is this copy.
@@ -108,7 +108,7 @@ internal class DesktopUsenetStatsStorage : UsenetStatsStorage {
         private set
 
     /** An account reset: the counts and the chosen filters go. They hold no credential and are shared by profiles. */
-    fun clearAll() {
+    override fun clearAll() {
         store.clear()
         generation += 1
     }

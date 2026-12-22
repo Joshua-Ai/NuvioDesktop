@@ -1,5 +1,7 @@
 package com.nuvio.app.core.deeplink
 
+import com.nuvio.app.core.network.isBlockedUntrustedHost
+import com.nuvio.app.core.network.untrustedUrlHost
 import com.nuvio.app.core.tracking.ensureTrackingProvidersRegistered
 import com.nuvio.app.features.party.PARTY_CODE_LENGTH
 import com.nuvio.app.features.party.normalizePartyCode
@@ -7,9 +9,10 @@ import com.nuvio.app.features.player.infusePlaybackCallbacks
 import com.nuvio.app.features.tracking.TrackingProviderRegistry
 import io.ktor.http.Url
 import io.ktor.http.encodeURLParameter
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.receiveAsFlow
 
 internal sealed interface AppDeepLink {
     data class Meta(
@@ -29,24 +32,32 @@ internal sealed interface AppDeepLink {
 }
 
 internal object AppDeepLinkRepository {
-    private val _pendingDeepLink = MutableStateFlow<AppDeepLink?>(null)
-    val pendingDeepLink: StateFlow<AppDeepLink?> = _pendingDeepLink.asStateFlow()
+    // Queued, not a single StateFlow slot: a second link arriving while
+    // the first is unconsumed (or an identical re-click, which StateFlow
+    // conflation swallowed) must still be delivered, in order, and
+    // links arriving before the collector starts are retained.
+    // Bounded with drop-oldest so a link-spamming page cannot grow it.
+    private val queue = Channel<AppDeepLink>(
+        capacity = 16,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST,
+    )
+    val pendingDeepLink: Flow<AppDeepLink> = queue.receiveAsFlow()
 
     fun handleUrl(url: String) {
         parseAppDeepLink(url)?.let { deepLink ->
-            _pendingDeepLink.value = deepLink
+            queue.trySend(deepLink)
         }
     }
 
-    fun markConsumed(deepLink: AppDeepLink) {
-        if (_pendingDeepLink.value == deepLink) {
-            _pendingDeepLink.value = null
-        }
-    }
+    /** Kept for call-site compatibility; delivery itself consumes. */
+    fun markConsumed(@Suppress("UNUSED_PARAMETER") deepLink: AppDeepLink) = Unit
 }
 
 fun handleAppUrl(url: String) {
-    val normalizedUrl = url.trim()
+    // Scheme/host are case-insensitive, query/fragment (auth tokens) are
+    // not. Normalize once here so every callback parser matches the
+    // same way instead of some silently dropping uppercased redirects.
+    val normalizedUrl = normalizeAppUrlSchemeAndHost(url.trim())
     if (normalizedUrl.isBlank()) return
     if (infusePlaybackCallbacks.handleUrl(normalizedUrl)) return
 
@@ -70,15 +81,18 @@ fun buildDownloadsDeepLinkUrl(): String = "nuvio://downloads"
 internal fun parseAppDeepLink(url: String): AppDeepLink? {
     val parsedUrl = runCatching { Url(url) }.getOrNull() ?: return null
     val scheme = parsedUrl.protocol.name.lowercase()
-    if (scheme == "stremio") {
-        return if (looksLikeAddonHost(parsedUrl.host.lowercase())) {
-            customSchemeToHttpsUrl(url, scheme)?.let(AppDeepLink::AddonInstall)
-        } else {
-            null
-        }
-    }
     val host = parsedUrl.host.lowercase()
     val pathSegments = parsedUrl.pathSegments.map(String::trim).filter(String::isNotBlank)
+    if (scheme == "stremio") {
+        // Stremio share links: stremio://detail/series/tt0944947[/1/2]
+        if (host == "detail" || host == "details") {
+            return parseMetaFromPath(pathSegments)
+        }
+        if (host.isBlank() && pathSegments.firstOrNull() in setOf("detail", "details")) {
+            return parseMetaFromPath(pathSegments.drop(1))
+        }
+        return addonInstallDeepLink(url, scheme, host)
+    }
     if (scheme == "https") {
         return if (host == "nuvio.tv" && pathSegments.firstOrNull() == "party") partyDeepLink(pathSegments.getOrNull(1)) else null
     }
@@ -106,13 +120,7 @@ internal fun parseAppDeepLink(url: String): AppDeepLink? {
 
         "auth" -> null
 
-        else -> {
-            if (looksLikeAddonHost(host)) {
-                customSchemeToHttpsUrl(url, scheme)?.let(AppDeepLink::AddonInstall)
-            } else {
-                null
-            }
-        }
+        else -> addonInstallDeepLink(url, scheme, host)
     }
 }
 
@@ -126,7 +134,7 @@ private fun parseMetaFromParameters(parsedUrl: Url): AppDeepLink.Meta? {
     val id = firstParameter(parsedUrl, "id", "imdb", "imdbId", "imdb_id")
         ?.let(::normalizeDeepLinkId)
         ?: firstParameter(parsedUrl, "tmdb", "tmdbId", "tmdb_id")
-            ?.let { "tmdb:${it.removePrefix("tmdb:").trim()}" }
+            ?.let { normalizeTmdbDeepLinkId(it) }
         ?: ""
     return if (type.isBlank() || id.isBlank()) null else AppDeepLink.Meta(type = type, id = id)
 }
@@ -152,7 +160,7 @@ private fun parseProviderMetaDeepLink(
     val type = firstAsType.ifBlank { queryType }
     val rawId = if (firstAsType.isNotBlank()) second else first
     val id = when (provider) {
-        "tmdb" -> rawId.removePrefix("tmdb:").trim().takeIf(String::isNotBlank)?.let { "tmdb:$it" }
+        "tmdb" -> normalizeTmdbDeepLinkId(rawId)
         else -> normalizeDeepLinkId(rawId).takeIf(String::isNotBlank)
     }.orEmpty()
     return if (type.isBlank() || id.isBlank()) null else AppDeepLink.Meta(type = type, id = id)
@@ -170,11 +178,54 @@ private fun normalizeDeepLinkMediaType(value: String): String =
         else -> ""
     }
 
-private fun normalizeDeepLinkId(value: String): String =
-    value.trim()
-        .removePrefix("imdb:")
-        .takeIf(String::isNotBlank)
-        .orEmpty()
+private fun normalizeTmdbDeepLinkId(value: String): String? {
+    val numeric = value.trim().removePrefix("tmdb:").trim()
+    return numeric.takeIf { it.isNotEmpty() && it.length <= 12 && it.all(Char::isDigit) }
+        ?.let { "tmdb:$it" }
+}
+
+private fun normalizeDeepLinkId(value: String): String {
+    val id = value.trim().removePrefix("imdb:")
+    // Bound and charset-check ids from untrusted links before they flow
+    // into repository fetches and routes: no control chars, whitespace,
+    // or unbounded strings. Addon ids legitimately contain ':' (episode
+    // ids), '.', '_', '-', '%' escapes and similar.
+    if (id.isEmpty() || id.length > 128) return ""
+    if (id.startsWith("tmdb:")) return normalizeTmdbDeepLinkId(id).orEmpty()
+    val valid = id.all { ch ->
+        ch.isLetterOrDigit() || ch in "._~:%+-"
+    }
+    return if (valid) id else ""
+}
+
+/**
+ * Deep-link-triggered installs must not fetch LAN/localhost/private
+ * destinations or carry userinfo, even with consent: any web page can
+ * fire these schemes and social-engineer the tap. Manual paste in the
+ * addons screen stays permissive for self-hosted addons.
+ */
+private fun addonInstallDeepLink(url: String, scheme: String, host: String): AppDeepLink? {
+    if (!looksLikeAddonHost(host)) return null
+    val httpsUrl = customSchemeToHttpsUrl(url, scheme) ?: return null
+    val authority = httpsUrl.substringAfter("://").substringBefore('/').substringBefore('?')
+    if ('@' in authority) return null // userinfo
+    val destinationHost = untrustedUrlHost(httpsUrl) ?: return null
+    if (isBlockedUntrustedHost(destinationHost)) return null
+    return AppDeepLink.AddonInstall(httpsUrl)
+}
+
+internal fun normalizeAppUrlSchemeAndHost(url: String): String {
+    val schemeEnd = url.indexOf("://")
+    if (schemeEnd <= 0) return url
+    val authorityEnd = url.indexOfAny(charArrayOf('/', '?', '#'), schemeEnd + 3)
+        .let { if (it == -1) url.length else it }
+    val authority = url.substring(schemeEnd + 3, authorityEnd)
+    val userinfoEnd = authority.lastIndexOf('@')
+    val hostPort = if (userinfoEnd >= 0) authority.substring(userinfoEnd + 1) else authority
+    val userinfo = if (userinfoEnd >= 0) authority.substring(0, userinfoEnd + 1) else ""
+    return url.substring(0, schemeEnd).lowercase() + "://" + userinfo +
+        hostPort.lowercase() + url.substring(authorityEnd)
+}
 
 private fun looksLikeAddonHost(host: String): Boolean =
     host.contains('.') ||

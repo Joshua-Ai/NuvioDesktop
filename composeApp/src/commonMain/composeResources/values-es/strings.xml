@@ -625,14 +625,11 @@
     <string name="detail_tab_trailer">Tráiler</string>
     <string name="detail_trailer_category_count">%1$s (%2$d)</string>
     <string name="detail_trailers_title">Tráilers</string>
-    <string name="downloads_empty_episodes">No hay episodios completados</string>
     <string name="downloads_empty_title">Aún no hay descargas</string>
-    <string name="downloads_episode_count">%1$d episodio(s) descargado(s)</string>
     <string name="downloads_open_directory">Abrir carpeta de descargas</string>
     <string name="downloads_open_directory_failed">No se pudo abrir la carpeta de descargas</string>
     <string name="downloads_section_active">Activas</string>
     <string name="downloads_section_movies">Películas</string>
-    <string name="downloads_section_shows">Series</string>
     <string name="downloads_show_downloads">Mostrar descargas</string>
     <string name="downloads_status_completed">Completado • %1$s</string>
     <string name="downloads_status_downloading">Descargando • %1$s</string>
@@ -1231,7 +1228,7 @@
     <string name="settings_playback_threshold_mode_percentage">Porcentaje</string>
     <string name="settings_playback_threshold_percentage">Porcentaje de umbral</string>
     <string name="settings_playback_threshold_percentage_description">Mostrar la tarjeta del siguiente episodio cuando la reproducción alcance este porcentaje.</string>
-    <string name="settings_playback_threshold_percentage_value">%1$s%</string>
+    <string name="settings_playback_threshold_percentage_value">%1$s%%</string>
     <string name="settings_playback_timeout_instant">Instantáneo</string>
     <string name="settings_playback_timeout_seconds">%1$ss</string>
     <string name="settings_playback_timeout_unlimited">Ilimitado</string>
@@ -1709,7 +1706,7 @@
     <string name="streams_no_direct_link">No hay enlace directo del stream disponible</string>
     <string name="streams_no_metadata">No hay metadatos disponibles</string>
     <string name="streams_refresh">Actualizar streams</string>
-    <string name="streams_resume_from_percent">Reanudar desde %1$d%</string>
+    <string name="streams_resume_from_percent">Reanudar desde %1$d%%</string>
     <string name="streams_resume_from_time">Reanudar desde %1$s</string>
     <string name="streams_size">TAMAÑO %1$s</string>
     <string name="streams_torrent_not_supported">Este tipo de stream no es compatible</string>
@@ -1736,7 +1733,7 @@
     <string name="updates_download_failed">La descarga falló</string>
     <string name="updates_download_empty_body">Cuerpo de descarga vacío</string>
     <string name="updates_download_file_missing">Falta el archivo de actualización descargado.</string>
-    <string name="updates_downloading_progress">Descargando %1$d%</string>
+    <string name="updates_downloading_progress">Descargando %1$d%%</string>
     <string name="updates_debug_test_complete">Prueba de banner completada</string>
     <string name="updates_debug_test_description">Previsualiza el banner y el progreso simulado de descarga.</string>
     <string name="updates_debug_test_title">Probar banner de actualización</string>
@@ -2393,8 +2390,8 @@
     <string name="player_external_loading_subtitles">Cargando subtítulos de los complementos...</string>
     <string name="player_external_downloading_subtitles">Descargando subtítulos...</string>
     <plurals name="entity_browse_title_count">
-        <item quantity="one">%d título</item>
-        <item quantity="other">%d títulos</item>
+        <item quantity="one">%1$d título</item>
+        <item quantity="other">%1$d títulos</item>
     </plurals>
     <string name="entity_browse_title_count_one">%1$d título</string>
     <string name="entity_browse_title_count_other">%1$d títulos</string>
@@ -2555,4 +2552,8 @@
     <string name="subtitle_outline_width">Grosor del contorno</string>
     <string name="player_android_libmpv_output_gpu_next_desc">Renderer libmpv moderno con procesamiento de mayor calidad.</string>
     <string name="player_android_libmpv_output_gpu_desc">Renderer de compatibilidad para dispositivos con problemas con GPU next.</string>
+    <string name="settings_nav_bar_glass_lens_affect_tab_icons">La lente afecta a los iconos de las pestañas</string>
+    <string name="settings_nav_bar_glass_lens_affect_tab_icons_description">Refracta y amplía los iconos y las etiquetas al mover la lente.</string>
+    <string name="settings_nav_bar_glass_lens_affect_floating_bar">La lente afecta a la barra flotante</string>
+    <string name="settings_nav_bar_glass_lens_affect_floating_bar_description">Refracta la superficie de cristal de la barra flotante al mover la lente.</string>
 </resources>

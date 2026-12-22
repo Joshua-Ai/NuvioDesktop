@@ -5,10 +5,17 @@ import com.dokar.quickjs.QuickJs
 import com.dokar.quickjs.binding.asyncFunction
 import com.dokar.quickjs.binding.define
 import com.dokar.quickjs.binding.function
-import com.nuvio.app.features.tmdb.TmdbSettingsRepository
 import kotlinx.coroutines.delay
 
 private const val MAX_PLUGIN_TIMER_DELAY_MS = 60_000L
+
+/**
+ * Placeholder handed to plugin JS instead of the real TMDB API key.
+ * FetchBridge substitutes the real key host-side only for requests to
+ * api.themoviedb.org, so a malicious/compromised scraper can neither read
+ * nor exfiltrate the user's (possibly custom) key.
+ */
+internal const val TMDB_KEY_PLACEHOLDER = "__NUVIO_TMDB_KEY_PLACEHOLDER__"
 
 internal class HostFunctions(
     private val scraperId: String,
@@ -30,7 +37,7 @@ internal class HostFunctions(
 
         runtime.define("console") {
             function("log") { args ->
-                log.d { "Plugin:$scraperId ${args.joinToString(" ") { it?.toString() ?: "null" }}" }
+                log.d { "Plugin:$scraperId ${args.joinToString(" ") { it?.toString() ?: "null" }.take(500)}" }
                 null
             }
             function("error") { args ->
@@ -53,7 +60,7 @@ internal class HostFunctions(
 
         runtime.function("__get_scraper_id") { scraperId }
         runtime.function("__get_scraper_settings") { scraperSettingsJson }
-        runtime.function("__get_tmdb_api_key") { TmdbSettingsRepository.effectiveApiKey() }
+        runtime.function("__get_tmdb_api_key") { TMDB_KEY_PLACEHOLDER }
         runtime.function("__get_call_args") { callArgsJson }
         runtime.function("__capture_result") { args ->
             onResult(args.getOrNull(0)?.toString() ?: "[]")

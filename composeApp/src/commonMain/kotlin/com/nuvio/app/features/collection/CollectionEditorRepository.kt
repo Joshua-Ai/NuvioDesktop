@@ -6,10 +6,12 @@ import com.nuvio.app.features.trakt.TraktPublicListSearchResult
 import com.nuvio.app.features.trakt.TraktPublicListSourceResolver
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import nuvio.composeapp.generated.resources.Res
 import nuvio.composeapp.generated.resources.collections_editor_media_movies_suffix
@@ -92,8 +94,33 @@ object CollectionEditorRepository {
     private val _uiState = MutableStateFlow(CollectionEditorUiState())
     val uiState: StateFlow<CollectionEditorUiState> = _uiState.asStateFlow()
 
+    // Async discipline: every search/add captures the generation and
+    // editing-folder id at launch; initialize/clear/folder switch/
+    // picker hide bump it and cancel in-flight jobs, so a slow result
+    // can never land in a different folder/collection or dismiss a
+    // different picker's page.
+    private var generation = 0L
+    private var searchJob: Job? = null
+    private var addJob: Job? = null
+    private var featuredJob: Job? = null
+
+    private fun invalidateAsyncWork() {
+        generation++
+        searchJob?.cancel()
+        addJob?.cancel()
+        featuredJob?.cancel()
+        searchJob = null
+        addJob = null
+        featuredJob = null
+    }
+
+    private fun isCurrent(capturedGeneration: Long, folderId: String?): Boolean =
+        capturedGeneration == generation &&
+            _uiState.value.editingFolder?.id == folderId
+
     @OptIn(ExperimentalUuidApi::class)
     fun initialize(collectionId: String?) {
+        invalidateAsyncWork()
         val catalogs = CollectionRepository.getAvailableCatalogs()
 
         if (collectionId != null) {
@@ -130,6 +157,7 @@ object CollectionEditorRepository {
     }
 
     fun clear() {
+        invalidateAsyncWork()
         _uiState.value = CollectionEditorUiState()
     }
 
@@ -155,6 +183,7 @@ object CollectionEditorRepository {
 
     @OptIn(ExperimentalUuidApi::class)
     fun addFolder(defaultTitle: String) {
+        invalidateAsyncWork()
         val newFolder = CollectionFolder(
             id = Uuid.random().toString(),
             title = defaultTitle,
@@ -167,6 +196,7 @@ object CollectionEditorRepository {
 
     fun editFolder(folderId: String) {
         val folder = _uiState.value.folders.find { it.id == folderId } ?: return
+        invalidateAsyncWork()
         _uiState.value = _uiState.value.copy(
             editingFolder = folder,
             showFolderEditor = true,
@@ -259,8 +289,11 @@ object CollectionEditorRepository {
             catalogId = catalog.catalogId,
             genre = defaultGenre,
         )
+        // Genre is part of identity: the same catalog in two genre
+        // variants is two sources.
         if (folder.resolvedCatalogSources.any {
-                it.addonId == source.addonId && it.type == source.type && it.catalogId == source.catalogId
+                it.addonId == source.addonId && it.type == source.type &&
+                    it.catalogId == source.catalogId && it.genre == source.genre
             }) return
         _uiState.value = _uiState.value.copy(
             editingFolder = folder.withSources(folder.resolvedSources + source.toCollectionSource()),
@@ -291,12 +324,14 @@ object CollectionEditorRepository {
     fun toggleCatalogSource(catalog: AvailableCatalog) {
         val folder = _uiState.value.editingFolder ?: return
         val sources = folder.resolvedSources
+        val defaultGenre = if (catalog.genreRequired) catalog.genreOptions.firstOrNull() else null
         val existingIndex = sources.indexOfFirst {
             !it.isTmdb &&
                 !it.isTrakt &&
                 it.addonId == catalog.addonId &&
                 it.type == catalog.type &&
-                it.catalogId == catalog.catalogId
+                it.catalogId == catalog.catalogId &&
+                it.genre == defaultGenre
         }
         if (existingIndex >= 0) {
             removeCatalogSource(existingIndex)
@@ -331,6 +366,8 @@ object CollectionEditorRepository {
     }
 
     fun hideTmdbSourcePicker() {
+        searchJob?.cancel()
+        addJob?.cancel()
         _uiState.value = _uiState.value.copy(showTmdbSourcePicker = false, tmdbSearchError = null)
     }
 
@@ -354,6 +391,9 @@ object CollectionEditorRepository {
     }
 
     fun hideTraktSourcePicker() {
+        searchJob?.cancel()
+        addJob?.cancel()
+        featuredJob?.cancel()
         _uiState.value = _uiState.value.copy(
             showTraktSourcePicker = false,
             editingTraktSourceIndex = null,
@@ -384,7 +424,12 @@ object CollectionEditorRepository {
     }
 
     fun setTraktInput(value: String) {
-        _uiState.value = _uiState.value.copy(traktInput = value, traktSearchError = null)
+        // Results for the previous query must not stay clickable.
+        _uiState.value = _uiState.value.copy(
+            traktInput = value,
+            traktSearchError = null,
+            traktSearchResults = emptyList(),
+        )
     }
 
     fun setTraktTitleInput(value: String) {
@@ -422,7 +467,10 @@ object CollectionEditorRepository {
             return
         }
 
-        scope.launch {
+        val capturedGeneration = generation
+        val capturedFolderId = _uiState.value.editingFolder?.id
+        searchJob?.cancel()
+        searchJob = scope.launch {
             val loadErrorMessage = getString(Res.string.collections_editor_trakt_load_error)
             val results = if (query.isTraktListIdentifierInput()) {
                 runCatching {
@@ -440,26 +488,55 @@ object CollectionEditorRepository {
             } else {
                 runCatching { TraktPublicListSourceResolver.searchPublicLists(query) }
             }
+            if (!isCurrent(capturedGeneration, capturedFolderId) ||
+                _uiState.value.traktInput.trim() != query
+            ) {
+                return@launch
+            }
             val mapped = results.getOrDefault(emptyList())
-            _uiState.value = _uiState.value.copy(
-                traktSearchResults = mapped,
-                traktSearchError = results.exceptionOrNull()?.message
-                    ?: if (mapped.isEmpty()) getString(Res.string.collections_editor_trakt_no_lists_found) else null,
-            )
+            val searchError = results.exceptionOrNull()?.message
+                ?: if (mapped.isEmpty()) {
+                    getString(Res.string.collections_editor_trakt_no_lists_found)
+                } else {
+                    null
+                }
+            _uiState.update {
+                it.copy(
+                    traktSearchResults = mapped,
+                    traktSearchError = searchError,
+                )
+            }
         }
     }
 
     private fun loadTraktFeaturedLists() {
-        scope.launch {
+        // Session cache: reopening the picker must not refetch both
+        // lists every time (and a late failure must not stamp an error
+        // into a picker that was closed and reopened).
+        if (_uiState.value.traktTrendingResults.isNotEmpty() &&
+            _uiState.value.traktPopularResults.isNotEmpty()
+        ) {
+            return
+        }
+        val capturedGeneration = generation
+        featuredJob?.cancel()
+        featuredJob = scope.launch {
+            // Background-ish work: defer behind playback in perf mode.
+            com.nuvio.app.core.concurrent.PlaybackWorkGate.awaitNonessentialWorkAllowed()
             val trending = runCatching { TraktPublicListSourceResolver.trendingPublicLists() }
             val popular = runCatching { TraktPublicListSourceResolver.popularPublicLists() }
-            _uiState.value = _uiState.value.copy(
-                traktTrendingResults = trending.getOrDefault(_uiState.value.traktTrendingResults),
-                traktPopularResults = popular.getOrDefault(_uiState.value.traktPopularResults),
-                traktSearchError = _uiState.value.traktSearchError
-                    ?: trending.exceptionOrNull()?.message
-                    ?: popular.exceptionOrNull()?.message,
-            )
+            if (capturedGeneration != generation || !_uiState.value.showTraktSourcePicker) {
+                return@launch
+            }
+            _uiState.update { current ->
+                current.copy(
+                    traktTrendingResults = trending.getOrDefault(current.traktTrendingResults),
+                    traktPopularResults = popular.getOrDefault(current.traktPopularResults),
+                    traktSearchError = current.traktSearchError
+                        ?: trending.exceptionOrNull()?.message
+                        ?: popular.exceptionOrNull()?.message,
+                )
+            }
         }
     }
 
@@ -481,7 +558,10 @@ object CollectionEditorRepository {
 
     fun saveFolderEdit() {
         val folder = _uiState.value.editingFolder ?: return
-        val normalizedFolder = folder.withSources(folder.resolvedSources)
+        if (folder.title.isBlank()) return
+        invalidateAsyncWork()
+        val normalizedFolder = folder.normalizedForSave()
+            .withSources(folder.resolvedSources)
         val existing = _uiState.value.folders
         val updated = if (existing.any { it.id == normalizedFolder.id }) {
             existing.map { if (it.id == normalizedFolder.id) normalizedFolder else it }
@@ -501,6 +581,7 @@ object CollectionEditorRepository {
     }
 
     fun cancelFolderEdit() {
+        invalidateAsyncWork()
         _uiState.value = _uiState.value.copy(
             editingFolder = null,
             showFolderEditor = false,
@@ -543,7 +624,12 @@ object CollectionEditorRepository {
     }
 
     fun setTmdbInput(value: String) {
-        _uiState.value = _uiState.value.copy(tmdbInput = value, tmdbSearchError = null)
+        _uiState.value = _uiState.value.copy(
+            tmdbInput = value,
+            tmdbSearchError = null,
+            tmdbCompanyResults = emptyList(),
+            tmdbCollectionResults = emptyList(),
+        )
     }
 
     fun setTmdbTitleInput(value: String) {
@@ -576,32 +662,56 @@ object CollectionEditorRepository {
     fun searchTmdbCompanies() {
         val query = _uiState.value.tmdbInput.trim()
         if (query.isBlank()) return
-        scope.launch {
+        val capturedGeneration = generation
+        val capturedFolderId = _uiState.value.editingFolder?.id
+        searchJob?.cancel()
+        searchJob = scope.launch {
             val results = runCatching { TmdbCollectionSourceResolver.searchCompanies(query) }
-            _uiState.value = _uiState.value.copy(
-                tmdbCompanyResults = results.getOrDefault(emptyList()),
-                tmdbSearchError = results.exceptionOrNull()?.message,
-            )
+            if (!isCurrent(capturedGeneration, capturedFolderId) ||
+                _uiState.value.tmdbInput.trim() != query
+            ) {
+                return@launch
+            }
+            _uiState.update {
+                it.copy(
+                    tmdbCompanyResults = results.getOrDefault(emptyList()),
+                    tmdbSearchError = results.exceptionOrNull()?.message,
+                )
+            }
         }
     }
 
     fun searchTmdbCollections() {
         val query = _uiState.value.tmdbInput.trim()
         if (query.isBlank()) return
-        scope.launch {
+        val capturedGeneration = generation
+        val capturedFolderId = _uiState.value.editingFolder?.id
+        searchJob?.cancel()
+        searchJob = scope.launch {
             val results = runCatching { TmdbCollectionSourceResolver.searchCollections(query) }
-            _uiState.value = _uiState.value.copy(
-                tmdbCollectionResults = results.getOrDefault(emptyList()),
-                tmdbSearchError = results.exceptionOrNull()?.message,
-            )
+            if (!isCurrent(capturedGeneration, capturedFolderId) ||
+                _uiState.value.tmdbInput.trim() != query
+            ) {
+                return@launch
+            }
+            _uiState.update {
+                it.copy(
+                    tmdbCollectionResults = results.getOrDefault(emptyList()),
+                    tmdbSearchError = results.exceptionOrNull()?.message,
+                )
+            }
         }
     }
 
     fun addTmdbSource(source: CollectionSource) {
         val sourceType = source.tmdbType()
         if (source.tmdbId != null && sourceType in coverMetadataSourceTypes) {
-            scope.launch {
+            val capturedGeneration = generation
+            val capturedFolderId = _uiState.value.editingFolder?.id
+            addJob?.cancel()
+            addJob = scope.launch {
                 val metadata = runCatching { TmdbCollectionSourceResolver.importMetadata(sourceType, source.tmdbId) }
+                if (!isCurrent(capturedGeneration, capturedFolderId)) return@launch
                 val resolved = metadata.getOrNull()
                 addTmdbSources(
                     sources = listOf(
@@ -624,9 +734,13 @@ object CollectionEditorRepository {
             it.tmdbId != null && it.tmdbType() in coverMetadataSourceTypes
         }
         if (metadataSource != null) {
-            scope.launch {
+            val capturedGeneration = generation
+            val capturedFolderId = _uiState.value.editingFolder?.id
+            addJob?.cancel()
+            addJob = scope.launch {
                 val sourceType = metadataSource.tmdbType()
                 val metadata = runCatching { TmdbCollectionSourceResolver.importMetadata(sourceType, metadataSource.tmdbId!!) }
+                if (!isCurrent(capturedGeneration, capturedFolderId)) return@launch
                 addTmdbSources(sources, metadata.getOrNull()?.coverImageUrl)
             }
             return
@@ -657,7 +771,10 @@ object CollectionEditorRepository {
             return
         }
         val mediaTypes = selectedMediaTypes(state, sourceType)
-        scope.launch {
+        val capturedGeneration = generation
+        val capturedFolderId = state.editingFolder?.id
+        addJob?.cancel()
+        addJob = scope.launch {
             val moviesSuffix = getString(Res.string.collections_editor_media_movies_suffix)
             val seriesSuffix = getString(Res.string.collections_editor_media_series_suffix)
             val baseTitle = state.tmdbTitleInput.ifBlank {
@@ -685,11 +802,11 @@ object CollectionEditorRepository {
             if (sourceType == TmdbCollectionSourceType.LIST || sourceType == TmdbCollectionSourceType.COLLECTION) {
                 val metadata = runCatching { TmdbCollectionSourceResolver.importMetadata(sourceType, id!!) }
                 val resolved = metadata.getOrNull()
+                if (!isCurrent(capturedGeneration, capturedFolderId)) return@launch
                 if (metadata.isFailure) {
-                    _uiState.value = _uiState.value.copy(
-                        tmdbSearchError = metadata.exceptionOrNull()?.message
-                            ?: getString(Res.string.collections_editor_tmdb_load_error),
-                    )
+                    val loadError = metadata.exceptionOrNull()?.message
+                        ?: getString(Res.string.collections_editor_tmdb_load_error)
+                    _uiState.update { it.copy(tmdbSearchError = loadError) }
                     return@launch
                 }
                 addTmdbSources(
@@ -698,36 +815,44 @@ object CollectionEditorRepository {
                     },
                     coverImageUrl = resolved?.coverImageUrl,
                 )
-            } else {
+            } else if (isCurrent(capturedGeneration, capturedFolderId)) {
                 addTmdbSourcesFromPicker(sources)
             }
         }
     }
 
     private fun addTmdbSources(sources: List<CollectionSource>, coverImageUrl: String? = null) {
-        val folder = _uiState.value.editingFolder ?: return
-        val existingKeys = folder.resolvedSources.mapTo(mutableSetOf(), ::collectionSourceKey)
-        val newSources = sources.filter { existingKeys.add(collectionSourceKey(it)) }
-        if (newSources.isEmpty()) return
-        val shouldApplyCover = newSources.any { it.tmdbType() in coverMetadataSourceTypes } &&
-            !coverImageUrl.isNullOrBlank() &&
-            folder.coverImageUrl.isNullOrBlank()
-        val updatedFolder = if (shouldApplyCover) {
-            folder.withSources(folder.resolvedSources + newSources)
-                .copy(coverImageUrl = coverImageUrl, coverEmoji = null)
-        } else {
-            folder.withSources(folder.resolvedSources + newSources)
+        // Atomic update from current state: a stale snapshot here used
+        // to clobber title typing / toggles made during the network call.
+        _uiState.update { current ->
+            val folder = current.editingFolder ?: return@update current
+            val existingKeys = folder.resolvedSources.mapTo(mutableSetOf(), ::collectionSourceKey)
+            val newSources = sources.filter { existingKeys.add(collectionSourceKey(it)) }
+            if (newSources.isEmpty()) {
+                return@update current.copy(
+                    tmdbSearchError = current.tmdbSearchError,
+                )
+            }
+            val shouldApplyCover = newSources.any { it.tmdbType() in coverMetadataSourceTypes } &&
+                !coverImageUrl.isNullOrBlank() &&
+                folder.coverImageUrl.isNullOrBlank()
+            val updatedFolder = if (shouldApplyCover) {
+                folder.withSources(folder.resolvedSources + newSources)
+                    .copy(coverImageUrl = coverImageUrl, coverEmoji = null)
+            } else {
+                folder.withSources(folder.resolvedSources + newSources)
+            }
+            current.copy(
+                editingFolder = updatedFolder,
+                showTmdbSourcePicker = false,
+                tmdbInput = "",
+                tmdbTitleInput = "",
+                tmdbCompanyResults = emptyList(),
+                tmdbCollectionResults = emptyList(),
+                tmdbSearchError = null,
+                sourcePickerCompletionGeneration = current.sourcePickerCompletionGeneration + 1L,
+            )
         }
-        _uiState.value = _uiState.value.copy(
-            editingFolder = updatedFolder,
-            showTmdbSourcePicker = false,
-            tmdbInput = "",
-            tmdbTitleInput = "",
-            tmdbCompanyResults = emptyList(),
-            tmdbCollectionResults = emptyList(),
-            tmdbSearchError = null,
-            sourcePickerCompletionGeneration = _uiState.value.sourcePickerCompletionGeneration + 1L,
-        )
     }
 
     fun addTraktSourceFromInput() {
@@ -742,17 +867,23 @@ object CollectionEditorRepository {
             return
         }
 
-        scope.launch {
+        val capturedGeneration = generation
+        val capturedFolderId = state.editingFolder?.id
+        addJob?.cancel()
+        addJob = scope.launch {
             val moviesSuffix = getString(Res.string.collections_editor_media_movies_suffix)
             val seriesSuffix = getString(Res.string.collections_editor_media_series_suffix)
             val metadata = runCatching { TraktPublicListSourceResolver.listImportMetadata(input) }
+            if (!isCurrent(capturedGeneration, capturedFolderId)) return@launch
             val resolved = metadata.getOrNull()
             val listId = resolved?.traktListId
             if (metadata.isFailure || listId == null) {
-                _uiState.value = _uiState.value.copy(
-                    traktSearchError = metadata.exceptionOrNull()?.message
-                        ?: getString(Res.string.collections_editor_trakt_load_error),
-                )
+                _uiState.update {
+                    it.copy(
+                        traktSearchError = metadata.exceptionOrNull()?.message
+                            ?: getString(Res.string.collections_editor_trakt_load_error),
+                    )
+                }
                 return@launch
             }
 
@@ -776,7 +907,11 @@ object CollectionEditorRepository {
     fun addTraktSourceFromResult(result: TraktPublicListSearchResult) {
         val state = _uiState.value
         val title = state.traktTitleInput.ifBlank { result.title }
-        scope.launch {
+        val capturedGeneration = generation
+        val capturedFolderId = state.editingFolder?.id
+        addJob?.cancel()
+        addJob = scope.launch {
+            if (!isCurrent(capturedGeneration, capturedFolderId)) return@launch
             val moviesSuffix = getString(Res.string.collections_editor_media_movies_suffix)
             val seriesSuffix = getString(Res.string.collections_editor_media_series_suffix)
             addTraktSourcesToFolder(
@@ -796,70 +931,79 @@ object CollectionEditorRepository {
     }
 
     private fun addTraktSourcesToFolder(sources: List<CollectionSource>, coverImageUrl: String? = null) {
-        val state = _uiState.value
-        val folder = state.editingFolder ?: return
-        val editingIndex = state.editingTraktSourceIndex
-        val existingKeys = folder.resolvedSources
-            .mapIndexedNotNull { index, source ->
-                collectionSourceKey(source).takeUnless { index == editingIndex }
-            }
-            .toMutableSet()
-        val newSources = sources.filter { existingKeys.add(collectionSourceKey(it)) }
-        if (newSources.isEmpty()) return
+        // Atomic update from current state (was: whole stale snapshot
+        // written back, clobbering interim UI edits).
+        _uiState.update { state ->
+            val folder = state.editingFolder ?: return@update state
+            val editingIndex = state.editingTraktSourceIndex
+            val existingKeys = folder.resolvedSources
+                .mapIndexedNotNull { index, source ->
+                    collectionSourceKey(source).takeUnless { index == editingIndex }
+                }
+                .toMutableSet()
+            val newSources = sources.filter { existingKeys.add(collectionSourceKey(it)) }
+            if (newSources.isEmpty()) return@update state
 
-        val updatedSources = if (
-            editingIndex != null &&
-            editingIndex in folder.resolvedSources.indices &&
-            folder.resolvedSources[editingIndex].isTrakt
-        ) {
-            folder.resolvedSources.toMutableList().also {
-                it.removeAt(editingIndex)
-                it.addAll(editingIndex, newSources)
+            val updatedSources = if (
+                editingIndex != null &&
+                editingIndex in folder.resolvedSources.indices &&
+                folder.resolvedSources[editingIndex].isTrakt
+            ) {
+                folder.resolvedSources.toMutableList().also {
+                    it.removeAt(editingIndex)
+                    it.addAll(editingIndex, newSources)
+                }
+            } else {
+                folder.resolvedSources + newSources
             }
-        } else {
-            folder.resolvedSources + newSources
-        }
-        val shouldApplyCover = !coverImageUrl.isNullOrBlank() && folder.coverImageUrl.isNullOrBlank()
-        val updatedFolder = if (shouldApplyCover) {
-            folder.withSources(updatedSources)
-                .copy(coverImageUrl = coverImageUrl, coverEmoji = null)
-        } else {
-            folder.withSources(updatedSources)
-        }
+            val shouldApplyCover = !coverImageUrl.isNullOrBlank() && folder.coverImageUrl.isNullOrBlank()
+            val updatedFolder = if (shouldApplyCover) {
+                folder.withSources(updatedSources)
+                    .copy(coverImageUrl = coverImageUrl, coverEmoji = null)
+            } else {
+                folder.withSources(updatedSources)
+            }
 
-        _uiState.value = state.copy(
-            editingFolder = updatedFolder,
-            showTraktSourcePicker = false,
-            editingTraktSourceIndex = null,
-            traktInput = "",
-            traktTitleInput = "",
-            traktSearchResults = emptyList(),
-            traktSearchError = null,
-            sourcePickerCompletionGeneration = state.sourcePickerCompletionGeneration + 1L,
-        )
+            state.copy(
+                editingFolder = updatedFolder,
+                showTraktSourcePicker = false,
+                editingTraktSourceIndex = null,
+                traktInput = "",
+                traktTitleInput = "",
+                traktSearchResults = emptyList(),
+                traktSearchError = null,
+                sourcePickerCompletionGeneration = state.sourcePickerCompletionGeneration + 1L,
+            )
+        }
     }
 
     fun save(): Boolean {
         val state = _uiState.value
         if (state.title.isBlank()) return false
+        // Deleted by sync/import mid-edit: report failure instead of
+        // writing GIF settings for a ghost and claiming success.
+        if (!state.isNew && CollectionRepository.getCollection(state.collectionId) == null) {
+            return false
+        }
 
         val collection = Collection(
             id = state.collectionId,
             title = state.title.trim(),
-            backdropImageUrl = state.backdropImageUrl.ifBlank { null },
+            backdropImageUrl = state.backdropImageUrl.trim().ifBlank { null },
             pinToTop = state.pinToTop,
             viewMode = state.viewMode.name,
             showAllTab = state.showAllTab,
-            folders = state.folders,
+            folders = state.folders
+                .filter { it.title.isNotBlank() }
+                .map { it.normalizedForSave() },
         )
-
-        CollectionMobileSettingsRepository.replaceCollectionFolderGifSettings(collection.id, collection.folders)
 
         if (state.isNew) {
             CollectionRepository.addCollection(collection)
         } else {
             CollectionRepository.updateCollection(collection)
         }
+        CollectionMobileSettingsRepository.replaceCollectionFolderGifSettings(collection.id, collection.folders)
         return true
     }
 }
@@ -942,3 +1086,17 @@ private fun String.isTraktListIdentifierInput(): Boolean {
     if (trimmed.contains("trakt.tv/", ignoreCase = true)) return true
     return Regex("""[?&]id=([^&#/]+)""").containsMatchIn(trimmed)
 }
+
+/**
+ * Trim/cap folder fields at save: blank cover/GIF URLs were stored as
+ * real (broken) covers, and emoji was arbitrary long text.
+ */
+private fun CollectionFolder.normalizedForSave(): CollectionFolder = copy(
+    title = title.trim(),
+    coverImageUrl = coverImageUrl?.trim()?.ifBlank { null },
+    focusGifUrl = focusGifUrl?.trim()?.ifBlank { null },
+    coverEmoji = coverEmoji?.trim()?.ifBlank { null }?.take(64),
+    heroBackdropUrl = heroBackdropUrl?.trim()?.ifBlank { null },
+    heroVideoUrl = heroVideoUrl?.trim()?.ifBlank { null },
+    titleLogoUrl = titleLogoUrl?.trim()?.ifBlank { null },
+)

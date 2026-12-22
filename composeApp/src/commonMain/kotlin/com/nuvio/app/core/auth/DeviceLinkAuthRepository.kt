@@ -11,6 +11,7 @@ import io.github.jan.supabase.functions.functions
 import io.github.jan.supabase.postgrest.postgrest
 import io.github.jan.supabase.postgrest.rpc
 import io.ktor.client.statement.bodyAsText
+import io.ktor.http.Url
 import kotlin.uuid.ExperimentalUuidApi
 import kotlin.uuid.Uuid
 import kotlinx.coroutines.CancellationException
@@ -70,10 +71,12 @@ object DeviceLinkAuthRepository {
             val configuration = ServerConfigurationRepository.active.value
             val nonce = Uuid.random().toString()
             try {
+                val metadata = currentDeviceClientMetadata()
                 val session = startSession(
                     configuration = configuration,
                     nonce = nonce,
-                    deviceName = currentDeviceClientMetadata().deviceName,
+                    deviceName = metadata.deviceName,
+                    deviceType = metadata.deviceType,
                 )
                 _state.value = DeviceLinkAuthState.Waiting(
                     code = formatDeviceLinkCode(session.userCode),
@@ -102,12 +105,13 @@ object DeviceLinkAuthRepository {
         configuration: ServerConfiguration,
         nonce: String,
         deviceName: String,
+        deviceType: String,
     ): DeviceLinkStartResponse {
         val params = buildJsonObject {
             put("p_device_nonce", nonce)
             put("p_redirect_base_url", configuration.deviceLinkUrl())
             put("p_device_name", deviceName)
-            put("p_device_type", "mobile")
+            put("p_device_type", deviceType)
         }
         return SupabaseProvider.client.postgrest
             .rpc("start_device_login_session", params)
@@ -116,7 +120,11 @@ object DeviceLinkAuthRepository {
             ?.takeIf {
                 it.deviceCode.isNotBlank() &&
                     it.userCode.isNotBlank() &&
-                    it.verificationUriComplete.isNotBlank()
+                    // The verification URL comes from the server and is
+                    // opened in the OS browser: only ever open the
+                    // configured link origin, never an arbitrary scheme
+                    // or host a custom/malicious server returns (C8).
+                    isTrustedDeviceLinkUrl(it.verificationUriComplete, configuration.deviceLinkUrl())
             }
             ?: throw DeviceLinkAuthException(DeviceLinkAuthFailure.Start)
     }
@@ -167,6 +175,7 @@ object DeviceLinkAuthRepository {
     }
 
     private suspend fun completeSession(deviceCode: String, nonce: String) {
+        var trustSet = false
         try {
             val payload = buildJsonObject {
                 put("code", deviceCode)
@@ -176,6 +185,18 @@ object DeviceLinkAuthRepository {
             val result = json.decodeFromString<DeviceLinkExchangeResponse>(response.bodyAsText())
             val user = result.user ?: SupabaseProvider.client.auth.retrieveUser(result.accessToken)
             val expiresIn = requireNotNull(result.expiresIn?.takeIf { it > 0L })
+            // A fresh sign-in supersedes a pending sign-out; otherwise the
+            // session manager would refuse to persist the imported session.
+            // Only clear the flag once the old payload is verified gone.
+            if (AuthStorage.loadFlag(KEY_SIGN_OUT_PENDING)) {
+                runCatching { AuthStorage.clearAllSupabaseSessions() }
+                check(!AuthStorage.hasAnySupabaseSession()) {
+                    "Previous session could not be cleared"
+                }
+                AuthStorage.saveFlag(KEY_SIGN_OUT_PENDING, false)
+            }
+            AuthRepository.trustFreshSession()
+            trustSet = true
             SupabaseProvider.client.auth.importSession(
                 UserSession(
                     accessToken = result.accessToken,
@@ -186,14 +207,29 @@ object DeviceLinkAuthRepository {
                 ),
             )
         } catch (error: CancellationException) {
+            if (trustSet) AuthRepository.clearTrustFreshSession()
             throw error
         } catch (error: Throwable) {
+            if (trustSet) AuthRepository.clearTrustFreshSession()
             throw DeviceLinkAuthException(DeviceLinkAuthFailure.Complete, error)
         }
     }
 
     private fun ServerConfiguration.deviceLinkUrl(): String =
         if (isCustom) "${backendUrl.trimEnd('/')}/link" else officialLinkUrl
+}
+
+/**
+ * True only for an http(s) URL on exactly the configured device-link
+ * origin (scheme + host + port). Pure and unit-testable.
+ */
+internal fun isTrustedDeviceLinkUrl(candidate: String, trustedBaseUrl: String): Boolean {
+    val url = runCatching { Url(candidate.trim()) }.getOrNull() ?: return false
+    val trusted = runCatching { Url(trustedBaseUrl.trim()) }.getOrNull() ?: return false
+    if (url.protocol.name !in setOf("http", "https")) return false
+    return url.protocol == trusted.protocol &&
+        url.host.equals(trusted.host, ignoreCase = true) &&
+        url.port == trusted.port
 }
 
 internal fun formatDeviceLinkCode(value: String): String {

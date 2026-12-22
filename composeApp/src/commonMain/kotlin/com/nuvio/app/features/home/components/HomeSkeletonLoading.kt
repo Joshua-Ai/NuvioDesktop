@@ -35,6 +35,7 @@ import com.nuvio.app.core.ui.landscapePosterHeightForWidth
 import com.nuvio.app.core.ui.landscapePosterWidth
 import com.nuvio.app.core.ui.rememberPosterCardStyleUiState
 import com.nuvio.app.core.ui.skeleton
+import com.nuvio.app.features.home.HomeHeroStyle
 
 @Composable
 internal fun HomeHeroTransition(
@@ -60,11 +61,30 @@ fun HomeSkeletonHero(
     viewportHeight: Dp? = null,
     mobileBelowSectionHeightHint: Dp? = null,
     sectionPadding: Dp? = null,
+    heroStyle: HomeHeroStyle = HomeHeroStyle.FULL_BLEED,
 ) {
+    val isCardStyle = heroStyle == HomeHeroStyle.CARD
     BoxWithConstraints(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(bottomStart = 28.dp, bottomEnd = 28.dp)),
+            .then(
+                if (isCardStyle) {
+                    Modifier.padding(
+                        top = 16.dp,
+                        start = sectionPadding ?: 16.dp,
+                        end = sectionPadding ?: 16.dp,
+                    )
+                } else {
+                    Modifier
+                },
+            )
+            .clip(
+                if (isCardStyle) {
+                    RoundedCornerShape(24.dp)
+                } else {
+                    RoundedCornerShape(bottomStart = 28.dp, bottomEnd = 28.dp)
+                },
+            ),
     ) {
         val layout = homeHeroLayout(
             maxWidthDp = maxWidth.value,

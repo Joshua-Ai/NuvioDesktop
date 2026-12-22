@@ -16,6 +16,8 @@ data class CloudLibraryFile(
     val mimeType: String? = null,
     val playable: Boolean = true,
     val playbackUrl: String? = null,
+    /** When [playbackUrl] was resolved by us; 0 = provider-supplied. */
+    val playbackUrlResolvedAtMs: Long = 0L,
 ) {
     val stableKey: String
         get() = id ?: name
@@ -35,8 +37,11 @@ data class CloudLibraryItem(
     val stableKey: String
         get() = "$providerId:${type.name}:$id"
 
-    val playableFiles: List<CloudLibraryFile>
-        get() = files.filter { it.playable }
+    // Computed once: the getter re-filtered on every access (poster-entry
+    // building, matching scans) for multi-thousand-item libraries.
+    val playableFiles: List<CloudLibraryFile> by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        files.filter { it.playable }
+    }
 }
 
 data class CloudLibraryPlaybackTarget(
@@ -86,7 +91,17 @@ fun cloudLibraryProviderId(providerIdOrContentId: String?): String =
 data class CloudLibraryProviderState(
     val provider: DebridProvider,
     val isLoading: Boolean = false,
+    /** Hard failure: no (new) items were loaded for this provider. */
     val errorMessage: String? = null,
+    /**
+     * Partial result: [items] loaded but are known incomplete (e.g. a
+     * WebDAV crawl hit a cap or a subfolder failed). Shown as a
+     * non-blocking banner alongside the items and persisted in the
+     * cache; reused with its banner inside the cache TTL (manual
+     * refresh re-crawls) — never conflated with [errorMessage], which
+     * the UI only renders for empty providers.
+     */
+    val warningMessage: String? = null,
     val items: List<CloudLibraryItem> = emptyList(),
 ) {
     val providerId: String
@@ -114,6 +129,7 @@ sealed interface CloudLibraryPlaybackResult {
         val url: String,
         val filename: String? = null,
         val videoSizeBytes: Long? = null,
+        val headers: Map<String, String> = emptyMap(),
     ) : CloudLibraryPlaybackResult
 
     data object MissingCredentials : CloudLibraryPlaybackResult

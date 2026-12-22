@@ -147,7 +147,7 @@ class ServerPlaybackTest {
         assertTrue(ServerPlayback.isServerSource(switched.url))
         assertEquals(listOf(1 to false, 2 to true), ServerPlayback.audioTracks(switched.url).map { it.index to it.selected })
         withContext(Dispatchers.Default) {
-            withTimeout(5_000L) { while (ServerPlaybackEventType.STOP !in provider.reported) delay(10) }
+            withTimeout(5_000L) { while (ServerPlaybackEventType.TEARDOWN !in provider.reported) delay(10) }
         }
         ServerPlayback.stop(switched.url)
     }

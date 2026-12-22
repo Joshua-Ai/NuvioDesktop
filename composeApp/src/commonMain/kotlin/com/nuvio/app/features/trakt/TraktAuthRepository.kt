@@ -71,6 +71,7 @@ object TraktAuthRepository : TrackingAuthProvider {
             TrackingCapability.SCROBBLE,
             TrackingCapability.COMMENTS,
             TrackingCapability.RECOMMENDATIONS,
+            TrackingCapability.RATINGS,
         ),
     )
 
@@ -105,6 +106,9 @@ object TraktAuthRepository : TrackingAuthProvider {
     override fun clearLocalState() {
         devicePollingJob?.cancel()
         TraktWatchedShowSnapshotRepository.clear()
+        // Touching the sync repository also registers it as a profile store,
+        // so its persisted snapshot is wiped even if it was never loaded.
+        TraktSyncRepository.clearLocalState()
         hasLoaded = false
         currentProfileId = 1
         profileGeneration += 1L
@@ -114,6 +118,7 @@ object TraktAuthRepository : TrackingAuthProvider {
 
     override fun removeStoredProfile(profileId: Int) {
         TraktAuthStorage.removeProfile(profileId)
+        TraktSyncStorage.removeProfile(profileId)
     }
 
     fun snapshot(profileId: Int = ProfileRepository.activeProfileId): TraktAuthUiState {
@@ -600,6 +605,14 @@ object TraktAuthRepository : TrackingAuthProvider {
             expiresIn = parsed.expiresIn,
         )
         persist(profileId)
+        // A (re)connect may be a different Trakt account: drop the previous
+        // account's sync snapshot and cached library for this profile.
+        if (profileId == ProfileRepository.activeProfileId) {
+            TraktSyncRepository.clearCurrentProfile()
+            TraktLibraryRepository.clearCurrentProfile()
+        } else {
+            TraktSyncStorage.removeProfile(profileId)
+        }
         refreshUserSettings(profileId)
         publish(
             isLoading = false,
@@ -635,6 +648,12 @@ object TraktAuthRepository : TrackingAuthProvider {
 
         authState = TraktAuthState()
         persist(profileId)
+        if (profileId == ProfileRepository.activeProfileId) {
+            TraktSyncRepository.clearCurrentProfile()
+            TraktLibraryRepository.clearCurrentProfile()
+        } else {
+            TraktSyncStorage.removeProfile(profileId)
+        }
         publish(
             isLoading = false,
             statusMessage = localizedString(Res.string.trakt_disconnected_status),

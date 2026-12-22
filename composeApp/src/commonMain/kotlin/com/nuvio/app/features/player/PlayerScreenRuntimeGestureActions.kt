@@ -28,6 +28,7 @@ internal data class PlayerSurfaceGestureCallbacks(
     val revealLockedOverlay: State<() -> Unit>,
     val isHoldToSpeedGestureActive: State<Boolean>,
     val touchGesturesEnabled: State<Boolean>,
+    val swipeToSeekEnabled: State<Boolean>,
     val playerControlsLocked: State<Boolean>,
     val currentPositionMs: State<Long>,
     val currentDurationMs: State<Long>,
@@ -75,6 +76,7 @@ internal fun PlayerScreenRuntime.lockPlayerControls() {
     showSourcesPanel = false
     showEpisodesPanel = false
     showChaptersPanel = false
+    showDiscTitlesPanel = false
     episodeStreamsPanelState = EpisodeStreamsPanelState()
     PlayerStreamsRepository.clearEpisodeStreams()
 }
@@ -142,6 +144,7 @@ internal fun PlayerScreenRuntime.showBrightnessFeedback(level: Float) {
 }
 
 internal fun PlayerScreenRuntime.showVolumeFeedback(level: PlayerAudioLevel) {
+    notifyVolumeLevelForAutoSubtitle(level)
     val percentage = (level.fraction.coerceIn(0f, 1f) * 100f).roundToInt()
     showGestureFeedback(
         GestureFeedbackState(
@@ -278,13 +281,21 @@ internal fun PlayerScreenRuntime.seekBy(offsetMs: Long, revealControls: Boolean 
     pendingSeekTarget = targetMs to TimeSource.Monotonic.markNow()
     if (isPartySynced) playerController?.seekTo(targetMs) else playerController?.seekBy(offsetMs)
     applySeekByControlFeedback(offsetMs, revealControls, partyPositionMs = targetMs)
+    if (offsetMs < 0L) notifyRewindOccurred(fromMs)
 }
 
 internal fun PlayerScreenRuntime.prepareSeekByForNativeFallback(
     offsetMs: Long,
     revealControls: Boolean = true,
 ) {
+    // The native layer performs the seek itself; mirror seekBy's rewind hook here so
+    // auto-show subtitles also triggers on the desktop native-controls path.
+    val fromMs = pendingSeekTarget
+        ?.takeIf { (_, mark) -> mark.elapsedNow() < PendingSeekWindow }
+        ?.first
+        ?: currentPlaybackPositionMs()
     applySeekByControlFeedback(offsetMs, revealControls)
+    if (offsetMs < 0L) notifyRewindOccurred(fromMs)
 }
 
 private fun PlayerScreenRuntime.applySeekByControlFeedback(
@@ -303,6 +314,12 @@ private fun PlayerScreenRuntime.applySeekByControlFeedback(
     }
 }
 
+internal fun PlayerScreenRuntime.skipStepMs(direction: PlayerSeekDirection): Long =
+    when (direction) {
+        PlayerSeekDirection.Backward -> playerSettingsUiState.skipBackwardSeconds
+        PlayerSeekDirection.Forward -> playerSettingsUiState.skipForwardSeconds
+    } * 1_000L
+
 internal fun PlayerScreenRuntime.handleDoubleTapSeek(direction: PlayerSeekDirection) {
     handleDoubleTapSeek(direction, sendToController = true)
 }
@@ -315,15 +332,16 @@ private fun PlayerScreenRuntime.handleDoubleTapSeek(
     direction: PlayerSeekDirection,
     sendToController: Boolean,
 ) {
+    val stepMs = skipStepMs(direction)
     val currentPositionMs = playbackSnapshot.positionMs.coerceAtLeast(0L)
     val currentSeekState = accumulatedSeekState
     val nextState = if (currentSeekState?.direction == direction) {
-        currentSeekState.copy(amountMs = currentSeekState.amountMs + PlayerDoubleTapSeekStepMs)
+        currentSeekState.copy(amountMs = currentSeekState.amountMs + stepMs)
     } else {
         PlayerAccumulatedSeekState(
             direction = direction,
             baselinePositionMs = currentPositionMs,
-            amountMs = PlayerDoubleTapSeekStepMs,
+            amountMs = stepMs,
         )
     }
     val maxDurationMs = playbackSnapshot.durationMs.takeIf { it > 0L }
@@ -345,6 +363,9 @@ private fun PlayerScreenRuntime.handleDoubleTapSeek(
     scheduleProgressSyncAfterSeek()
     publishPartyPlayback(positionMs = targetPositionMs)
     showSeekFeedback(direction, nextState.amountMs)
+    if (direction == PlayerSeekDirection.Backward) {
+        notifyRewindOccurred(nextState.baselinePositionMs)
+    }
 
     accumulatedSeekResetJob?.cancel()
     accumulatedSeekResetJob = scope.launch {
@@ -358,6 +379,12 @@ internal fun PlayerScreenRuntime.cycleResizeMode() {
     resizeMode = nextMode
     lastSyncedSettingsResizeMode = nextMode
     PlayerSettingsRepository.setResizeMode(nextMode)
+    rawVideoZoom = 1f
+    PlayerSettingsRepository.setLastVideoZoom(videoZoomReleaseKey(), 1f)
+    if (videoZoom != 1f) {
+        videoZoom = 1f
+        playerController?.setVideoZoom(1f)
+    }
     showGestureMessage(
         when (nextMode) {
             PlayerResizeMode.Fit -> resizeModeFitLabel
@@ -367,6 +394,58 @@ internal fun PlayerScreenRuntime.cycleResizeMode() {
         },
     )
     controlsVisible = true
+}
+
+internal fun PlayerScreenRuntime.videoZoomReleaseKey(): String? =
+    activeSourceIdentityKey?.takeIf { it.startsWith("torrent:") }
+        ?: activeSourceFilename?.trim()?.lowercase()?.takeIf { it.isNotBlank() }?.let { "file:$it" }
+        ?: sourceFilenameFromUrl(activeSourceUrl)?.lowercase()?.let { "file:$it" }
+        ?: activeSourceUrl.substringBefore('?').substringBefore('#').trim().takeIf { it.isNotBlank() }?.let { "url:$it" }
+
+internal fun PlayerScreenRuntime.restoreVideoZoomForRelease() {
+    val zoom = PlayerSettingsRepository.videoZoomFor(videoZoomReleaseKey())
+    rawVideoZoom = zoom
+    if (videoZoom == zoom) return
+    videoZoom = zoom
+    playerController?.setVideoZoom(zoom)
+}
+
+internal const val PlayerMinVideoZoom = 0.8f
+internal const val PlayerMaxVideoZoom = 2.0f
+private const val PlayerVideoZoomSnapRange = 0.04f
+
+internal fun PlayerScreenRuntime.pinchVideoZoom(zoomFactor: Float) {
+    if (zoomFactor <= 0f || zoomFactor == 1f) return
+    rawVideoZoom = (rawVideoZoom * zoomFactor).coerceIn(PlayerMinVideoZoom, PlayerMaxVideoZoom)
+    val next = if (abs(rawVideoZoom - 1f) < PlayerVideoZoomSnapRange) 1f else rawVideoZoom
+    if (next == videoZoom) return
+    videoZoom = next
+    playerController?.setVideoZoom(next)
+    PlayerSettingsRepository.setLastVideoZoom(videoZoomReleaseKey(), next)
+    showGestureFeedback(
+        GestureFeedbackState(
+            message = "${(next * 100f).roundToInt()}%",
+            icon = GestureFeedbackIcon.VideoZoom,
+        ),
+    )
+}
+
+/** Commits a horizontal swipe-to-seek (touch surface or native controls) to [requestedPositionMs]. */
+internal fun PlayerScreenRuntime.commitSwipeSeek(requestedPositionMs: Long) {
+    if (!playerSettingsUiState.swipeToSeekEnabled) return
+    val targetPositionMs = if (isPartyControlLocked) {
+        ownSeekTarget(requestedPositionMs) ?: return
+    } else {
+        requestedPositionMs
+    }
+    val fromPositionMs = playbackSnapshot.positionMs.coerceAtLeast(0L)
+    lastManualSkipSeekPositions = fromPositionMs to targetPositionMs
+    playerController?.seekTo(targetPositionMs)
+    scheduleProgressSyncAfterSeek()
+    publishPartyPlayback(positionMs = targetPositionMs)
+    if (targetPositionMs < fromPositionMs) {
+        notifyRewindOccurred(fromPositionMs)
+    }
 }
 
 internal fun PlayerScreenRuntime.cyclePlaybackSpeed() {
@@ -464,19 +543,12 @@ internal fun PlayerScreenRuntime.rememberSurfaceGestureCallbacks(): PlayerSurfac
         revealLockedOverlay = rememberUpdatedState(::revealLockedOverlay),
         isHoldToSpeedGestureActive = rememberUpdatedState(isHoldToSpeedGestureActive),
         touchGesturesEnabled = rememberUpdatedState(playerSettingsUiState.touchGesturesEnabled),
+        swipeToSeekEnabled = rememberUpdatedState(playerSettingsUiState.swipeToSeekEnabled),
         playerControlsLocked = rememberUpdatedState(playerControlsLocked),
         currentPositionMs = rememberUpdatedState(playbackSnapshot.positionMs.coerceAtLeast(0L)),
         currentDurationMs = rememberUpdatedState(playbackSnapshot.durationMs),
         commitHorizontalSeek = rememberUpdatedState { requestedPositionMs: Long ->
-            val targetPositionMs = if (isPartyControlLocked) {
-                ownSeekTarget(requestedPositionMs) ?: return@rememberUpdatedState
-            } else {
-                requestedPositionMs
-            }
-            lastManualSkipSeekPositions = playbackSnapshot.positionMs to targetPositionMs
-            playerController?.seekTo(targetPositionMs)
-            scheduleProgressSyncAfterSeek()
-            publishPartyPlayback(positionMs = targetPositionMs)
+            commitSwipeSeek(requestedPositionMs)
         },
     )
 }

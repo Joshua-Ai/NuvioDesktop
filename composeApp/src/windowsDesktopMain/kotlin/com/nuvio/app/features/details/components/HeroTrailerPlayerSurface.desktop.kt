@@ -17,8 +17,19 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.IntSize
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.nuvio.app.features.settings.PerformanceSettingsRepository
 import com.nuvio.app.features.trailer.desktop.NativeMpvSurfacePlayer
 import kotlin.math.roundToInt
+
+// Ambient-trailer render-buffer caps. Frames are software-rendered into a
+// CPU bitmap and re-uploaded every frame, so buffer pixels are the cost:
+// performance mode caps at 1280x720 (the surface is gradient-covered and
+// Skia upscales on the GPU); otherwise the player's 1920x1080 cap applies.
+private const val PerformanceMaxFrameWidth = 1280
+private const val PerformanceMaxFrameHeight = 720
+private const val DefaultMaxFrameWidth = 1920
+private const val DefaultMaxFrameHeight = 1080
 
 @Composable
 actual fun HeroTrailerPlayerSurface(
@@ -102,14 +113,26 @@ private fun WindowsMpvTrailerPlayerSession(
         label = "hero_surface_alpha",
     )
 
+    val performanceModeEnabled by remember {
+        PerformanceSettingsRepository.ensureLoaded()
+        PerformanceSettingsRepository.effectiveEnabled
+    }.collectAsStateWithLifecycle()
+
     BoxWithConstraints(modifier = modifier.clipToBounds()) {
         val density = LocalDensity.current
         val widthPx = with(density) { maxWidth.toPx().roundToInt() }
         val heightPx = with(density) { maxHeight.toPx().roundToInt() }
 
-        LaunchedEffect(player, widthPx, heightPx) {
+        // Keyed on performance mode too, so toggling it live re-caps (and
+        // reallocates) the render buffer without restarting the trailer.
+        LaunchedEffect(player, widthPx, heightPx, performanceModeEnabled) {
             if (widthPx > 0 && heightPx > 0) {
-                player.setSize(widthPx, heightPx)
+                player.setSize(
+                    width = widthPx,
+                    height = heightPx,
+                    maxWidth = if (performanceModeEnabled) PerformanceMaxFrameWidth else DefaultMaxFrameWidth,
+                    maxHeight = if (performanceModeEnabled) PerformanceMaxFrameHeight else DefaultMaxFrameHeight,
+                )
             }
         }
 

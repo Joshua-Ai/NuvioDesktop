@@ -316,6 +316,9 @@ final class MPVPlayerViewController: UIViewController {
     /// mpv's sub-add needs a loaded file. An add-on subtitle selected before that (Nuvio restores
     /// the remembered one as soon as add-ons answer, often while the stream still opens) waits here.
     private var pendingSubtitleUrl: String?
+    /// Bumped whenever the external subtitle changes, so a slow Hebrew RTL-fix
+    /// download cannot re-add a subtitle the user has since replaced/removed.
+    private var subtitleAddGeneration = 0
     private(set) var isFileLoaded = false
     private var pendingLoadRetryWorkItem: DispatchWorkItem?
     private var mpv: OpaquePointer?
@@ -896,7 +899,22 @@ final class MPVPlayerViewController: UIViewController {
             pendingSubtitleUrl = url
             return
         }
-        command("sub-add", args: [url, "select"])
+        subtitleAddGeneration += 1
+        let generation = subtitleAddGeneration
+        let headers = activeRequestHeaders
+        // Hebrew SRTs are often authored with sentence-final punctuation at the
+        // start of the line (for legacy LTR renderers); mpv lays Hebrew out RTL,
+        // so that punctuation shows at the start of the sentence. Fix the file
+        // off the main thread before handing it to mpv (Enhanced parity); fall
+        // back to the original URL otherwise.
+        MPVSubtitleRtlFix.prepare(url: url, headers: headers) { [weak self] localPath, title in
+            guard let self, self.subtitleAddGeneration == generation, self.mpv != nil else { return }
+            if let localPath {
+                self.command("sub-add", args: [localPath, "select", title])
+            } else {
+                self.command("sub-add", args: [url, "select"])
+            }
+        }
     }
 
     /// Loads the local file at `path` in place of the external track loaded from `replacedUrl`,
@@ -959,6 +977,7 @@ final class MPVPlayerViewController: UIViewController {
     }
 
     func removeExternalSubtitles() {
+        subtitleAddGeneration += 1
         pendingSubtitleUrl = nil
         guard mpv != nil else { return }
         let count = getInt("track-list/count")
@@ -974,6 +993,7 @@ final class MPVPlayerViewController: UIViewController {
     }
 
     func removeExternalSubtitlesAndSelect(_ trackId: Int) {
+        subtitleAddGeneration += 1
         pendingSubtitleUrl = nil
         guard mpv != nil else { return }
         let count = getInt("track-list/count")

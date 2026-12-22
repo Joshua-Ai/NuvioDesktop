@@ -1,5 +1,13 @@
 const root = document.getElementById("playerRoot");
 const seek = document.getElementById("seek");
+const seekThumbnailCard = document.getElementById("seekThumbnailCard");
+const seekThumbnailImage = document.getElementById("seekThumbnailImage");
+const seekThumbnailTime = document.getElementById("seekThumbnailTime");
+// Scrub resolution: 0..100000 is ~72ms/step on a 2h film (was 0..1000,
+// ~7s/step). Keep in sync with max= in controls.html. Arrow keys on the
+// focused slider are intercepted in the keydown handler (a native step
+// would now be a sub-100ms seek), so step=1 only quantizes drags.
+const SEEK_RANGE_MAX = 100000;
 const positionLabel = document.getElementById("position");
 const durationLabel = document.getElementById("duration");
 const timeLabel = document.getElementById("timeLabel");
@@ -8,6 +16,7 @@ const volumeButton = document.getElementById("volumeButton");
 const volumeIcon = document.getElementById("volumeIcon");
 const volumeSlider = document.getElementById("volumeSlider");
 const bufferingStatus = document.getElementById("bufferingStatus");
+const bufferingLabel = document.getElementById("bufferingLabel");
 const playbackError = document.getElementById("playbackError");
 const playbackErrorTitle = document.getElementById("playbackErrorTitle");
 const playbackErrorMessage = document.getElementById("playbackErrorMessage");
@@ -23,6 +32,10 @@ const pauseDescription = document.getElementById("pauseDescription");
 const toggle = document.getElementById("toggle");
 const toggleIcon = document.getElementById("toggleIcon");
 const toggleLabel = document.getElementById("toggleLabel");
+const seekBackButton = document.getElementById("seekBackButton");
+const seekBackLabel = document.getElementById("seekBackLabel");
+const seekForwardButton = document.getElementById("seekForwardButton");
+const seekForwardLabel = document.getElementById("seekForwardLabel");
 const nextEpisodeButton = document.getElementById("nextEpisodeButton");
 const nextEpisodeButtonLabel = document.getElementById("nextEpisodeButtonLabel");
 const fullscreenButton = document.getElementById("fullscreenButton");
@@ -30,8 +43,9 @@ const externalPlayerButton = document.getElementById("externalPlayerButton");
 const pipButton = document.getElementById("pipButton");
 const fullscreenIcon = document.getElementById("fullscreenIcon");
 const title = document.getElementById("title");
+const titleLogo = document.getElementById("titleLogo");
+const endsAtLabel = document.getElementById("endsAtLabel");
 const episode = document.getElementById("episode");
-const playbackMetadata = document.querySelector(".metadata");
 const streamTitle = document.getElementById("streamTitle");
 const providerName = document.getElementById("providerName");
 const playerBadges = document.getElementById("playerBadges");
@@ -59,6 +73,7 @@ const openingLoadingIndicator = window.createLoadingIndicator(openingSpinner);
 const bufferingLoadingIndicator = window.createLoadingIndicator(bufferingStatus.querySelector("canvas"));
 const openingStatus = document.getElementById("openingStatus");
 const openingMessage = document.getElementById("openingMessage");
+const openingNetworkSpeed = document.getElementById("openingNetworkSpeed");
 const openingProgressTrack = document.getElementById("openingProgressTrack");
 const openingProgressBar = document.getElementById("openingProgressBar");
 const parentalGuide = document.getElementById("parentalGuide");
@@ -75,7 +90,13 @@ const nextEpisodeStatus = document.getElementById("nextEpisodeStatus");
 const nextEpisodeAction = document.getElementById("nextEpisodeAction");
 const nextEpisodeExit = document.getElementById("nextEpisodeExit");
 const nextEpisodeExitLabel = document.getElementById("nextEpisodeExitLabel");
+const movieRecommendationsCard = document.getElementById("movieRecommendationsCard");
+const movieRecommendationsHeader = document.getElementById("movieRecommendationsHeader");
+const movieRecommendationsDismiss = document.getElementById("movieRecommendationsDismiss");
+const movieRecommendationsList = document.getElementById("movieRecommendationsList");
 const sourcesButton = document.getElementById("sourcesButton");
+const customizeButtonsButton = document.getElementById("customizeButtonsButton");
+const customizeButtonsLabel = document.getElementById("customizeButtonsLabel");
 const episodesButton = document.getElementById("episodesButton");
 const chaptersButton = document.getElementById("chaptersButton");
 const chaptersLabel = document.getElementById("chaptersLabel");
@@ -83,15 +104,34 @@ const chapterTitle = document.getElementById("chapterTitle");
 const chapterMarks = document.getElementById("chapterMarks");
 const chaptersModal = document.getElementById("chaptersModal");
 const streamInfoButton = document.getElementById("streamInfoButton");
+const headerActions = document.querySelector(".header-actions");
+const actionRow = document.querySelector(".action-row");
+const actionPill = document.querySelector(".action-pill");
+const overflowToggleButton = document.getElementById("overflowToggleButton");
+const overflowToggleLabel = document.getElementById("overflowToggleLabel");
 const streamInfoLabel = document.getElementById("streamInfoLabel");
 const streamInfoModal = document.getElementById("streamInfoModal");
 const streamInfoContent = document.getElementById("streamInfoContent");
 const chaptersPanelTitle = document.getElementById("chaptersPanelTitle");
 const chaptersCloseButton = document.getElementById("chaptersCloseButton");
 const chapterList = document.getElementById("chapterList");
+const discTitlesButton = document.getElementById("discTitlesButton");
+const discTitlesLabel = document.getElementById("discTitlesLabel");
+const discTitlesModal = document.getElementById("discTitlesModal");
+const discTitlesPanelTitle = document.getElementById("discTitlesPanelTitle");
+const discTitlesCloseButton = document.getElementById("discTitlesCloseButton");
+const discTitleList = document.getElementById("discTitleList");
 const audioModal = document.getElementById("audioModal");
 const subtitleModal = document.getElementById("subtitleModal");
 const speedModal = document.getElementById("speedModal");
+const qualityButton = document.getElementById("qualityButton");
+const qualityLabel = document.getElementById("qualityLabel");
+const qualityModal = document.getElementById("qualityModal");
+const castButton = document.getElementById("castButton");
+const shortcutHelpModal = document.getElementById("shortcutHelpModal");
+const shortcutHelpCloseButton = document.getElementById("shortcutHelpCloseButton");
+const qualityPanelTitle = document.getElementById("qualityPanelTitle");
+const qualityOptionList = document.getElementById("qualityOptionList");
 const speedOptionList = document.getElementById("speedOptionList");
 const speedPanelTitle = document.getElementById("speedPanelTitle");
 const audioPanelTitle = document.getElementById("audioPanelTitle");
@@ -114,6 +154,10 @@ const subtitleDelayValue = document.getElementById("subtitleDelayValue");
 const subtitleDelayPlus = document.getElementById("subtitleDelayPlus");
 const subtitleDelayReset = document.getElementById("subtitleDelayReset");
 const autoSyncLabel = document.getElementById("autoSyncLabel");
+const syncByEarLabel = document.getElementById("syncByEarLabel");
+const syncByEarHint = document.getElementById("syncByEarHint");
+const syncByEarHeard = document.getElementById("syncByEarHeard");
+const syncByEarSaw = document.getElementById("syncByEarSaw");
 const autoSyncReload = document.getElementById("autoSyncReload");
 const autoSyncCapture = document.getElementById("autoSyncCapture");
 const autoSyncStatus = document.getElementById("autoSyncStatus");
@@ -154,6 +198,34 @@ const shadowSizeLabel = document.getElementById("shadowSizeLabel");
 const shadowSizeValue = document.getElementById("shadowSizeValue");
 const shadowSizeMinus = document.getElementById("shadowSizeMinus");
 const shadowSizePlus = document.getElementById("shadowSizePlus");
+const outlineBlurSection = document.getElementById("outlineBlurSection");
+const outlineBlurLabel = document.getElementById("outlineBlurLabel");
+const outlineBlurValue = document.getElementById("outlineBlurValue");
+const outlineBlurMinus = document.getElementById("outlineBlurMinus");
+const outlineBlurPlus = document.getElementById("outlineBlurPlus");
+const backgroundPerLineLabel = document.getElementById("backgroundPerLineLabel");
+const backgroundPerLineToggle = document.getElementById("backgroundPerLineToggle");
+const audioAdjustments = document.getElementById("audioAdjustments");
+const audioAmplificationSection = document.getElementById("audioAmplificationSection");
+const audioAmplificationLabel = document.getElementById("audioAmplificationLabel");
+const audioAmplificationValue = document.getElementById("audioAmplificationValue");
+const audioAmplificationMinus = document.getElementById("audioAmplificationMinus");
+const audioAmplificationPlus = document.getElementById("audioAmplificationPlus");
+const nightModeSection = document.getElementById("nightModeSection");
+const nightModeLabel = document.getElementById("nightModeLabel");
+const nightModeToggle = document.getElementById("nightModeToggle");
+const audioDelaySection = document.getElementById("audioDelaySection");
+const audioDelayLabel = document.getElementById("audioDelayLabel");
+const audioDelayValue = document.getElementById("audioDelayValue");
+const audioDelayMinus = document.getElementById("audioDelayMinus");
+const audioDelayPlus = document.getElementById("audioDelayPlus");
+const audioDelayReset = document.getElementById("audioDelayReset");
+const centerMixSection = document.getElementById("centerMixSection");
+const centerMixLabel = document.getElementById("centerMixLabel");
+const centerMixValue = document.getElementById("centerMixValue");
+const centerMixMinus = document.getElementById("centerMixMinus");
+const centerMixPlus = document.getElementById("centerMixPlus");
+const centerMixReset = document.getElementById("centerMixReset");
 const boldLabel = document.getElementById("boldLabel");
 const boldToggle = document.getElementById("boldToggle");
 const bottomOffsetLabel = document.getElementById("bottomOffsetLabel");
@@ -232,6 +304,8 @@ let state = {
   playbackSpeedLabel: "1x",
   holdToSpeedEnabled: true,
   holdToSpeedValue: 2.0,
+  skipBackwardSeconds: 10,
+  skipForwardSeconds: 10,
   isFullscreen: false,
   volumeLevel: null,
   subtitlesLabel: "Subs",
@@ -242,6 +316,8 @@ let state = {
   playLabel: "Play",
   pauseLabel: "Pause",
   closeLabel: "Close player",
+  mutedLabel: "",
+  volumeLevelLabelFormat: "",
   lockLabel: "Lock player controls",
   muteLabel: "Mute",
   unmuteLabel: "Unmute",
@@ -277,6 +353,7 @@ let state = {
   p2pConsentBody: "",
   p2pConsentEnableLabel: "Enable P2P",
   p2pConsentCancelLabel: "Cancel",
+  speedPanelTitle: "Playback Speed",
   audioTracksPanelTitle: "Audio Tracks",
   noAudioTracksLabel: "No audio tracks available",
   subtitlesPanelTitle: "Subtitles",
@@ -289,6 +366,12 @@ let state = {
   noneLabel: "None",
   noSubtitlesLabel: "No subtitles found",
   subtitleDelayLabel: "Subtitle Delay",
+  syncByEarLabel: "Sync by ear",
+  syncByEarHint: "",
+  syncByEarHeardLabel: "Heard",
+  syncByEarSawLabel: "Saw",
+  syncByEarHeardCaptured: false,
+  syncByEarSawCaptured: false,
   resetLabel: "Reset",
   autoSyncLabel: "Auto Sync",
   reloadSmallLabel: "Reload",
@@ -302,6 +385,33 @@ let state = {
   colorLabel: "Color",
   textOpacityLabel: "Text Opacity",
   outlineColorLabel: "Outline Color",
+  fontLabel: "Font",
+  backgroundColorLabel: "Background Color",
+  backgroundOpacityLabel: "Background opacity",
+  fontImportLabel: "Import font",
+  fontImportHint: "",
+  fontImportError: "",
+  doneLabel: "Done",
+  fontRemoveLabel: "Remove {name}",
+  subtitleFontImportFailed: false,
+  shadowLabel: "Drop shadow",
+  outlineBlurLabel: "Outline blur",
+  backgroundPerLineLabel: "Background per line",
+  audioAmplificationLabel: "Amplification",
+  showAudioAmplification: false,
+  audioAmplificationDb: 0,
+  nightModeLabel: "Night Mode",
+  showNightMode: false,
+  nightModeValueLabel: "Off",
+  audioDelayLabel: "Audio Delay",
+  showAudioDelay: false,
+  audioDelayMs: 0,
+  centerMixLabel: "Center Mix Level",
+  showCenterMix: false,
+  centerMixLevelDb: 0,
+  shadowOpacityLabel: "Shadow opacity",
+  shadowSizeLabel: "Shadow size",
+  subtitleFonts: [],
   noSubtitleLinesFoundLabel: "No subtitle lines found",
   resetDefaultsLabel: "Reset Defaults",
   onLabel: "On",
@@ -326,8 +436,11 @@ let state = {
   themeTextSecondaryColor: "rgba(255, 255, 255, .72)",
   themeTextMutedColor: "rgba(255, 255, 255, .6)",
   themeBorderDefaultColor: "rgba(255, 255, 255, .12)",
+  themeDangerColor: "#e5484d",
   isPlaying: false,
   isLoading: true,
+  pipLabel: "",
+  isInPip: false,
   controlsVisible: true,
   parentalWarnings: [],
   showParentalGuide: false,
@@ -336,6 +449,25 @@ let state = {
   openingLogo: "",
   openingTitle: "",
   openingMessage: "",
+  openingNetworkSpeed: "",
+  titleLogo: "",
+  playerControlGlassEnabled: true,
+  performanceMode: false,
+  showSkipButtons: true,
+  showEndTime: true,
+  // Customizable player buttons (see applyButtonLayout). Null/absent keeps
+  // the current native layout; Kotlin sends toolbarButtons
+  // [{id, placement: "bar"|"overflow"|"hidden"}], legacyTopButtons /
+  // legacyBottomButtons [{id, visible}] and toolbarAlignment
+  // "left"|"center"|"right".
+  toolbarAlignment: "left",
+  toolbarButtons: null,
+  legacyTopButtons: null,
+  legacyBottomButtons: null,
+  moreControlsLabel: "",
+  fewerControlsLabel: "",
+  endsAtLabelFormat: "Ends at {time}",
+  bufferingLabel: "Buffering…",
   openingProgress: null,
   skipPromptVisible: false,
   skipPromptLabel: "Skip",
@@ -347,12 +479,21 @@ let state = {
   nextEpisodeTitle: "",
   nextEpisodeThumbnail: "",
   nextEpisodeThumbnailBlurred: false,
+  seekThumbnailsEnabled: false,
+  seekThumbnailImage: "",
+  seekThumbnailPositionMs: -1,
   nextEpisodeStatus: "",
   nextEpisodeActionLabel: "Play",
   nextEpisodePlayable: false,
   nextEpisodeExitLabel: "",
+  movieRecommendationsVisible: false,
+  movieRecommendationStage: 0,
+  movieRecommendationsDismissed: false,
+  movieRecommendationsHeaderLabel: "More Like This",
+  movieRecommendationItems: [],
   showSubmitIntro: false,
   showVideoSettings: false,
+  customizeButtonsLabel: "Player buttons",
   showSources: false,
   showEpisodes: false,
   showExternalPlayer: false,
@@ -398,10 +539,17 @@ let state = {
   subtitleStyle: {
     textColor: "#FFFFFFFF",
     outlineColor: "#FF000000",
+    backgroundColor: "#00000000",
     outlineEnabled: true,
     bold: false,
     fontSizeSp: 18,
     bottomOffset: 20,
+    fontId: "default",
+    shadowEnabled: false,
+    shadowOpacity: 75,
+    shadowSize: 2,
+    outlineBlur: 0,
+    backgroundPerLine: true,
   },
   subtitleColorSwatches: [],
   subtitleOutlineColorSwatches: [],
@@ -409,9 +557,43 @@ let state = {
   submitIntroContentKey: "",
   notificationMessage: "",
   notificationToken: 0,
+  submitIntroSuccessToken: 0,
+  badges: [],
+  chapters: [],
+  chapterTitleEnabled: true,
+  chaptersLabel: "Chapters",
+  chaptersPanelTitle: "Chapters",
+  chapterRemainingTemplate: "{time} left",
+  discTitles: [],
+  discTitlesLabel: "Disc titles",
+  discTitlesPanelTitle: "Disc titles",
+  autoSyncedLabel: "Auto synced",
+  subtitleSyncState: "",
+  subtitleSyncStateLabel: "",
+  subtitleSyncStatusTitle: "Auto sync status",
+  streamInfoLabel: "Stream info",
+  qualityLabel: "Quality",
+  qualityPanelTitle: "Quality",
+  showQuality: false,
+  castAvailable: false,
+  castDeviceName: "",
+  castLabel: "Cast",
+  isLiveTv: false,
+  qualityItems: [],
+  streamInfoSections: [],
+  party: {},
 };
 let isScrubbing = false;
 let scrubPositionMs = 0;
+// Pending-seek guard (C3): after a scrub/fine seek lands, native ticks keep
+// reporting the pre-seek position until mpv catches up. Remember the target
+// so those ticks cannot snap the bar back; cleared once a tick lands within
+// 1s of the target (mirroring the Kotlin hold), on expiry, or after a hard
+// cap while a rebuffer keeps extending the window.
+let pendingSeekTargetMs = null;
+let pendingSeekFromMs = 0;
+let pendingSeekUntilMs = 0;
+let pendingSeekDeadlineMs = 0;
 let tapTimer = 0;
 let activeModal = "";
 let pressedButton = null;
@@ -461,7 +643,10 @@ let skipPromptWasDismissed = false;
 let skipPromptAutoHidden = false;
 let skipPromptAutoHideTimer = 0;
 let skipPromptAutoHideActive = false;
-let skipPromptLiftTimer = 0;
+let movieRecommendationsStageSeen = 0;
+let movieRecommendationsAutoHidden = false;
+let movieRecommendationsAutoHideTimer = 0;
+let movieRecommendationsItemsKey = null;
 let pauseMetadataReady = false;
 let pauseMetadataTimer = 0;
 let pauseMetadataEligibilityKey = "";
@@ -535,6 +720,35 @@ const prefersReducedMotion = window.matchMedia &&
 const modalTransitionMs = prefersReducedMotion ? 1 : 240;
 const chromeAutoHideDelayMs = 3500;
 const chromeActivityThrottleMs = 300;
+
+// Performance-mode signal from Kotlin (performanceMode in the controls JSON,
+// sourced from PerformanceSettingsRepository). Drops backdrop blur and the
+// decorative infinite animations (opening drift/pulse, image shimmer) that
+// otherwise run at full cost on low-end GPUs. Injected from JS because
+// controls.css has no perf-mode rules yet; the class is toggled as well so
+// CSS can take over later. Functional transitions (skip-prompt progress,
+// modal fades) are deliberately untouched, as are loading spinners.
+let perfModeStyleEl = null;
+let appliedPerformanceMode = null;
+const applyPerformanceMode = () => {
+  const enabled = state.performanceMode === true;
+  if (enabled === appliedPerformanceMode) return;
+  appliedPerformanceMode = enabled;
+  root.classList.toggle("perf-mode", enabled);
+  if (enabled && !perfModeStyleEl) {
+    perfModeStyleEl = document.createElement("style");
+    perfModeStyleEl.textContent = [
+      ".player.perf-mode *, .player.perf-mode *::before, .player.perf-mode *::after { backdrop-filter: none !important; -webkit-backdrop-filter: none !important; will-change: auto !important; }",
+      ".player.perf-mode .opening-artwork, .player.perf-mode .opening-logo, .player.perf-mode .opening-title { animation: none !important; }",
+      ".player.perf-mode .image-loading::before, .player.perf-mode .opening-overlay::before { animation: none !important; }",
+      ".player.perf-mode .opening-artwork, .player.perf-mode .opening-logo, .player.perf-mode .next-episode-thumb img, .player.perf-mode .episode-thumb img { filter: none !important; }",
+    ].join("\n");
+    document.head.appendChild(perfModeStyleEl);
+  } else if (!enabled && perfModeStyleEl) {
+    perfModeStyleEl.remove();
+    perfModeStyleEl = null;
+  }
+};
 const playerToastDurationMs = 1400;
 const chromeInteractionSelector = [
   "button",
@@ -548,6 +762,7 @@ const chromeInteractionSelector = [
   ".modal-layer",
   ".skip-prompt",
   ".next-episode-card",
+  ".movie-recommendations-card",
 ].join(",");
 
 const send = (type, value = 0) => {
@@ -566,7 +781,10 @@ const syncFullscreenButtons = () => {
   const label = isFullscreen ? "Exit fullscreen" : "Enter fullscreen";
   if (fullscreenIcon) setAttr(fullscreenIcon, "href", icon);
   if (openingFullscreenIcon) setAttr(openingFullscreenIcon, "href", icon);
-  if (fullscreenButton) setAttr(fullscreenButton, "aria-label", label);
+  if (fullscreenButton) {
+    setAttr(fullscreenButton, "aria-label", label);
+    setAttr(fullscreenButton, "title", `${label} (F)`);
+  }
   if (openingFullscreenButton) setAttr(openingFullscreenButton, "aria-label", label);
 };
 
@@ -630,6 +848,7 @@ const volumeToastLabel = (fallbackDelta = 0) => {
   return "";
 };
 
+let lastSyncedVolumeKey = "";
 const syncVolumeControl = () => {
   if (!volumeControl || !volumeSlider || !volumeIcon) return;
   const volumeLevel = state.volumeLevel;
@@ -640,6 +859,9 @@ const syncVolumeControl = () => {
   const mutedStr = state.mutedLabel || "";
   const volumeFormat = state.volumeLevelLabelFormat || "";
   const label = percent === 0 ? mutedStr : volumeFormat.replace("%s", `${percent}%`).replace("%1$s", `${percent}%`);
+  const syncKey = `${percent}|${label}|${state.muteLabel || ""}|${state.unmuteLabel || ""}`;
+  if (syncKey === lastSyncedVolumeKey) return;
+  lastSyncedVolumeKey = syncKey;
   volumeControl.style.setProperty("--volume-position", `${sliderPosition}%`);
   volumeSlider.value = String(percent);
   volumeSlider.setAttribute("aria-label", label);
@@ -653,9 +875,14 @@ const syncVolumeControl = () => {
   }
 };
 
+const skipSecondsLabel = (seconds, sign) => {
+  const value = Number(seconds);
+  return `${sign}${Number.isFinite(value) && value > 0 ? value : 10}s`;
+};
+
 const seekToastLabel = command => {
-  if (command === "seekBack" || command === "keyboardSeekBack") return "-10s";
-  if (command === "seekForward" || command === "keyboardSeekForward") return "+10s";
+  if (command === "seekBack" || command === "keyboardSeekBack") return skipSecondsLabel(state.skipBackwardSeconds, "-");
+  if (command === "seekForward" || command === "keyboardSeekForward") return skipSecondsLabel(state.skipForwardSeconds, "+");
   if (command === "pictureInPicture" || command === "pip") return state.pipLabel || "";
   return "";
 };
@@ -815,7 +1042,20 @@ const cssColorOrFallback = (value, fallback) => {
   return /^(#[0-9a-fA-F]{3,8}|rgba?\([^)]+\))$/.test(text) ? text : fallback;
 };
 
+let lastAppliedThemeKey = null;
 const applyTheme = () => {
+  const themeKey = [
+    state.themeAccentColor, state.themeAccentStrongColor, state.themeOnAccentColor,
+    state.themeFocusColor, state.themeSelectedSurfaceColor, state.themeSelectedSurfaceHoverColor,
+    state.themeSelectedRingColor, state.themeTimelineFillColor, state.themeTimelineTrackColor,
+    state.themeBufferingColor, state.themeBufferingTrackColor, state.themeControlForegroundColor,
+    state.themeSurfaceElevatedColor, state.themeSurfaceCardColor, state.themeSurfacePopoverColor,
+    state.themeTextPrimaryColor, state.themeTextSecondaryColor, state.themeTextMutedColor,
+    state.themeBorderDefaultColor, state.themeDangerColor,
+    Array.isArray(state.themeAccentGradientColors) ? state.themeAccentGradientColors.join(",") : "",
+  ].join("|");
+  if (themeKey === lastAppliedThemeKey) return;
+  lastAppliedThemeKey = themeKey;
   const style = document.documentElement.style;
   const gradientColors = Array.isArray(state.themeAccentGradientColors)
     ? state.themeAccentGradientColors.map(color => cssColorOrFallback(color, "")).filter(Boolean)
@@ -868,13 +1108,60 @@ const formatTime = milliseconds => {
     : `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
 };
 
+let lastEndsAtKey = "";
+const updateEndsAtLabel = (positionMs, durationMs) => {
+  if (!endsAtLabel) return;
+  const showEndTime = state.showEndTime !== false && durationMs > 0;
+  if (endsAtLabel.hidden === showEndTime) endsAtLabel.hidden = !showEndTime;
+  if (!showEndTime) return;
+  const speed = Number.parseFloat(String(state.playbackSpeedLabel || "1")) || 1;
+  const remainingMs = Math.max(0, durationMs - positionMs) / (speed > 0 ? speed : 1);
+  // The label only changes when the wall-clock minute flips.
+  const endMinute = Math.floor((Date.now() + remainingMs) / 60000);
+  const key = `${endMinute}|${state.endsAtLabelFormat || ""}`;
+  if (key === lastEndsAtKey) return;
+  lastEndsAtKey = key;
+  const endAt = new Date(endMinute * 60000);
+  const clock = `${String(endAt.getHours()).padStart(2, "0")}:${String(endAt.getMinutes()).padStart(2, "0")}`;
+  setTextContent(endsAtLabel, String(state.endsAtLabelFormat || "Ends at {time}").replace("{time}", clock));
+};
+
+let lastSeekValue = -1;
+let lastProgressVar = "";
+let lastBufferVar = "";
+let lastProgressLabelSecond = "";
 const setProgress = (positionMs, durationMs, bufferedPositionMs) => {
   const percent = durationMs > 0 ? Math.max(0, Math.min(100, positionMs / durationMs * 100)) : 0;
-  const bufferPercent = bufferedPositionMs > 0 ?
+  const bufferPercent = bufferedPositionMs > 0 && durationMs > 0 ?
     Math.max(0, Math.min(100, bufferedPositionMs / durationMs * 100)) : 0;
-  seek.value = Math.round(percent * 10);
-  seek.style.setProperty("--progress", `${percent}%`);
-  seek.style.setProperty("--bufferProgress", `${bufferPercent}%`);
+  const seekValue = Math.round(percent / 100 * SEEK_RANGE_MAX);
+  if (seekValue !== lastSeekValue) {
+    lastSeekValue = seekValue;
+    seek.value = seekValue;
+  }
+  // No seekable duration (still opening) or live TV (duration grows):
+  // disable rather than let keyboard arrows on the focused slider fire
+  // scrubFinish 0 and restart. Ended stays enabled so the user can scrub
+  // back; targets clamp to duration-1s (clampSeekTargetMs).
+  const seekDisabled = durationMs <= 0 || state.isLiveTv === true;
+  if (seek.disabled !== seekDisabled) seek.disabled = seekDisabled;
+  const progressVar = `${percent.toFixed(3)}%`;
+  if (progressVar !== lastProgressVar) {
+    lastProgressVar = progressVar;
+    seek.style.setProperty("--progress", progressVar);
+  }
+  const bufferVar = `${bufferPercent.toFixed(3)}%`;
+  if (bufferVar !== lastBufferVar) {
+    lastBufferVar = bufferVar;
+    seek.style.setProperty("--bufferProgress", bufferVar);
+  }
+  updateEndsAtLabel(positionMs, durationMs);
+  // Time text only changes once per second; skip formatting/DOM work between.
+  const labelSecond = `${Math.floor(positionMs / 1000)}|${Math.floor(durationMs / 1000)}|${timeLabelShowRemaining ? 1 : 0}`;
+  if (labelSecond === lastProgressLabelSecond) return;
+  lastProgressLabelSecond = labelSecond;
+  // Screen readers would otherwise announce the raw 0..100000 value.
+  seek.setAttribute("aria-valuetext", `${formatTime(positionMs)} of ${formatTime(durationMs)}`);
   setTextContent(positionLabel, formatTime(positionMs));
   setTextContent(durationLabel, formatTime(durationMs));
   if (timeLabel) {
@@ -886,6 +1173,157 @@ const setProgress = (positionMs, durationMs, bufferedPositionMs) => {
       setTextContent(timeLabel, `${formatTime(positionMs)} / ${formatTime(durationMs)}`);
     }
   }
+};
+
+// --- Playback update fast paths ---
+// Native pushes playerUpdate every ~500ms. A position-only tick must not
+// rebuild the ~200-field state or re-render the whole chrome: it only moves
+// the seek fill (a background-size paint via --progress) and, once per
+// second, the time text. Between native ticks the fill is interpolated
+// locally so the bar glides instead of stepping twice a second. While the
+// chrome is hidden (most of playback) a tick performs zero DOM writes.
+const progressPaintIntervalMs =
+  (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.overlayDirty)
+    ? 100 // macOS: each mutation batch posts to the native overlayDirty bridge
+    : 50;
+let progressAnchorPositionMs = 0;
+let progressAnchorAtMs = 0;
+let progressInterpolationRaf = 0;
+let lastProgressPaintAtMs = 0;
+let lastPaintedProgressSecond = -1;
+
+const anchorProgress = positionMs => {
+  progressAnchorPositionMs = Math.max(0, Number(positionMs) || 0);
+  progressAnchorAtMs = window.performance ? window.performance.now() : Date.now();
+};
+
+const displayedPositionMs = () => {
+  if (isScrubbing) return scrubPositionMs;
+  const baseMs = Math.max(0, Number(state.positionMs) || 0);
+  if (!state.isPlaying || state.isLoading || !progressAnchorAtMs) return baseMs;
+  // A local seek or a stale controls push moves positionMs far from the
+  // native anchor; trust positionMs until the next native tick re-anchors.
+  if (Math.abs(baseMs - progressAnchorPositionMs) > 1500) return baseMs;
+  const nowMs = window.performance ? window.performance.now() : Date.now();
+  const elapsedMs = Math.min(750, Math.max(0, nowMs - progressAnchorAtMs));
+  const speed = Number.parseFloat(String(state.playbackSpeedLabel || "1")) || 1;
+  const extrapolatedMs = progressAnchorPositionMs + elapsedMs * (speed > 0 ? speed : 1);
+  const durationMs = Math.max(0, Number(state.durationMs) || 0);
+  return durationMs > 0 ? Math.min(durationMs, extrapolatedMs) : extrapolatedMs;
+};
+
+const notePendingSeek = (targetMs, fromMs) => {
+  pendingSeekTargetMs = Math.max(0, Number(targetMs) || 0);
+  pendingSeekFromMs = Math.max(0, Number(fromMs) || 0);
+  const nowMs = Date.now();
+  pendingSeekUntilMs = nowMs + 1500;
+  pendingSeekDeadlineMs = nowMs + 10000;
+};
+
+// Returns the position to display for a native/Kotlin-reported position:
+// the seek target while a pending seek has not landed yet, else the report.
+const guardPendingSeekPosition = (reportedMs, isLoading) => {
+  if (pendingSeekTargetMs === null) return reportedMs;
+  const nowMs = Date.now();
+  const forward = pendingSeekTargetMs >= pendingSeekFromMs;
+  const landed = forward
+    ? reportedMs >= pendingSeekTargetMs - 1000
+    : reportedMs <= pendingSeekTargetMs + 1000;
+  if (landed || nowMs > pendingSeekDeadlineMs ||
+      (nowMs > pendingSeekUntilMs && !isLoading)) {
+    pendingSeekTargetMs = null;
+    return reportedMs;
+  }
+  // Still rebuffering into the target: keep holding (bounded by deadline).
+  if (isLoading) pendingSeekUntilMs = nowMs + 1500;
+  return pendingSeekTargetMs;
+};
+
+const paintProgress = () => {
+  if (!state.controlsVisible && !activeModal) return;
+  setProgress(
+    displayedPositionMs(),
+    Math.max(0, Number(state.durationMs) || 0),
+    Math.max(0, Number(state.bufferedPositionMs) || 0),
+  );
+  const second = Math.floor((Number(state.positionMs) || 0) / 1000);
+  if (second === lastPaintedProgressSecond) return;
+  lastPaintedProgressSecond = second;
+  if (Array.isArray(state.chapters) && state.chapters.length > 0) renderChapterMarks();
+  if (activeModal === "chapters" && state.isPlaying) renderActiveModal();
+};
+
+const progressInterpolationTick = nowMs => {
+  progressInterpolationRaf = 0;
+  if (!state.isPlaying || state.isLoading || isScrubbing ||
+      (!state.controlsVisible && !activeModal)) return;
+  const paintIntervalMs = state.performanceMode === true
+    ? Math.max(progressPaintIntervalMs, 100)
+    : progressPaintIntervalMs;
+  if (nowMs - lastProgressPaintAtMs >= paintIntervalMs) {
+    lastProgressPaintAtMs = nowMs;
+    paintProgress();
+  }
+  progressInterpolationRaf = window.requestAnimationFrame(progressInterpolationTick);
+};
+
+const ensureProgressInterpolation = () => {
+  if (progressInterpolationRaf || !state.isPlaying || state.isLoading || isScrubbing ||
+      (!state.controlsVisible && !activeModal)) return;
+  progressInterpolationRaf = window.requestAnimationFrame(progressInterpolationTick);
+};
+
+// Coalesce native-driven renders: several playerUpdate/playerControls pushes
+// inside one frame produce a single DOM pass. The timeout fallback covers a
+// WebView that stops delivering animation frames while occluded.
+let scheduledRenderKind = "";
+let scheduledRenderModalOpened = false;
+let scheduledRenderRaf = 0;
+let scheduledRenderTimer = 0;
+const flushScheduledRender = () => {
+  if (!scheduledRenderKind) return;
+  const kind = scheduledRenderKind;
+  const modalOpened = scheduledRenderModalOpened;
+  scheduledRenderKind = "";
+  scheduledRenderModalOpened = false;
+  if (scheduledRenderRaf) window.cancelAnimationFrame(scheduledRenderRaf);
+  if (scheduledRenderTimer) window.clearTimeout(scheduledRenderTimer);
+  scheduledRenderRaf = 0;
+  scheduledRenderTimer = 0;
+  if (kind === "full") render(modalOpened);
+  else renderChrome();
+  ensureProgressInterpolation();
+};
+const scheduleRender = (kind, modalOpened = false) => {
+  if (kind === "full") scheduledRenderKind = "full";
+  else if (!scheduledRenderKind) scheduledRenderKind = "chrome";
+  scheduledRenderModalOpened = scheduledRenderModalOpened || modalOpened;
+  if (scheduledRenderRaf || scheduledRenderTimer) return;
+  scheduledRenderRaf = window.requestAnimationFrame(flushScheduledRender);
+  scheduledRenderTimer = window.setTimeout(flushScheduledRender, 120);
+};
+
+// Allocation-free track-list diff (the signature-string version allocated
+// several arrays/strings per 500ms tick even when nothing changed).
+const trackListsEqual = (current, next) => {
+  const a = Array.isArray(current) ? current : [];
+  const b = Array.isArray(next) ? next : [];
+  let index = 0;
+  for (let i = 0; i < b.length; i += 1) {
+    const track = b[i];
+    if (!track || typeof track !== "object") continue;
+    const existing = a[index];
+    index += 1;
+    if (!existing ||
+        String(existing.id ?? "") !== String(track.id ?? "") ||
+        String(existing.index ?? "") !== String(track.index ?? "") ||
+        String(existing.label ?? "") !== String(track.label ?? "") ||
+        String(existing.language ?? "") !== String(track.language ?? "") ||
+        Boolean(existing.selected) !== Boolean(track.selected)) {
+      return false;
+    }
+  }
+  return index === a.length;
 };
 
 const setText = (element, text) => {
@@ -913,8 +1351,11 @@ function formatCssColor(colorStr) {
 }
 
 let playerBadgesSignature = "";
+let lastRenderedBadgesRef = null;
 
 const renderPlayerBadges = () => {
+  if (state.badges === lastRenderedBadgesRef) return;
+  lastRenderedBadgesRef = state.badges;
   const badges = Array.isArray(state.badges) ? state.badges : [];
   const signature = JSON.stringify(badges);
   if (signature === playerBadgesSignature) return;
@@ -945,13 +1386,253 @@ const setVisible = (element, visible) => {
   element.hidden = !visible;
 };
 
+
+// ---- Customizable player buttons -------------------------------------
+// Native desktop is a hybrid bar (legacy-shaped header + bottom pill)
+// while the settings UI on desktop edits the toolbar layout, so both
+// configs are honored: legacyTopButtons orders/hides header buttons,
+// toolbarButtons orders/places bottom-pill buttons (bar shown, overflow
+// behind the expand toggle, hidden removed), and a customized
+// legacyBottomButtons is used for the pill only when the toolbar config
+// is untouched. Seek/play/seek and PiP/fullscreen/close are fixed and
+// never customizable. Availability (showSources, chapters present, ...)
+// still gates buttons via [hidden]; config hiding is a separate class so
+// the two never fight. PiP and small-width (.optional) CSS hiding still
+// wins over placement (see controls.css).
+//
+// Kotlin always sends its model defaults, which describe the Compose
+// bars, not this native layout (e.g. quality/playback-info would vanish
+// and half the pill would move behind overflow). To keep the default
+// native layout unchanged, an entries list exactly equal to the Kotlin
+// default is treated as "not customized" for that bar; alignment is
+// always honored. Keep these lists in sync with PlayerToolbarLayout /
+// LegacyPlayerButtonLayouts defaults in Kotlin.
+const DEFAULT_TOOLBAR_BUTTONS = [
+  ["next_episode", "bar"], ["subtitles", "bar"], ["audio", "bar"],
+  ["chapters", "bar"], ["sources", "bar"], ["episodes", "overflow"],
+  ["live_channels", "overflow"], ["speed", "overflow"],
+  ["resize", "overflow"], ["external_player", "overflow"],
+  ["quality", "overflow"], ["playback_info", "overflow"],
+  ["video_settings", "overflow"], ["submit_intro", "overflow"],
+  ["cast", "overflow"], ["switch_engine", "hidden"], ["party", "overflow"],
+];
+const DEFAULT_LEGACY_TOP_BUTTONS = [
+  ["submit_intro", true], ["external_player", true], ["party", true],
+  ["cast", true], ["lock", true], ["video_settings", true],
+  ["switch_engine", false], ["playback_info", false],
+];
+const DEFAULT_LEGACY_BOTTOM_BUTTONS = [
+  ["resize", true], ["speed", true], ["subtitles", true],
+  ["audio", true], ["chapters", true], ["sources", true],
+  ["episodes", true], ["live_channels", true], ["quality", false],
+];
+// Current native order, used when a bar is not customized.
+const HEADER_BUTTON_ORDER = ["submit_intro", "party", "cast", "video_settings", "lock", "external_player"];
+const PILL_BUTTON_ORDER = [
+  "next_episode", "resize", "speed", "subtitles", "audio",
+  "sources", "episodes", "chapters", "disc_titles", "quality", "playback_info",
+  "customize_buttons",
+];
+
+const normalizeButtonConfig = (value, kind) => {
+  if (!Array.isArray(value) || !value.length) return null;
+  const seen = new Set();
+  const entries = [];
+  value.forEach(entry => {
+    const id = String((entry && entry.id) || "").trim();
+    if (!id || seen.has(id)) return;
+    seen.add(id);
+    if (kind === "toolbar") {
+      const placement = String(entry.placement || "bar").trim().toLowerCase();
+      entries.push([id, ["bar", "overflow", "hidden"].includes(placement) ? placement : "bar"]);
+    } else {
+      entries.push([id, entry.visible !== false]);
+    }
+  });
+  return entries.length ? entries : null;
+};
+
+const isDefaultButtonConfig = (entries, defaults) =>
+  Boolean(entries) && entries.length === defaults.length &&
+  entries.every((entry, index) => entry[0] === defaults[index][0] && entry[1] === defaults[index][1]);
+
+const layoutButtonsById = container => {
+  const byId = new Map();
+  if (container) {
+    container.querySelectorAll("[data-layout-id]").forEach(button => {
+      byId.set(button.dataset.layoutId, button);
+    });
+  }
+  return byId;
+};
+
+let buttonLayoutSignature = "";
+let buttonOverflowExpanded = false;
+
+const updateOverflowToggle = () => {
+  if (!actionPill || !overflowToggleButton) return;
+  const hasOverflow = Array.from(actionPill.querySelectorAll(".action.config-overflow"))
+    .some(button => !button.hidden);
+  if (!hasOverflow) buttonOverflowExpanded = false;
+  overflowToggleButton.hidden = !hasOverflow;
+  actionPill.classList.toggle("overflow-expanded", buttonOverflowExpanded);
+  overflowToggleButton.setAttribute("aria-expanded", String(buttonOverflowExpanded));
+  const label = buttonOverflowExpanded
+    ? (state.fewerControlsLabel || "Fewer controls")
+    : (state.moreControlsLabel || "More controls");
+  setAttr(overflowToggleButton, "aria-label", label);
+  setAttr(overflowToggleButton, "title", label);
+  if (overflowToggleLabel) {
+    setTextContent(overflowToggleLabel, buttonOverflowExpanded ? "Less" : "More");
+  }
+};
+
+const applyButtonLayout = () => {
+  const toolbar = normalizeButtonConfig(state.toolbarButtons, "toolbar");
+  const legacyTop = normalizeButtonConfig(state.legacyTopButtons, "legacy");
+  const legacyBottom = normalizeButtonConfig(state.legacyBottomButtons, "legacy");
+  const alignment = ["left", "center", "right"].includes(state.toolbarAlignment)
+    ? state.toolbarAlignment : "left";
+  if (actionRow && actionRow.dataset.align !== alignment) {
+    actionRow.dataset.align = alignment;
+  }
+  const signature = JSON.stringify([toolbar, legacyTop, legacyBottom, Boolean(state.isLiveTv)]);
+  if (signature !== buttonLayoutSignature) {
+    buttonLayoutSignature = signature;
+    const toolbarCustom = Boolean(toolbar) && !isDefaultButtonConfig(toolbar, DEFAULT_TOOLBAR_BUTTONS);
+    const legacyTopCustom = Boolean(legacyTop) && !isDefaultButtonConfig(legacyTop, DEFAULT_LEGACY_TOP_BUTTONS);
+    const legacyBottomCustom = Boolean(legacyBottom) &&
+      !isDefaultButtonConfig(legacyBottom, DEFAULT_LEGACY_BOTTOM_BUTTONS);
+
+    // Header: legacy top order/visibility, else current order. A
+    // customized toolbar's "hidden" placement also hides the header
+    // buttons it names (submit/external/video settings live here, not in
+    // the pill), so the desktop toolbar dialog can remove them.
+    if (headerActions) {
+      const byId = layoutButtonsById(headerActions);
+      const ordered = [];
+      if (legacyTopCustom) {
+        legacyTop.forEach(([id, visible]) => {
+          const button = byId.get(id);
+          if (!button) return; // switch_engine/playback_info: no header DOM
+          button.classList.toggle("config-hidden", !visible);
+          ordered.push(button);
+          byId.delete(id);
+        });
+      }
+      HEADER_BUTTON_ORDER.forEach(id => {
+        const button = byId.get(id);
+        if (!button) return;
+        button.classList.remove("config-hidden");
+        ordered.push(button);
+        byId.delete(id);
+      });
+      byId.forEach(button => ordered.push(button));
+      if (toolbarCustom) {
+        const headerById = layoutButtonsById(headerActions);
+        toolbar.forEach(([id, placement]) => {
+          if (placement === "hidden" && headerById.has(id)) {
+            headerById.get(id).classList.add("config-hidden");
+          }
+        });
+      }
+      // Fixed PiP/fullscreen/close always stay last.
+      ordered.concat([pipButton, fullscreenButton, backButton])
+        .filter(Boolean)
+        .forEach(button => headerActions.appendChild(button));
+    }
+
+    // Bottom pill: customized toolbar placement/order wins, then a
+    // customized legacy bottom layout, else the current layout.
+    if (actionPill) {
+      const byId = layoutButtonsById(actionPill);
+      const ordered = [];
+      const place = (id, configClass) => {
+        const button = byId.get(id);
+        if (!button) return; // live_channels etc.: no pill DOM
+        button.classList.toggle("config-hidden", configClass === "config-hidden");
+        button.classList.toggle("config-overflow", configClass === "config-overflow");
+        ordered.push(button);
+        byId.delete(id);
+      };
+      if (toolbarCustom) {
+        toolbar.forEach(([id, placement]) => {
+          const configClass = placement === "hidden" ? "config-hidden"
+            : placement === "overflow" ? "config-overflow" : "";
+          // No live_channels pill DOM: in live the sources button IS the
+          // Live Channels button, so it takes live_channels' placement
+          // and the sources placement does not apply to it.
+          if (state.isLiveTv && id === "sources") return;
+          if (state.isLiveTv && id === "live_channels") {
+            place("sources", configClass);
+            return;
+          }
+          place(id, configClass);
+        });
+      } else if (legacyBottomCustom) {
+        // next_episode/playback_info are not legacy-bottom buttons; keep
+        // them at their current ends of the customizable segment.
+        place("next_episode", "");
+        legacyBottom.forEach(([id, visible]) => {
+          if (state.isLiveTv && id === "sources") return;
+          if (state.isLiveTv && id === "live_channels") {
+            place("sources", visible ? "" : "config-hidden");
+            return;
+          }
+          place(id, visible ? "" : "config-hidden");
+        });
+        place("playback_info", "");
+      }
+      PILL_BUTTON_ORDER.forEach(id => place(id, ""));
+      byId.forEach(button => {
+        button.classList.remove("config-hidden", "config-overflow");
+        ordered.push(button);
+      });
+      // Fixed seek/play/seek stay first, overflow toggle last.
+      [seekBackButton, toggle, seekForwardButton]
+        .concat(ordered, [overflowToggleButton])
+        .filter(Boolean)
+        .forEach(button => actionPill.appendChild(button));
+    }
+  }
+  // The toolbar-editor entry lives behind the overflow arrow (Compose
+  // parity) and is not itself customizable: force it there after every
+  // layout pass, which also keeps the overflow toggle available.
+  if (customizeButtonsButton) {
+    customizeButtonsButton.classList.remove("config-hidden");
+    customizeButtonsButton.classList.add("config-overflow");
+  }
+  updateOverflowToggle();
+};
+
+if (overflowToggleButton) {
+  overflowToggleButton.addEventListener("click", event => {
+    event.stopPropagation();
+    buttonOverflowExpanded = !buttonOverflowExpanded;
+    noteChromeActivity(true);
+    updateOverflowToggle();
+  });
+}
+
+const actionButtonCache = new Map();
 const setActionButtonLabel = (command, label) => {
-  const button = document.querySelector(`.action[data-command="${command}"]`);
+  let button = actionButtonCache.get(command);
+  if (!button) {
+    button = document.querySelector(`.action[data-command="${command}"]`);
+    if (button) actionButtonCache.set(command, button);
+  }
   if (!button) return;
   const text = String(label || "").trim();
   if (!text) return;
   setAttr(button, "aria-label", text);
-  setAttr(button, "title", text);
+  // Discoverability: append the keyboard shortcut to the tooltip only
+  // (aria-label stays clean). Mirrors DesktopShortcutHelp.
+  const hint = {
+    subtitles: "S", audio: "A", sources: "Q", episodes: "E",
+    quality: "R", speed: "`", seekBack: "Left/J", seekForward: "Right/L",
+    playNextEpisode: "Shift+N",
+  }[command];
+  setAttr(button, "title", hint ? `${text} (${hint})` : text);
 };
 
 const setImageVisualState = (element, stateName) => {
@@ -1036,18 +1717,18 @@ const renderPauseMetadataOverlay = showOpening => {
     !showOpening,
   );
 
-  pauseWatchingLabel.textContent = state.pauseOverlayWatchingLabel || "You're watching";
+  setTextContent(pauseWatchingLabel, state.pauseOverlayWatchingLabel || "You're watching");
   pauseLogo.hidden = !logoUrl;
-  pauseTitle.textContent = titleText;
+  setTextContent(pauseTitle, titleText);
   pauseTitle.hidden = Boolean(logoUrl || !titleText);
-  pauseEpisodeInfo.textContent = episodeInfo;
+  setTextContent(pauseEpisodeInfo, episodeInfo);
   pauseEpisodeInfo.hidden = !episodeInfo;
-  pauseEpisodeTitle.textContent = episodeTitleText;
+  setTextContent(pauseEpisodeTitle, episodeTitleText);
   pauseEpisodeTitle.hidden = !episodeTitleText;
-  pauseDescription.textContent = descriptionText;
+  setTextContent(pauseDescription, descriptionText);
   pauseDescription.hidden = !descriptionText;
   pauseMetadataOverlay.classList.toggle("visible", showOverlay);
-  pauseMetadataOverlay.setAttribute("aria-hidden", showOverlay ? "false" : "true");
+  setAttr(pauseMetadataOverlay, "aria-hidden", showOverlay ? "false" : "true");
 };
 
 const normalizedOpeningProgress = () => {
@@ -1057,9 +1738,21 @@ const normalizedOpeningProgress = () => {
 
 const playbackErrorText = () => String(state.playbackErrorMessage || "").trim();
 
+// Clamp a seek target into [0, duration-1s]: seeking to exactly EOF takes
+// the ended/next-episode path, which a scrub to the end of the bar (or a
+// fine-seek past the end) should not trigger by accident. Short clips keep
+// their full range.
+const clampSeekTargetMs = (targetMs, durationMs) => {
+  const target = Math.max(0, Number(targetMs) || 0);
+  if (!(durationMs > 0)) return target;
+  return Math.min(durationMs > 2000 ? durationMs - 1000 : durationMs, target);
+};
+
 const rangePositionMs = () => {
   const durationMs = Math.max(0, Number(state.durationMs) || 0);
-  return durationMs > 0 ? Math.round(durationMs * Number(seek.value) / 1000) : 0;
+  return durationMs > 0
+    ? clampSeekTargetMs(Math.round(durationMs * Number(seek.value) / SEEK_RANGE_MAX), durationMs)
+    : 0;
 };
 
 const modalByName = {
@@ -1069,10 +1762,13 @@ const modalByName = {
   sources: sourceModal,
   episodes: episodesModal,
   chapters: chaptersModal,
+  discTitles: discTitlesModal,
   streamInfo: streamInfoModal,
+  quality: qualityModal,
   submitIntro: submitIntroModal,
   p2pConsent: p2pConsentModal,
   party: partyModal,
+  shortcutHelp: shortcutHelpModal,
 };
 const modalElements = Object.values(modalByName);
 const modalCloseTimers = new Map();
@@ -1114,6 +1810,37 @@ const setModalVisibility = (modal, visible, animated = true) => {
   modalCloseTimers.set(modal, timer);
 };
 
+// Modal focus management: opening a panel moves focus into it (selected
+// row first), Tab is trapped inside the topmost panel, and closing
+// restores focus to the control that opened it instead of dropping to
+// <body> behind the chrome.
+let modalOpener = null;
+let fontPickerOpener = null;
+const modalFocusableElements = modal => Array.from(modal.querySelectorAll(
+  'button:not([disabled]):not([hidden]), input:not([disabled]):not([hidden]), ' +
+  'textarea:not([disabled]):not([hidden]), select:not([disabled]):not([hidden]), ' +
+  'a[href], [tabindex]:not([tabindex="-1"])',
+)).filter(el => el.offsetWidth > 0 || el.offsetHeight > 0);
+const focusIntoModal = modal => {
+  if (!modal) return;
+  const focusable = modalFocusableElements(modal);
+  const target = focusable.find(el => el.classList.contains("selected") ||
+      el.getAttribute("aria-current") === "true") || focusable[0] || modal;
+  target.focus({ preventScroll: true });
+};
+const restoreModalFocus = opener => {
+  const target = opener && opener.isConnected && opener !== document.body &&
+      (opener === root || opener.offsetWidth > 0 || opener.offsetHeight > 0)
+    ? opener
+    : root;
+  target.focus({ preventScroll: true });
+};
+const topModalElement = () => {
+  if (typeof isPartyConfirmOpen === "function" && isPartyConfirmOpen()) return partyConfirm;
+  if (fontPickerOpen) return subtitleFontModal;
+  return activeModal ? modalByName[activeModal] : null;
+};
+
 const closePlayerModal = (notifyDismiss = false, animated = true) => {
   const closingModal = activeModal;
   activeModal = "";
@@ -1128,6 +1855,10 @@ const closePlayerModal = (notifyDismiss = false, animated = true) => {
   if (closingModal === "episodes") onEpisodesModalClosed();
   if (closingModal === "party") onPartyModalClosed();
   renderChrome();
+  if (closingModal) {
+    restoreModalFocus(modalOpener);
+    modalOpener = null;
+  }
 };
 
 const openPlayerModal = modal => {
@@ -1138,6 +1869,9 @@ const openPlayerModal = modal => {
   }
   if (activeModal === "party" && modal !== "party") onPartyModalClosed();
   if (modal === "party" && activeModal !== "party") onPartyModalOpened();
+  // Switching panels keeps the original opener; only a fresh open records it.
+  const previousModal = activeModal;
+  if (!activeModal) modalOpener = document.activeElement;
   activeModal = modal;
   if (modal === "submitIntro") {
     const contentKey = state.submitIntroContentKey || "";
@@ -1154,11 +1888,17 @@ const openPlayerModal = modal => {
   if (modal === "subtitles") {
     resetSubtitleSelectionState();
   }
-  renderActiveModal(modal === "chapters");
+  renderActiveModal(modal === "chapters" || modal === "discTitles");
   modalElements.forEach(modalElement => {
     setModalVisibility(modalElement, modalElement === targetModal);
   });
   renderChrome();
+  // Re-opening the panel already shown must not yank focus from a row
+  // the user has tabbed to; only move focus on a fresh/switch open, or
+  // when focus is currently outside the panel.
+  if (previousModal !== modal || !targetModal.contains(document.activeElement)) {
+    focusIntoModal(targetModal);
+  }
 };
 
 const onEpisodesModalClosed = () => {
@@ -1180,6 +1920,7 @@ const trackIdValue = track => {
 const buildCheckIcon = () => {
   const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
   svg.setAttribute("class", "track-check");
+  svg.setAttribute("aria-hidden", "true");
   const use = document.createElementNS("http://www.w3.org/2000/svg", "use");
   use.setAttribute("href", "#icon-check");
   svg.appendChild(use);
@@ -1219,6 +1960,7 @@ const renderSpeedOptionList = () => {
     const row = document.createElement("button");
     row.type = "button";
     row.className = `track-row${isSelected ? " selected" : ""}`;
+    if (isSelected) row.setAttribute("aria-current", "true");
     row.addEventListener("click", event => {
       event.stopPropagation();
       send("setPlaybackSpeed", opt.value);
@@ -1233,8 +1975,56 @@ const renderSpeedOptionList = () => {
   });
 };
 
+const renderQualityOptionList = () => {
+  qualityPanelTitle.textContent = state.qualityPanelTitle || "Quality";
+  qualityOptionList.textContent = "";
+  const items = Array.isArray(state.qualityItems) ? state.qualityItems : [];
+  items.forEach((item, index) => {
+    const row = document.createElement("button");
+    row.type = "button";
+    row.className = `track-row${item.isSelected ? " selected" : ""}`;
+    if (item.isSelected) row.setAttribute("aria-current", "true");
+    row.addEventListener("click", event => {
+      event.stopPropagation();
+      send("selectQuality", index);
+      window.setTimeout(closePlayerModal, 120);
+    });
+    const copy = document.createElement("span");
+    copy.className = "audio-track-copy";
+    const name = document.createElement("span");
+    name.className = "audio-track-name";
+    name.textContent = item.label || "";
+    copy.appendChild(name);
+    if (item.detail) {
+      const detail = document.createElement("span");
+      detail.className = "audio-track-language";
+      detail.textContent = item.detail;
+      copy.appendChild(detail);
+    }
+    row.appendChild(copy);
+    row.appendChild(buildCheckIcon());
+    qualityOptionList.appendChild(row);
+  });
+};
+
 const renderAudioTrackList = () => {
   audioPanelTitle.textContent = state.audioTracksPanelTitle || "Audio Tracks";
+  audioAdjustments.hidden = !(state.showAudioAmplification || state.showNightMode || state.showAudioDelay || state.showCenterMix);
+  audioDelaySection.hidden = !state.showAudioDelay;
+  audioDelayLabel.textContent = state.audioDelayLabel || "Audio Delay";
+  audioDelayValue.textContent = formatDelay(state.audioDelayMs);
+  audioDelayReset.textContent = state.resetLabel || "Reset";
+  audioAmplificationSection.hidden = !state.showAudioAmplification;
+  audioAmplificationLabel.textContent = state.audioAmplificationLabel || "Amplification";
+  audioAmplificationValue.textContent = `${Number(state.audioAmplificationDb) || 0} dB`;
+  centerMixSection.hidden = !state.showCenterMix;
+  centerMixLabel.textContent = state.centerMixLabel || "Center Mix Level";
+  const centerMixDb = Number(state.centerMixLevelDb) || 0;
+  centerMixValue.textContent = `${centerMixDb > 0 ? "+" : ""}${centerMixDb} dB`;
+  centerMixReset.textContent = state.resetLabel || "Reset";
+  nightModeSection.hidden = !state.showNightMode;
+  nightModeLabel.textContent = state.nightModeLabel || "Night Mode";
+  nightModeToggle.textContent = state.nightModeValueLabel || "Off";
   audioTrackList.textContent = "";
   const tracks = normalizeTracks(state.audioTracks);
   if (tracks.length === 0) {
@@ -1245,6 +2035,7 @@ const renderAudioTrackList = () => {
     const row = document.createElement("button");
     row.type = "button";
     row.className = `track-row audio-track-row${track.selected ? " selected" : ""}`;
+    if (track.selected) row.setAttribute("aria-current", "true");
     row.addEventListener("click", event => {
       event.stopPropagation();
       send("selectAudioTrack", trackIdValue(track));
@@ -1359,6 +2150,7 @@ const appendSubtitleOptionRow = option => {
   const row = document.createElement("button");
   row.type = "button";
   row.className = `track-row subtitle-option-row${selected ? " selected" : ""}`;
+  if (selected) row.setAttribute("aria-current", "true");
   row.addEventListener("click", event => {
     event.stopPropagation();
     pendingSubtitleOptionId = option.id;
@@ -1541,6 +2333,12 @@ const renderSubtitleStylePanel = () => {
   subtitleDelayValue.textContent = formatDelay(state.subtitleDelayMs);
   subtitleDelayReset.textContent = state.resetLabel || "Reset";
   autoSyncLabel.textContent = state.autoSyncLabel || "Auto Sync";
+  syncByEarLabel.textContent = state.syncByEarLabel || "Sync by ear";
+  syncByEarHint.textContent = state.syncByEarHint || "";
+  syncByEarHeard.textContent = state.syncByEarHeardLabel || "Heard";
+  syncByEarSaw.textContent = state.syncByEarSawLabel || "Saw";
+  syncByEarHeard.classList.toggle("primary", Boolean(state.syncByEarHeardCaptured));
+  syncByEarSaw.classList.toggle("primary", Boolean(state.syncByEarSawCaptured));
   autoSyncReload.textContent = state.reloadSmallLabel || "Reload";
   autoSyncCapture.textContent = state.captureLineLabel || "Capture";
   customSubtitleStyleSection.hidden = !showCustomStyleToggle;
@@ -1586,6 +2384,12 @@ const renderSubtitleStylePanel = () => {
   outlineColorSection.hidden = !style.outlineEnabled;
   shadowOpacitySection.hidden = !style.shadowEnabled;
   shadowSizeSection.hidden = !style.shadowEnabled;
+  outlineBlurLabel.textContent = state.outlineBlurLabel || "Outline blur";
+  outlineBlurValue.textContent = String(Number(style.outlineBlur) || 0);
+  outlineBlurSection.hidden = !style.outlineEnabled;
+  backgroundPerLineLabel.textContent = state.backgroundPerLineLabel || "Background per line";
+  backgroundPerLineToggle.textContent = style.backgroundPerLine === false ? (state.offLabel || "Off") : (state.onLabel || "On");
+  backgroundPerLineToggle.classList.toggle("primary", style.backgroundPerLine !== false);
   renderAutoSyncCues();
 };
 
@@ -1639,9 +2443,21 @@ const renderFontPicker = () => {
 };
 
 const setFontPickerOpen = open => {
+  const wasOpen = fontPickerOpen;
   fontPickerOpen = open;
-  if (open) renderFontPicker();
+  if (open) {
+    if (!wasOpen) fontPickerOpener = document.activeElement;
+    renderFontPicker();
+  }
   setModalVisibility(subtitleFontModal, open);
+  if (open) {
+    focusIntoModal(subtitleFontModal);
+  } else if (wasOpen && activeModal) {
+    // Back to the subtitles panel control that opened the picker.
+    // (When the whole modal is closing, closePlayerModal restores next.)
+    restoreModalFocus(fontPickerOpener);
+    fontPickerOpener = null;
+  }
 };
 
 const subtitleSyncStatusIcons = {
@@ -2317,7 +3133,9 @@ const formatChapterClock = ms => {
 };
 
 const currentChapterIndex = chapters => {
-  const positionMs = Math.max(0, Number(state.positionMs) || 0);
+  // Follow the scrub/fine-seek target, not the pre-scrub playback position,
+  // so the chapter title tracks the thumb across chapter boundaries.
+  const positionMs = displayedPositionMs();
   let index = -1;
   chapters.forEach((chapter, i) => {
     if (chapter.startMs <= positionMs) index = i;
@@ -2399,7 +3217,7 @@ const renderStreamInfoModal = () => {
 const renderChaptersModal = (modalOpened = false) => {
   const chapters = Array.isArray(state.chapters) ? state.chapters : [];
   const durationMs = Math.max(0, Number(state.durationMs) || 0);
-  const positionMs = Math.max(0, Number(state.positionMs) || 0);
+  const positionMs = displayedPositionMs();
   chaptersPanelTitle.textContent = state.chaptersPanelTitle || "Chapters";
   chaptersCloseButton.textContent = state.panelCloseLabel || "Close";
   const signature = JSON.stringify(chapters);
@@ -2470,11 +3288,20 @@ const renderChaptersModal = (modalOpened = false) => {
 };
 
 let chapterMarksSignature = "";
+let lastChapterMarksRef = null;
+let lastChapterMarksDurationMs = -1;
 
 const renderChapterMarks = () => {
   const chapters = Array.isArray(state.chapters) ? state.chapters : [];
   const durationMs = Math.max(0, Number(state.durationMs) || 0);
-  const signature = `${durationMs}|${JSON.stringify(chapters.map(chapter => chapter.startMs))}`;
+  // playerUpdate keeps the chapters array reference stable, so the common
+  // case skips signature building entirely.
+  const marksUnchanged = state.chapters === lastChapterMarksRef &&
+    durationMs === lastChapterMarksDurationMs;
+  lastChapterMarksRef = state.chapters;
+  lastChapterMarksDurationMs = durationMs;
+  const signature = marksUnchanged ? chapterMarksSignature
+    : `${durationMs}|${JSON.stringify(chapters.map(chapter => chapter.startMs))}`;
   if (signature !== chapterMarksSignature) {
     chapterMarksSignature = signature;
     chapterMarks.textContent = "";
@@ -2493,36 +3320,65 @@ const renderChapterMarks = () => {
   setText(chapterTitle, index >= 0 && state.chapterTitleEnabled !== false ? chapters[index].title : "");
 };
 
+let discTitleListSignature = "";
+
+const renderDiscTitlesModal = (modalOpened = false) => {
+  const titles = Array.isArray(state.discTitles) ? state.discTitles : [];
+  discTitlesPanelTitle.textContent = state.discTitlesPanelTitle || "Disc titles";
+  discTitlesCloseButton.textContent = state.panelCloseLabel || "Close";
+  const signature = JSON.stringify(titles);
+  if (signature === discTitleListSignature) return;
+  discTitleListSignature = signature;
+  discTitleList.textContent = "";
+  let currentRow = null;
+  titles.forEach((title, index) => {
+    const row = document.createElement("button");
+    row.type = "button";
+    row.className = "chapter-row" + (title.isCurrent ? " current" : "");
+    row.addEventListener("click", event => {
+      event.stopPropagation();
+      send("selectDiscTitle", index);
+      window.setTimeout(closePlayerModal, 120);
+    });
+    const main = document.createElement("span");
+    main.className = "chapter-row-main";
+    const lead = document.createElement("span");
+    lead.className = "chapter-row-lead";
+    if (title.isCurrent) {
+      lead.innerHTML = '<svg aria-hidden="true"><use href="#icon-play"></use></svg>';
+      currentRow = row;
+    }
+    const name = document.createElement("span");
+    name.className = "chapter-row-name";
+    name.textContent = title.name || "";
+    main.append(lead, name);
+    row.appendChild(main);
+    if (title.detail) {
+      const detail = document.createElement("span");
+      detail.className = "disc-title-detail";
+      detail.textContent = title.detail;
+      row.appendChild(detail);
+    }
+    discTitleList.appendChild(row);
+  });
+  if (modalOpened && currentRow) {
+    scrollChildIntoContainer(discTitleList, currentRow, "y", "instant", "center");
+  }
+};
+
 const renderActiveModal = (modalOpened = false) => {
   if (activeModal === "audio") renderAudioTrackList();
   if (activeModal === "subtitles") renderSubtitleModal();
   if (activeModal === "speed") renderSpeedOptionList();
+  if (activeModal === "quality") renderQualityOptionList();
   if (activeModal === "sources") renderSourceModal(modalOpened);
   if (activeModal === "episodes") renderEpisodesModal(modalOpened);
   if (activeModal === "chapters") renderChaptersModal(modalOpened);
+  if (activeModal === "discTitles") renderDiscTitlesModal(modalOpened);
   if (activeModal === "streamInfo") renderStreamInfoModal();
   if (activeModal === "submitIntro") renderSubmitIntroModal();
   if (activeModal === "p2pConsent") renderP2pConsentModal();
   if (activeModal === "party") renderPartyModal();
-};
-
-window.nuvioNativeViewportChanged = () => {
-  root.classList.add("native-resizing");
-  window.clearTimeout(nativeViewportTimer);
-  const timeoutMs = state.isInPip ? 5000 : 180;
-  nativeViewportTimer = window.setTimeout(() => {
-    root.classList.remove("native-resizing");
-  }, timeoutMs);
-  syncSkipPromptPlacement(skipPrompt.classList.contains("visible"));
-  if (activeModal) renderActiveModal();
-};
-
-window.nuvioNativeResizeEnded = () => {
-  window.clearTimeout(nativeViewportTimer);
-  root.classList.remove("native-resizing");
-  noteChromeActivity(true);
-  syncSkipPromptPlacement(skipPrompt.classList.contains("visible"));
-  if (activeModal) renderActiveModal();
 };
 
 const trackListSignature = tracks =>
@@ -2537,6 +3393,7 @@ const trackListSignature = tracks =>
     .join("|");
 
 let openingHideTimer = 0;
+let lastOpeningProgressWidth = "";
 
 const renderOpeningOverlay = suppress => {
   const progress = normalizedOpeningProgress();
@@ -2552,37 +3409,97 @@ const renderOpeningOverlay = suppress => {
   const messageText = String(state.openingMessage || "").trim();
   const showHorizontalProgress = hasProgress && !logoUrl;
 
-  window.clearTimeout(openingHideTimer);
   if (showOpening) {
+    if (openingHideTimer) {
+      window.clearTimeout(openingHideTimer);
+      openingHideTimer = 0;
+    }
     if (openingOverlay.hidden) {
       openingOverlay.hidden = false;
       void openingOverlay.offsetWidth;
     }
-  } else if (!openingOverlay.hidden) {
-    openingHideTimer = window.setTimeout(() => { openingOverlay.hidden = true; }, 260);
+  } else if (!openingOverlay.hidden && !openingHideTimer) {
+    openingHideTimer = window.setTimeout(() => {
+      openingHideTimer = 0;
+      openingOverlay.hidden = true;
+    }, 260);
   }
   root.classList.toggle("opening-active", showOpening);
   openingOverlay.classList.toggle("visible", showOpening);
   openingOverlay.classList.toggle("has-artwork", Boolean(artworkUrl));
-  openingOverlay.classList.toggle("has-progress", hasProgress);
-  openingOverlay.setAttribute("aria-hidden", showOpening ? "false" : "true");
-  openingBackButton.setAttribute("aria-label", state.closeLabel || "Close player");
+  setAttr(openingOverlay, "aria-hidden", showOpening ? "false" : "true");
+  setAttr(openingBackButton, "aria-label", state.closeLabel || "Close player");
   syncFullscreenButtons();
 
   openingLogoSlot.hidden = !logoUrl;
-  openingLogoFillClip.style.width = `${(progress || 0) * 100}%`;
+  const openingProgressWidth = `${Math.round((progress || 0) * 1000) / 10}%`;
+  if (openingProgressWidth !== lastOpeningProgressWidth) {
+    lastOpeningProgressWidth = openingProgressWidth;
+    openingLogoFillClip.style.width = openingProgressWidth;
+    openingProgressBar.style.width = openingProgressWidth;
+  }
 
-  openingTitle.textContent = titleText;
+  setTextContent(openingTitle, titleText);
   openingTitle.hidden = Boolean(logoUrl || !titleText);
-  openingSpinner.hidden = Boolean(logoUrl || titleText);
-  openingLoadingIndicator.setActive(showOpening && !openingSpinner.hidden);
+  // Always animate while opening: with a logo/title and the loading-status
+  // text setting off, a hidden spinner left a static screen that reads as
+  // a hang on slow hardware/networks. Status text stays optional; motion
+  // does not.
+  openingSpinner.hidden = !showOpening;
+  openingLoadingIndicator.setActive(showOpening);
 
-  openingMessage.textContent = messageText;
-  openingStatus.hidden = !(messageText || showHorizontalProgress);
+  setTextContent(openingMessage, messageText);
+  const networkSpeedText = String(state.openingNetworkSpeed || "").trim();
+  setTextContent(openingNetworkSpeed, networkSpeedText);
+  openingNetworkSpeed.hidden = !networkSpeedText;
+  openingStatus.hidden = !(messageText || networkSpeedText || showHorizontalProgress);
   openingProgressTrack.hidden = !showHorizontalProgress;
-  openingProgressBar.style.width = `${(progress || 0) * 100}%`;
 
   return showOpening;
+};
+
+// Volatile-only controls pushes (openingNetworkSpeed/openingProgress, sent
+// ~1x/sec while opening/buffering) update just the opening speed/progress
+// DOM instead of the full render() the ~300-field state used to trigger.
+// In performance mode paints are coalesced to at most 2x/sec; the trailing
+// paint reads current state, so the final value always lands.
+let lastVolatileOpeningPaintAt = 0;
+let volatileOpeningPaintTimer = 0;
+const paintVolatileOpening = () => {
+  volatileOpeningPaintTimer = 0;
+  lastVolatileOpeningPaintAt = Date.now();
+  if (openingOverlay.hidden) return;
+  const progress = normalizedOpeningProgress();
+  const width = `${Math.round((progress || 0) * 1000) / 10}%`;
+  if (width !== lastOpeningProgressWidth) {
+    lastOpeningProgressWidth = width;
+    openingLogoFillClip.style.width = width;
+    openingProgressBar.style.width = width;
+  }
+  setTextContent(openingMessage, String(state.openingMessage || "").trim());
+  const networkSpeedText = String(state.openingNetworkSpeed || "").trim();
+  setTextContent(openingNetworkSpeed, networkSpeedText);
+  openingNetworkSpeed.hidden = !networkSpeedText;
+  const showHorizontalProgress = progress !== null && openingLogoSlot.hidden;
+  openingProgressTrack.hidden = !showHorizontalProgress;
+  openingStatus.hidden = !(
+    String(state.openingMessage || "").trim() ||
+    networkSpeedText ||
+    showHorizontalProgress
+  );
+};
+const scheduleVolatileOpeningPaint = () => {
+  if (state.performanceMode !== true) {
+    paintVolatileOpening();
+    return;
+  }
+  const elapsedMs = Date.now() - lastVolatileOpeningPaintAt;
+  if (elapsedMs >= 500) {
+    paintVolatileOpening();
+  } else if (!volatileOpeningPaintTimer) {
+    volatileOpeningPaintTimer = window.setTimeout(
+      paintVolatileOpening, 500 - elapsedMs);
+  }
 };
 
 const renderPlaybackError = () => {
@@ -2593,12 +3510,12 @@ const renderPlaybackError = () => {
 
   root.classList.toggle("error-active", showError);
   playbackError.classList.toggle("visible", showError);
-  playbackError.setAttribute("aria-hidden", showError ? "false" : "true");
-  playbackError.setAttribute("aria-label", titleText || "Playback error");
-  playbackErrorTitle.textContent = titleText || "Playback error";
-  playbackErrorMessage.textContent = messageText;
-  playbackErrorActionLabel.textContent = actionText || "Go back";
-  playbackErrorAction.setAttribute("aria-label", actionText || "Go back");
+  setAttr(playbackError, "aria-hidden", showError ? "false" : "true");
+  setAttr(playbackError, "aria-label", titleText || "Playback error");
+  setTextContent(playbackErrorTitle, titleText || "Playback error");
+  setTextContent(playbackErrorMessage, messageText);
+  setTextContent(playbackErrorActionLabel, actionText || "Go back");
+  setAttr(playbackErrorAction, "aria-label", actionText || "Go back");
 
   return showError;
 };
@@ -2608,8 +3525,10 @@ const resetSkipPromptAutoHide = () => {
   skipPromptAutoHideTimer = 0;
   skipPromptAutoHideActive = false;
   skipPromptAutoHidden = false;
-  skipPromptProgress.style.transition = "none";
-  skipPromptProgress.style.width = "0%";
+  if (skipPromptProgress.style.width !== "0%") {
+    skipPromptProgress.style.transition = "none";
+    skipPromptProgress.style.width = "0%";
+  }
 };
 
 const startSkipPromptAutoHide = () => {
@@ -2630,29 +3549,110 @@ const startSkipPromptAutoHide = () => {
   }, prefersReducedMotion ? 1 : 10000);
 };
 
+let cachedSkipPromptHeight = 0;
+let cachedSkipPromptHeightKey = "";
+let lastNextEpisodeLift = -1;
+let lastMovieRecommendationsLift = -1;
 const syncSkipPromptPlacement = showSkip => {
-  const currentLift = Math.max(0, Number.parseFloat(
-    skipPrompt.style.getPropertyValue("--skip-prompt-lift"),
-  ) || 0);
-  let targetLift = 0;
-  if (showSkip && !state.isInPip && state.controlsVisible && (title.textContent || episode.textContent)) {
-    const rootTop = root.getBoundingClientRect().top;
-    const metadataTop = playbackMetadata.getBoundingClientRect().top - rootTop;
-    const promptBottom = skipPrompt.offsetTop + skipPrompt.offsetHeight + currentLift;
-    const requiredLift = Math.max(0, Math.ceil(promptBottom - metadataTop + 14));
-    const availableLift = Math.max(0, skipPrompt.offsetTop + currentLift - 12);
-    targetLift = Math.min(requiredLift, availableLift);
+  // The skip prompt sits bottom-right; the next-episode card shares that
+  // corner and lifts above it while both are visible.
+  const showNextEpisode = Boolean(state.nextEpisodeVisible) && !state.isInPip;
+  const needsHeight = Boolean(showSkip && !state.isInPip);
+  if (needsHeight) {
+    const heightKey = `${state.skipPromptLabel || ""}|${window.innerWidth}x${window.innerHeight}`;
+    if (heightKey !== cachedSkipPromptHeightKey || cachedSkipPromptHeight <= 0) {
+      cachedSkipPromptHeightKey = heightKey;
+      cachedSkipPromptHeight = skipPrompt.offsetHeight;
+    }
+  }
+  const lift = needsHeight && showNextEpisode ? cachedSkipPromptHeight + 8 : 0;
+  if (lift !== lastNextEpisodeLift) {
+    lastNextEpisodeLift = lift;
+    nextEpisodeCard.style.setProperty("--next-episode-lift", `${lift}px`);
+  }
+  // The movie recommendations card shares the corner the same way.
+  const movieLift = needsHeight ? cachedSkipPromptHeight + 8 : 0;
+  if (movieLift !== lastMovieRecommendationsLift) {
+    lastMovieRecommendationsLift = movieLift;
+    movieRecommendationsCard.style.setProperty("--movie-recommendations-lift", `${movieLift}px`);
+  }
+};
+
+// End-of-movie "More Like This" card, mirroring the Compose
+// MovieRecommendationCard contract documented on PlayerControlsState: show
+// while stage > 0 and (!dismissed || controls visible), auto-hide after 10s
+// unless controls are visible or stage is 3 (ended). A stage change resets
+// the auto-hide, so each stage gets its own 10s window.
+const renderMovieRecommendations = () => {
+  const items = Array.isArray(state.movieRecommendationItems)
+    ? state.movieRecommendationItems
+    : [];
+  const stage = Number(state.movieRecommendationStage) || 0;
+  if (stage !== movieRecommendationsStageSeen) {
+    movieRecommendationsStageSeen = stage;
+    movieRecommendationsAutoHidden = false;
+    window.clearTimeout(movieRecommendationsAutoHideTimer);
+    movieRecommendationsAutoHideTimer = 0;
+  }
+  const ended = stage >= 3;
+  const shouldShow = Boolean(
+    items.length > 0 &&
+    stage > 0 &&
+    (!state.movieRecommendationsDismissed || state.controlsVisible),
+  );
+  const visible = Boolean(
+    shouldShow && (ended || !movieRecommendationsAutoHidden || state.controlsVisible),
+  );
+
+  const headerLabel = state.movieRecommendationsHeaderLabel || "More Like This";
+  setTextContent(movieRecommendationsHeader, headerLabel);
+  setAttr(movieRecommendationsCard, "aria-label", headerLabel);
+
+  const itemsKey = items
+    .map(item => [item?.id || "", item?.type || "", item?.title || "", item?.poster || ""].join("\u0001"))
+    .join("\u0002");
+  if (itemsKey !== movieRecommendationsItemsKey) {
+    movieRecommendationsItemsKey = itemsKey;
+    movieRecommendationsList.replaceChildren(...items.map((item, index) => {
+      const titleText = String(item?.title || "");
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "movie-recommendation-item";
+      button.dataset.index = String(index);
+      button.setAttribute("aria-label", titleText);
+      button.title = titleText;
+      const poster = document.createElement("span");
+      poster.className = "movie-recommendation-poster";
+      const image = document.createElement("img");
+      image.alt = "";
+      poster.append(image);
+      setImageSource(image, item?.poster);
+      const label = document.createElement("span");
+      label.className = "movie-recommendation-item-title";
+      label.textContent = titleText;
+      button.append(poster, label);
+      return button;
+    }));
   }
 
-  window.clearTimeout(skipPromptLiftTimer);
-  const animateDown = showSkip && targetLift < currentLift;
-  skipPrompt.classList.toggle("lift-down", animateDown);
-  skipPrompt.style.setProperty("--skip-prompt-lift", `${targetLift}px`);
-  if (animateDown) {
-    skipPromptLiftTimer = window.setTimeout(() => {
-      skipPromptLiftTimer = 0;
-      skipPrompt.classList.remove("lift-down");
-    }, 240);
+  setAttr(movieRecommendationsCard, "aria-hidden", visible ? "false" : "true");
+  movieRecommendationsCard.classList.toggle("visible", visible);
+  movieRecommendationsCard.inert = !visible;
+
+  const autoHideEligible = Boolean(
+    shouldShow && !movieRecommendationsAutoHidden && !state.controlsVisible && !ended,
+  );
+  if (autoHideEligible) {
+    if (!movieRecommendationsAutoHideTimer) {
+      movieRecommendationsAutoHideTimer = window.setTimeout(() => {
+        movieRecommendationsAutoHideTimer = 0;
+        movieRecommendationsAutoHidden = true;
+        renderNativePlaybackPrompts();
+      }, 10000);
+    }
+  } else if (movieRecommendationsAutoHideTimer) {
+    window.clearTimeout(movieRecommendationsAutoHideTimer);
+    movieRecommendationsAutoHideTimer = 0;
   }
 };
 
@@ -2675,9 +3675,9 @@ const renderNativePlaybackPrompts = () => {
   const shouldShowSkip = Boolean(state.skipPromptVisible && (!state.skipPromptDismissed || state.controlsVisible));
   const showSkip = Boolean(shouldShowSkip && (!skipPromptAutoHidden || state.controlsVisible));
   const showSkipProgress = Boolean(showSkip && !state.controlsVisible && !skipPromptAutoHidden && !state.skipPromptDismissed);
-  skipPromptLabel.textContent = state.skipPromptLabel || "Skip";
-  skipPrompt.setAttribute("aria-label", state.skipPromptLabel || "Skip");
-  skipPrompt.setAttribute("aria-hidden", showSkip ? "false" : "true");
+  setTextContent(skipPromptLabel, state.skipPromptLabel || "Skip");
+  setAttr(skipPrompt, "aria-label", state.skipPromptLabel || "Skip");
+  setAttr(skipPrompt, "aria-hidden", showSkip ? "false" : "true");
   skipPrompt.classList.toggle("visible", showSkip);
   skipPrompt.classList.toggle("show-progress", showSkipProgress);
   syncSkipPromptPlacement(showSkip);
@@ -2692,18 +3692,20 @@ const renderNativePlaybackPrompts = () => {
   const showNextEpisode = Boolean(state.nextEpisodeVisible);
   const nextThumbUrl = setImageSource(nextEpisodeThumb, state.nextEpisodeThumbnail);
   const blurNextThumb = Boolean(nextThumbUrl) && Boolean(state.nextEpisodeThumbnailBlurred);
-  nextEpisodeHeader.textContent = state.nextEpisodeHeaderLabel || "Next episode";
-  nextEpisodeTitle.textContent = state.nextEpisodeTitle || "";
-  nextEpisodeStatus.textContent = state.nextEpisodeStatus || "";
+  setTextContent(nextEpisodeHeader, state.nextEpisodeHeaderLabel || "Next episode");
+  setTextContent(nextEpisodeTitle, state.nextEpisodeTitle || "");
+  setTextContent(nextEpisodeStatus, state.nextEpisodeStatus || "");
   nextEpisodeStatus.hidden = !state.nextEpisodeStatus;
-  nextEpisodeAction.textContent = state.nextEpisodeActionLabel || "Play";
-  nextEpisodeExitLabel.textContent = state.nextEpisodeExitLabel || "";
+  setTextContent(nextEpisodeAction, state.nextEpisodeActionLabel || "Play");
+  setTextContent(nextEpisodeExitLabel, state.nextEpisodeExitLabel || "");
   nextEpisodeExit.hidden = !state.nextEpisodeExitLabel;
-  nextEpisodeCard.setAttribute("aria-hidden", showNextEpisode ? "false" : "true");
+  setAttr(nextEpisodeCard, "aria-hidden", showNextEpisode ? "false" : "true");
   nextEpisodeCard.classList.toggle("visible", showNextEpisode);
   nextEpisodeCard.classList.toggle("playable", Boolean(state.nextEpisodePlayable));
   nextEpisodeCard.classList.toggle("has-thumb", Boolean(nextThumbUrl));
   nextEpisodeCard.classList.toggle("blur-thumb", blurNextThumb);
+  updateSeekThumbnailCard();
+  renderMovieRecommendations();
 };
 
 const isOpeningOverlayActive = () =>
@@ -2808,9 +3810,75 @@ const finishChromePointerInteraction = event => {
   noteChromeActivity(true);
 };
 
+// Buffering spinner hysteresis: isLoading includes core-idle, which flickers
+// during seeks/track switches. Delay showing ~400ms so sub-second idles
+// never flash the spinner, and keep it up ~600ms minimum once shown so
+// repeated short stalls don't strobe. Timers apply visibility directly;
+// renderChrome only records whether buffering is wanted.
+const bufferingShowDelayMs = 400;
+const bufferingMinDisplayMs = 600;
+let bufferingWanted = false;
+let bufferingVisible = false;
+let bufferingVisibleSinceMs = 0;
+let bufferingShowTimer = 0;
+let bufferingHideTimer = 0;
+const applyBufferingVisibility = () => {
+  bufferingStatus.classList.toggle("visible", bufferingVisible);
+  setAttr(bufferingStatus, "aria-hidden", bufferingVisible ? "false" : "true");
+  const label = String(state.bufferingLabel || "Buffering…").trim();
+  setAttr(bufferingStatus, "aria-label", label);
+  // Buffered-ahead seconds, when the cache is ahead of the playhead.
+  const aheadSec = Math.floor(
+    (Math.max(0, Number(state.bufferedPositionMs) || 0) - displayedPositionMs()) / 1000,
+  );
+  if (bufferingLabel) {
+    setTextContent(bufferingLabel, aheadSec > 0 ? `${label} · ${aheadSec}s` : label);
+  }
+  bufferingLoadingIndicator.setActive(bufferingVisible);
+};
+const syncBufferingVisibility = wanted => {
+  bufferingWanted = wanted;
+  if (wanted) {
+    if (bufferingHideTimer) {
+      window.clearTimeout(bufferingHideTimer);
+      bufferingHideTimer = 0;
+    }
+    if (bufferingVisible) {
+      applyBufferingVisibility(); // refresh buffered-ahead text
+      return;
+    }
+    if (bufferingShowTimer) return;
+    bufferingShowTimer = window.setTimeout(() => {
+      bufferingShowTimer = 0;
+      if (!bufferingWanted) return;
+      bufferingVisible = true;
+      bufferingVisibleSinceMs = Date.now();
+      applyBufferingVisibility();
+    }, bufferingShowDelayMs);
+    return;
+  }
+  if (bufferingShowTimer) {
+    window.clearTimeout(bufferingShowTimer);
+    bufferingShowTimer = 0;
+  }
+  if (!bufferingVisible || bufferingHideTimer) return;
+  const remainingMs = bufferingMinDisplayMs - (Date.now() - bufferingVisibleSinceMs);
+  if (remainingMs <= 0) {
+    bufferingVisible = false;
+    applyBufferingVisibility();
+    return;
+  }
+  bufferingHideTimer = window.setTimeout(() => {
+    bufferingHideTimer = 0;
+    if (bufferingWanted) return;
+    bufferingVisible = false;
+    applyBufferingVisibility();
+  }, remainingMs);
+};
+
 const renderChrome = () => {
   const durationMs = Math.max(0, Number(state.durationMs) || 0);
-  const positionMs = isScrubbing ? scrubPositionMs : Math.max(0, Number(state.positionMs) || 0);
+  const positionMs = displayedPositionMs();
   const bufferedPositionMs = Math.max(0, Number(state.bufferedPositionMs) || 0);
   const isPlaying = Boolean(state.isPlaying);
   const showError = renderPlaybackError();
@@ -2818,6 +3886,7 @@ const renderChrome = () => {
     ? (state.showElapsedTimeLabel || "Show elapsed time")
     : (state.showRemainingTimeLabel || "Show remaining time");
   root.classList.toggle("pip-mode", Boolean(state.isInPip));
+  root.classList.toggle("plain-controls", state.playerControlGlassEnabled === false);
   if (!state.isInPip && isPipLocked) setPipLocked(false);
   root.classList.toggle("chrome-hidden", Boolean(showError || !state.controlsVisible));
   root.classList.toggle("modal-open", Boolean(activeModal));
@@ -2829,15 +3898,37 @@ const renderChrome = () => {
   syncParentalGuide(showOpening || showError);
 
   setTextContent(title, state.title || "");
+  // Title logo replaces the text title only once it has actually loaded;
+  // until then (or on failure) the text stays as the fallback.
+  const titleLogoUrl = setImageSource(titleLogo, state.titleLogo);
+  const titleLogoLoaded = Boolean(titleLogoUrl) &&
+    titleLogo.getAttribute("data-loaded-src") === titleLogoUrl;
+  if (titleLogoUrl && !titleLogoLoaded && titleLogo.dataset.pendingRenderUrl !== titleLogoUrl) {
+    titleLogo.dataset.pendingRenderUrl = titleLogoUrl;
+    titleLogo.addEventListener("load", () => renderChrome(), { once: true });
+  }
+  titleLogo.hidden = !titleLogoLoaded;
+  titleLogo.alt = state.title || "";
+  title.hidden = titleLogoLoaded;
   setText(episode, state.episodeText);
   setText(streamTitle, state.streamTitle);
   setText(providerName, state.providerName);
   renderPlayerBadges();
+  const showSkipButtons = state.showSkipButtons !== false;
+  seekBackButton.hidden = !showSkipButtons;
+  seekForwardButton.hidden = !showSkipButtons;
+  setTextContent(seekBackLabel, skipSecondsLabel(state.skipBackwardSeconds, "-"));
+  setTextContent(seekForwardLabel, skipSecondsLabel(state.skipForwardSeconds, "+"));
+  setActionButtonLabel("seekBack", skipSecondsLabel(state.skipBackwardSeconds, "-"));
+  setActionButtonLabel("seekForward", skipSecondsLabel(state.skipForwardSeconds, "+"));
   setTextContent(resizeLabel, state.resizeModeLabel || "Fit");
   setTextContent(speedLabel, state.playbackSpeedLabel || "1x");
   setTextContent(subtitlesLabel, state.subtitlesLabel || "Subs");
   setTextContent(audioLabel, state.audioLabel || "Audio");
-  setTextContent(sourcesLabel, state.sourcesLabel || "Sources");
+  const sourcesButtonLabel = state.isLiveTv ? (state.liveChannelsLabel || "Channels") : (state.sourcesLabel || "Sources");
+  setTextContent(sourcesLabel, sourcesButtonLabel);
+  setTextContent(customizeButtonsLabel, state.customizeButtonsLabel || "Player buttons");
+  setAttr(customizeButtonsButton, "aria-label", state.customizeButtonsLabel || "Player buttons");
   setTextContent(episodesLabel, state.episodesLabel || "Episodes");
   setAttr(timeLabel, "aria-label", timeLabelAria);
   setAttr(timeLabel, "title", timeLabelAria);
@@ -2845,7 +3936,7 @@ const renderChrome = () => {
   setActionButtonLabel("speed", state.playbackSpeedLabel || "1x");
   setActionButtonLabel("subtitles", state.subtitlesLabel || "Subs");
   setActionButtonLabel("audio", state.audioLabel || "Audio");
-  setActionButtonLabel("sources", state.sourcesLabel || "Sources");
+  setActionButtonLabel("sources", sourcesButtonLabel);
   setActionButtonLabel("episodes", state.episodesLabel || "Episodes");
   if (pipButton) {
     const pipLabel = String(state.pipLabel || "").trim();
@@ -2853,24 +3944,43 @@ const renderChrome = () => {
     setAttr(pipButton, "title", pipLabel);
     pipButton.hidden = !pipLabel;
   }
+  if (castButton) {
+    // Android Chromecast only; desktop state never sets castAvailable.
+    const casting = Boolean(String(state.castDeviceName || "").trim());
+    castButton.hidden = !(state.castAvailable || casting);
+    castButton.classList.toggle("casting", casting);
+    const castLabel = String(state.castLabel || "Cast");
+    setAttr(castButton, "aria-label", casting ? `${castLabel}: ${state.castDeviceName}` : castLabel);
+    setAttr(castButton, "title", casting ? `${castLabel}: ${state.castDeviceName}` : castLabel);
+  }
   syncPipLockLabels();
-  const showBuffering = Boolean(!showError && state.isLoading && !activeModal && !showOpening);
-  bufferingStatus.classList.toggle("visible", showBuffering);
-  setAttr(bufferingStatus, "aria-hidden", showBuffering ? "false" : "true");
-  bufferingLoadingIndicator.setActive(showBuffering);
+  // Not suppressed by modals: a stall behind an open panel still needs an
+  // indication (the status sits above the modal layer, pointer-events none).
+  syncBufferingVisibility(Boolean(!showError && state.isLoading && !showOpening));
 
   setVisible(externalPlayerButton, Boolean(state.showExternalPlayer));
   setAttr(externalPlayerButton, "aria-label", state.externalPlayerLabel);
   setAttr(externalPlayerButton, "title", state.externalPlayerLabel);
   setVisible(submitIntroButton, Boolean(state.showSubmitIntro));
   setVisible(videoSettingsButton, Boolean(state.showVideoSettings));
-  setVisible(sourcesButton, Boolean(state.showSources));
+  // Live TV repurposes this slot as the mouse/touch Live Channels button
+  // (channels panel is Compose-side); showSources itself is gated off in live.
+  setVisible(sourcesButton, Boolean(state.showSources || state.isLiveTv));
   setVisible(episodesButton, Boolean(state.showEpisodes));
   const hasChapters = Array.isArray(state.chapters) && state.chapters.length > 0;
   setVisible(chaptersButton, hasChapters);
   setTextContent(chaptersLabel, state.chaptersLabel || "Chapters");
   setActionButtonLabel("chapters", state.chaptersLabel || "Chapters");
+  const hasDiscTitles = Array.isArray(state.discTitles) && state.discTitles.length > 1;
+  setVisible(discTitlesButton, hasDiscTitles);
+  setTextContent(discTitlesLabel, state.discTitlesLabel || "Disc titles");
+  setActionButtonLabel("discTitles", state.discTitlesLabel || "Disc titles");
+  if (!hasDiscTitles && activeModal === "discTitles") closePlayerModal(false);
+  if (activeModal === "discTitles") renderDiscTitlesModal();
   setTextContent(streamInfoLabel, state.streamInfoLabel || "Stream info");
+  qualityButton.hidden = !state.showQuality;
+  setTextContent(qualityLabel, state.qualityLabel || "Quality");
+  setActionButtonLabel("quality", state.qualityLabel || "Quality");
   setActionButtonLabel("streamInfo", state.streamInfoLabel || "Stream info");
   renderChapterMarks();
   if (!hasChapters && activeModal === "chapters") closePlayerModal(false);
@@ -2903,11 +4013,17 @@ const renderChrome = () => {
     setAttr(skipPrompt, "aria-hidden", "true");
     nextEpisodeCard.classList.remove("visible");
     setAttr(nextEpisodeCard, "aria-hidden", "true");
+    movieRecommendationsCard.classList.remove("visible");
+    setAttr(movieRecommendationsCard, "aria-hidden", "true");
+    movieRecommendationsCard.inert = true;
   } else {
     renderNativePlaybackPrompts();
   }
   renderPartyChrome();
+  applyButtonLayout();
+  syncActionFocusState();
   syncChromeAutoHideTimer(showOpening);
+  ensureProgressInterpolation();
 };
 
 const render = (modalOpened = false) => {
@@ -3018,40 +4134,6 @@ const syncActionFocusState = () => {
   }
 };
 
-const moveActionFocus = delta => {
-  const controls = visibleActionButtons();
-  if (!controls.length) return false;
-  const current = controls.find(button => button.classList.contains("focused"));
-  const currentIndex = Math.max(0, current ? controls.indexOf(current) : 0);
-  const nextIndex = Math.max(0, Math.min(controls.length - 1, currentIndex + delta));
-  return setFocusedActionButton(controls[nextIndex], { focus: true });
-};
-
-const performActionCommand = command => {
-  if (!command) return false;
-  const button = visibleActionButtons().find(control => control.dataset.command === command);
-  if (!button) return false;
-  setFocusedActionButton(button, { focus: true });
-  button.click();
-  return true;
-};
-
-const actionShortcutCommandForEvent = event => {
-  if (event.metaKey || event.ctrlKey || event.altKey) return "";
-  switch (event.code) {
-    case "KeyS":
-      return "subtitles";
-    case "KeyT":
-      return "audio";
-    case "KeyC":
-      return "sources";
-    case "KeyE":
-      return "episodes";
-    default:
-      return "";
-  }
-};
-
 const keepChromeVisibleFromKeyboard = () => {
   noteChromeActivity(true);
 };
@@ -3062,15 +4144,85 @@ let fineSeekDirection = null;
 let partySeekTimer = 0;
 const partySeekSettleMs = 300;
 
+// scrubChange is only a displayed-position hint for the Kotlin side, but a
+// high-report-rate drag (or party wheel flick) used to send one bridge
+// message + log line per input event. Coalesce to one send per 50ms with a
+// trailing send so the final position still lands.
+const scrubChangeCoalesceMs = 50;
+let scrubChangeTimer = 0;
+let scrubChangePendingMs = null;
+let lastScrubChangeSentAtMs = 0;
+const sendScrubChangeCoalesced = positionMs => {
+  const nowMs = Date.now();
+  const sinceLastMs = nowMs - lastScrubChangeSentAtMs;
+  if (!scrubChangeTimer && sinceLastMs >= scrubChangeCoalesceMs) {
+    lastScrubChangeSentAtMs = nowMs;
+    send("scrubChange", positionMs);
+    return;
+  }
+  scrubChangePendingMs = positionMs;
+  if (scrubChangeTimer) return;
+  scrubChangeTimer = window.setTimeout(() => {
+    scrubChangeTimer = 0;
+    if (scrubChangePendingMs === null) return;
+    const pendingMs = scrubChangePendingMs;
+    scrubChangePendingMs = null;
+    lastScrubChangeSentAtMs = Date.now();
+    send("scrubChange", pendingMs);
+  }, Math.max(0, scrubChangeCoalesceMs - sinceLastMs));
+};
+// A scrubFinish supersedes any queued scrubChange: sending the hint after
+// the finish would put the Kotlin side back into scrubbing state.
+const cancelPendingScrubChange = () => {
+  if (scrubChangeTimer) window.clearTimeout(scrubChangeTimer);
+  scrubChangeTimer = 0;
+  scrubChangePendingMs = null;
+};
+
+// Non-party fine/wheel seeks used to send one exact mpv seek per wheel
+// event / key auto-repeat (dozens per trackpad flick on the Go 2). Send the
+// first immediately (single ticks stay responsive), then coalesce the rest
+// of a burst into one trailing seek per window with the latest target.
+const fineSeekCoalesceMs = 250;
+let fineSeekSendTimer = 0;
+let fineSeekPendingTargetMs = null;
+const flushPendingFineSeek = () => {
+  fineSeekSendTimer = 0;
+  if (fineSeekPendingTargetMs === null) return;
+  const targetMs = fineSeekPendingTargetMs;
+  fineSeekPendingTargetMs = null;
+  send("scrubFinish", targetMs);
+  fineSeekSendTimer = window.setTimeout(flushPendingFineSeek, fineSeekCoalesceMs);
+};
+const sendFineSeekCoalesced = targetMs => {
+  if (!fineSeekSendTimer) {
+    send("scrubFinish", targetMs);
+    fineSeekSendTimer = window.setTimeout(flushPendingFineSeek, fineSeekCoalesceMs);
+    return;
+  }
+  fineSeekPendingTargetMs = targetMs;
+};
+// A timeline scrub (or party seek) supersedes a queued fine seek, which
+// would otherwise fire after it and jump playback back.
+const cancelPendingFineSeek = () => {
+  if (fineSeekSendTimer) window.clearTimeout(fineSeekSendTimer);
+  fineSeekSendTimer = 0;
+  fineSeekPendingTargetMs = null;
+};
+
 const finishPartySeek = () => {
   partySeekTimer = 0;
+  cancelPendingScrubChange();
   isScrubbing = false;
+  notePendingSeek(scrubPositionMs, state.positionMs);
   state.positionMs = scrubPositionMs;
   send("scrubFinish", scrubPositionMs);
   render();
 };
 
 const fineSeek = (isForward, stepMsOverride) => {
+  const durationMs = Math.max(0, Number(state.durationMs) || 0);
+  if (durationMs <= 0 || state.isLiveTv) return; // live / unknown: nothing to seek in
   const direction = isForward ? "forward" : "backward";
   const step = Math.max(500, Number(stepMsOverride) || 1000);
   const stepMs = isForward ? step : -step;
@@ -3083,26 +4235,33 @@ const fineSeek = (isForward, stepMsOverride) => {
   }
 
   const partySeek = Boolean(partySeekTimer || currentParty().synced);
-  const currentPosMs = Math.max(0, Number(partySeekTimer ? scrubPositionMs : state.positionMs) || 0);
-  const durationMs = Math.max(0, Number(state.durationMs) || 0);
+  // While a burst is coalescing, state.positionMs may have been overwritten
+  // by a native tick reporting the pre-seek position; the optimistic scrub
+  // target is the base the next step must accumulate from.
+  const currentPosMs = Math.max(0, Number(
+    partySeekTimer || fineSeekSendTimer ? scrubPositionMs : state.positionMs,
+  ) || 0);
   const bufferedPositionMs = Math.max(0, Number(state.bufferedPositionMs) || 0);
-  const targetPosMs = Math.max(0, durationMs > 0 ? Math.min(durationMs, currentPosMs + stepMs) : currentPosMs + stepMs);
+  const targetPosMs = clampSeekTargetMs(currentPosMs + stepMs, durationMs);
 
+  notePendingSeek(targetPosMs, currentPosMs);
   state.positionMs = targetPosMs;
+  scrubPositionMs = targetPosMs;
   setProgress(targetPosMs, durationMs, bufferedPositionMs);
+  if (Array.isArray(state.chapters) && state.chapters.length > 0) renderChapterMarks();
 
   const deltaSec = Math.round(fineSeekAccumulatedMs / 1000);
   const sign = deltaSec > 0 ? "+" : "";
   showPlayerToast(`${sign}${deltaSec}s`);
 
   if (partySeek) {
+    cancelPendingFineSeek();
     isScrubbing = true;
-    scrubPositionMs = targetPosMs;
-    send("scrubChange", targetPosMs);
+    sendScrubChangeCoalesced(targetPosMs);
     window.clearTimeout(partySeekTimer);
     partySeekTimer = window.setTimeout(finishPartySeek, partySeekSettleMs);
   } else {
-    send("scrubFinish", targetPosMs);
+    sendFineSeekCoalesced(targetPosMs);
   }
 
   if (fineSeekTimer) {
@@ -3176,10 +4335,12 @@ const clearPressedButton = () => {
 
 document.addEventListener("pointerdown", event => {
   if (event.button === 3) {
+    cancelPendingFineSeek();
     showCommandToast("seekBack");
     send("seekBack", 0);
     return;
   } else if (event.button === 4) {
+    cancelPendingFineSeek();
     showCommandToast("seekForward");
     send("seekForward", 0);
     return;
@@ -3248,6 +4409,13 @@ window.addEventListener("blur", () => {
   }
 });
 
+if (shortcutHelpCloseButton) {
+  shortcutHelpCloseButton.addEventListener("click", () => {
+    closePlayerModal(true);
+    focusShortcutRoot();
+  });
+}
+
 document.querySelectorAll("[data-command]").forEach(button => {
   button.addEventListener("click", event => {
     event.stopPropagation();
@@ -3277,6 +4445,11 @@ document.querySelectorAll("[data-command]").forEach(button => {
       return;
     }
     if (command === "sources") {
+      if (state.isLiveTv) {
+        if (activeModal) closePlayerModal(true);
+        send("keyboardLiveChannelsOrSources", 0);
+        return;
+      }
       sourceFilterId = "";
       openPlayerModal("sources");
       send("sources", 0);
@@ -3290,6 +4463,22 @@ document.querySelectorAll("[data-command]").forEach(button => {
     }
     if (command === "chapters") {
       openPlayerModal("chapters");
+      return;
+    }
+    if (command === "discTitles") {
+      send("discTitles", 0);
+      openPlayerModal("discTitles");
+      return;
+    }
+    if (command === "quality") {
+      renderQualityOptionList();
+      openPlayerModal("quality");
+      return;
+    }
+    if (command === "customizeButtons") {
+      // Toolbar editor is a Compose panel; Kotlin handles the event.
+      if (activeModal) closePlayerModal(true);
+      send("customizeButtons", 0);
       return;
     }
     if (command === "streamInfo") {
@@ -3306,6 +4495,7 @@ document.querySelectorAll("[data-command]").forEach(button => {
       togglePlayerFullscreen();
       return;
     }
+    if (command === "seekBack" || command === "seekForward") cancelPendingFineSeek();
     showCommandToast(command);
     send(command, 0);
   });
@@ -3446,6 +4636,62 @@ shadowSizeMinus.addEventListener("click", event => {
   event.stopPropagation();
   send("subtitleShadowSizeDelta", -1);
 });
+outlineBlurMinus.addEventListener("click", event => {
+  event.stopPropagation();
+  send("subtitleOutlineBlurDelta", -1);
+});
+outlineBlurPlus.addEventListener("click", event => {
+  event.stopPropagation();
+  send("subtitleOutlineBlurDelta", 1);
+});
+backgroundPerLineToggle.addEventListener("click", event => {
+  event.stopPropagation();
+  send("subtitleBackgroundPerLineToggle", 0);
+});
+audioAmplificationMinus.addEventListener("click", event => {
+  event.stopPropagation();
+  send("audioAmplificationDelta", -1);
+});
+audioAmplificationPlus.addEventListener("click", event => {
+  event.stopPropagation();
+  send("audioAmplificationDelta", 1);
+});
+nightModeToggle.addEventListener("click", event => {
+  event.stopPropagation();
+  send("nightModeCycle", 0);
+});
+audioDelayMinus.addEventListener("click", event => {
+  event.stopPropagation();
+  send("audioDelayDelta", -25);
+});
+audioDelayPlus.addEventListener("click", event => {
+  event.stopPropagation();
+  send("audioDelayDelta", 25);
+});
+audioDelayReset.addEventListener("click", event => {
+  event.stopPropagation();
+  send("audioDelayReset", 0);
+});
+centerMixMinus.addEventListener("click", event => {
+  event.stopPropagation();
+  send("centerMixDelta", -1);
+});
+centerMixPlus.addEventListener("click", event => {
+  event.stopPropagation();
+  send("centerMixDelta", 1);
+});
+centerMixReset.addEventListener("click", event => {
+  event.stopPropagation();
+  send("centerMixReset", 0);
+});
+syncByEarHeard.addEventListener("click", event => {
+  event.stopPropagation();
+  send("syncByEarHeard", 0);
+});
+syncByEarSaw.addEventListener("click", event => {
+  event.stopPropagation();
+  send("syncByEarSaw", 0);
+});
 shadowSizePlus.addEventListener("click", event => {
   event.stopPropagation();
   send("subtitleShadowSizeDelta", 1);
@@ -3470,6 +4716,11 @@ sourceList.addEventListener("scroll", () => {
   }
 }, { passive: true });
 chaptersCloseButton.addEventListener("click", event => {
+  event.stopPropagation();
+  closePlayerModal();
+});
+
+discTitlesCloseButton.addEventListener("click", event => {
   event.stopPropagation();
   closePlayerModal();
 });
@@ -3603,6 +4854,18 @@ skipPrompt.addEventListener("click", event => {
   send("skipInterval", 0);
 });
 
+movieRecommendationsList.addEventListener("click", event => {
+  const item = event.target.closest(".movie-recommendation-item");
+  if (!item) return;
+  event.stopPropagation();
+  send("openMovieRecommendation", Number(item.dataset.index) || 0);
+});
+
+movieRecommendationsDismiss.addEventListener("click", event => {
+  event.stopPropagation();
+  send("dismissMovieRecommendations", 0);
+});
+
 nextEpisodeCardStartRight =
   Number(getComputedStyle(nextEpisodeCard).getPropertyValue("--hp").replace(/[^0-9.-]/g, ''));
 nextEpisodeCardStartX = null;
@@ -3673,20 +4936,107 @@ const resetDismissedNextEpisodeCard = () => {
 nextEpisodeCard.addEventListener("pointerup", checkNextEpisodeCardClickType);
 nextEpisodeCard.addEventListener("pointercancel", checkNextEpisodeCardClickType);
 
+// Tap/click-to-seek: jump straight to the clicked point on the timeline
+// instead of relying on the range input's own track-click behaviour (which
+// pages in some WebViews). The native input/change events that follow carry
+// the same value into the scrub handlers below.
+// Seek-bar thumbnails (opt-in): hover/scrub asks Kotlin for the frame near
+// the pointer (one request per 10s bucket); the frame returns as a data URL
+// in state and is shown only while it is within 20s of the pointer, mirroring
+// the Compose timeline. Card position/time are local, so pointer moves do
+// not push controls state.
+let seekHoverMs = null;
+let seekHoverSentBucket = null;
+const updateSeekThumbnailCard = () => {
+  const durationMs = Math.max(0, Number(state.durationMs) || 0);
+  const targetMs = isScrubbing ? scrubPositionMs : seekHoverMs;
+  const frameMs = Number(state.seekThumbnailPositionMs);
+  const show = Boolean(state.seekThumbnailsEnabled) && durationMs > 0 &&
+    targetMs !== null && targetMs !== undefined &&
+    typeof state.seekThumbnailImage === "string" && state.seekThumbnailImage &&
+    Number.isFinite(frameMs) && frameMs >= 0 &&
+    Math.abs(frameMs - targetMs) <= 20000;
+  seekThumbnailCard.hidden = !show;
+  seekThumbnailCard.setAttribute("aria-hidden", show ? "false" : "true");
+  if (!show) return;
+  if (seekThumbnailImage.getAttribute("src") !== state.seekThumbnailImage) {
+    seekThumbnailImage.setAttribute("src", state.seekThumbnailImage);
+  }
+  seekThumbnailTime.textContent = formatTime(targetMs);
+  const width = seek.getBoundingClientRect().width;
+  const cardWidth = 176;
+  const fraction = Math.max(0, Math.min(1, targetMs / durationMs));
+  const left = Math.max(0, Math.min(Math.max(0, width - cardWidth), fraction * width - cardWidth / 2));
+  seekThumbnailCard.style.left = `${left}px`;
+};
+seek.addEventListener("pointermove", event => {
+  if (!state.seekThumbnailsEnabled) return;
+  const durationMs = Math.max(0, Number(state.durationMs) || 0);
+  if (durationMs <= 0) return;
+  const rect = seek.getBoundingClientRect();
+  if (rect.width <= 0) return;
+  const fraction = Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width));
+  seekHoverMs = Math.round(fraction * durationMs);
+  const bucket = Math.round(seekHoverMs / 10000);
+  if (bucket !== seekHoverSentBucket) {
+    seekHoverSentBucket = bucket;
+    send("seekThumbnailHover", seekHoverMs);
+  }
+  updateSeekThumbnailCard();
+});
+seek.addEventListener("pointerleave", () => {
+  if (seekHoverMs === null) return;
+  seekHoverMs = null;
+  seekHoverSentBucket = null;
+  if (state.seekThumbnailsEnabled) send("seekThumbnailHover", -1);
+  updateSeekThumbnailCard();
+});
+
+seek.addEventListener("pointerdown", event => {
+  const durationMs = Math.max(0, Number(state.durationMs) || 0);
+  if (durationMs <= 0 || event.button !== 0) return;
+  const rect = seek.getBoundingClientRect();
+  if (rect.width <= 0) return;
+  const fraction = Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width));
+  seek.value = String(Math.round(fraction * SEEK_RANGE_MAX));
+});
+
 seek.addEventListener("input", () => {
+  if (seek.disabled || state.isLiveTv || !(Number(state.durationMs) > 0)) return;
   noteChromeActivity();
+  cancelPendingFineSeek();
   isScrubbing = true;
   scrubPositionMs = rangePositionMs();
   setProgress(scrubPositionMs, state.durationMs, state.bufferedPositionMs);
-  send("scrubChange", scrubPositionMs);
+  // Chapter title follows the thumb (marks signature is cached; this is a
+  // text swap only when the chapter actually changes).
+  if (Array.isArray(state.chapters) && state.chapters.length > 0) renderChapterMarks();
+  sendScrubChangeCoalesced(scrubPositionMs);
+  updateSeekThumbnailCard();
 });
 
 seek.addEventListener("change", () => {
+  if (seek.disabled || state.isLiveTv || !(Number(state.durationMs) > 0)) return;
   noteChromeActivity();
+  cancelPendingFineSeek();
+  cancelPendingScrubChange();
   scrubPositionMs = rangePositionMs();
   isScrubbing = false;
+  updateSeekThumbnailCard();
+  notePendingSeek(scrubPositionMs, state.positionMs);
   send("scrubFinish", scrubPositionMs);
   state.positionMs = scrubPositionMs;
+  anchorProgress(scrubPositionMs);
+  render();
+});
+
+// If the WebView cancels the drag gesture, "change" may never fire and
+// isScrubbing would stick (chrome never auto-hides, interpolation stops).
+// Abandon the scrub without seeking; the next native tick repaints.
+seek.addEventListener("pointercancel", () => {
+  if (!isScrubbing) return;
+  cancelPendingScrubChange();
+  isScrubbing = false;
   render();
 });
 
@@ -3731,7 +5081,11 @@ timeLabel.addEventListener("click", () => {
   renderChrome();
 });
 
+let lastAudioTracksSignature = "";
+let lastSubtitleTracksSignature = "";
+
 window.playerUpdate = update => {
+  if (!update || typeof update !== "object") return;
   const durationMs = Math.round((Number(update.duration) || 0) * 1000);
   const positionMs = Math.round((Number(update.position) || 0) * 1000);
   const bufferedPositionMs = Math.round((Number(update.bufferedPosition) || 0) * 1000);
@@ -3739,10 +5093,8 @@ window.playerUpdate = update => {
   const volumeLevel = Number.isFinite(reportedVolumeLevel)
     ? clampVolumeLevel(reportedVolumeLevel)
     : state.volumeLevel;
-  const audioTracks = normalizeTracks(update.audioTracks);
-  const subtitleTracks = normalizeTracks(update.subtitleTracks);
-  const audioTracksChanged = trackListSignature(audioTracks) !== trackListSignature(state.audioTracks);
-  const subtitleTracksChanged = trackListSignature(subtitleTracks) !== trackListSignature(state.subtitleTracks);
+  const audioTracksChanged = !trackListsEqual(state.audioTracks, update.audioTracks);
+  const subtitleTracksChanged = !trackListsEqual(state.subtitleTracks, update.subtitleTracks);
   const nativeIsPlaying = !Boolean(update.paused);
   lastNativeIsPlaying = nativeIsPlaying;
   if (pendingIsPlaying !== null && nativeIsPlaying === pendingIsPlaying) {
@@ -3752,41 +5104,91 @@ window.playerUpdate = update => {
   }
   const nextIsPlaying = pendingIsPlaying === null ? nativeIsPlaying : pendingIsPlaying;
   const nextIsLoading = Boolean(update.loading || update.isLoading);
-  const unchanged = state.durationMs === durationMs &&
-    Math.floor(state.positionMs / 1000) === Math.floor(positionMs / 1000) &&
-    Math.floor(state.bufferedPositionMs / 1000) === Math.floor(bufferedPositionMs / 1000) &&
-    state.isPlaying === nextIsPlaying &&
-    state.isLoading === nextIsLoading &&
-    state.volumeLevel === volumeLevel &&
-    !audioTracksChanged &&
-    !subtitleTracksChanged;
-  state = {
-    ...state,
-    durationMs,
-    positionMs,
-    bufferedPositionMs,
-    isPlaying: nextIsPlaying,
-    isLoading: nextIsLoading,
-    volumeLevel,
-    audioTracks,
-    subtitleTracks,
-  };
+  const playingChanged = state.isPlaying !== nextIsPlaying;
+  const loadingChanged = state.isLoading !== nextIsLoading;
+  const volumeChanged = state.volumeLevel !== volumeLevel;
+  const durationChanged = state.durationMs !== durationMs;
+  // Mutate in place: a 500ms tick must not spread-rebuild the ~200-field
+  // state object. Track arrays keep their identity unless they changed, so
+  // reference-keyed render caches (badges, chapter marks) stay valid.
+  state.durationMs = durationMs;
+  // Pending-seek guard: don't let a pre-seek tick snap the bar back.
+  const effectivePositionMs = isScrubbing
+    ? positionMs
+    : guardPendingSeekPosition(positionMs, nextIsLoading);
+  state.positionMs = effectivePositionMs;
+  state.bufferedPositionMs = bufferedPositionMs;
+  state.isPlaying = nextIsPlaying;
+  state.isLoading = nextIsLoading;
+  state.volumeLevel = volumeLevel;
+  if (audioTracksChanged) state.audioTracks = normalizeTracks(update.audioTracks);
+  if (subtitleTracksChanged) state.subtitleTracks = normalizeTracks(update.subtitleTracks);
+  anchorProgress(effectivePositionMs);
   if (!appliedRememberedVolume) {
     appliedRememberedVolume = true;
+    syncVolumeControl();
+  } else if (volumeChanged && document.activeElement !== volumeSlider) {
+    // Reflect external volume changes without fighting a slider drag.
     syncVolumeControl();
   }
   if (typeof volumeLevel === "number" && volumeLevel > 0) {
     preMuteVolumeLevel = volumeLevel;
   }
-  if (unchanged) return;
-  renderChrome();
-  if ((audioTracksChanged && activeModal === "audio") ||
-      (nativeIsPlaying && activeModal === "chapters")) {
+  const partyActive = Boolean(state.party && state.party.active);
+  if (playingChanged || loadingChanged || partyActive) {
+    // Play/pause/buffering flips real chrome (toggle icon, spinner, pause
+    // overlay, auto-hide); coalesce bursts into one frame.
+    scheduleRender("chrome");
+  } else {
+    // Position/buffered/duration-only tick: paint progress only. This is
+    // the steady state during playback, and a no-op while chrome is hidden.
+    if (durationChanged && (state.controlsVisible || activeModal === "chapters")) {
+      renderChapterMarks();
+    }
+    paintProgress();
+    ensureProgressInterpolation();
+  }
+  if (audioTracksChanged && activeModal === "audio") {
     renderActiveModal();
   }
 };
 
+const volatileControlsKeys = new Set([
+  "volumeLevel", "openingProgress", "openingNetworkSpeed", "openingMessage",
+]);
 window.playerControls = nextState => {
+  if (nextState && nextState.volatileOnly === true) {
+    // Opening speed/progress only (see paintVolatileOpening); every other
+    // field is unchanged by construction on the Kotlin side. Before the
+    // first full push, just store the values: bootstrap opening state and
+    // hasReceivedPlayerControls must wait for the real state.
+    state = {
+      ...state,
+      openingMessage: nextState.openingMessage,
+      openingNetworkSpeed: nextState.openingNetworkSpeed,
+      openingProgress: nextState.openingProgress,
+    };
+    if (hasReceivedPlayerControls) scheduleVolatileOpeningPaint();
+    return;
+  }
+  if (hasReceivedPlayerControls && nextState && typeof nextState === "object" &&
+      nextState.volatileOnly !== true) {
+    const nextKeys = Object.keys(nextState);
+    if (nextKeys.length > 0 && nextKeys.every(key => volatileControlsKeys.has(key))) {
+      Object.assign(state, nextState);
+      if ("volumeLevel" in nextState) {
+        if (typeof state.volumeLevel === "number" && state.volumeLevel > 0) {
+          preMuteVolumeLevel = state.volumeLevel;
+        }
+        if (document.activeElement !== volumeSlider) syncVolumeControl();
+      }
+      if ("openingProgress" in nextState || "openingNetworkSpeed" in nextState ||
+          "openingMessage" in nextState) {
+        renderOpeningOverlay(Boolean(playbackErrorText()));
+      }
+      return;
+    }
+  }
   const previousCloseToken = Number(state.closeModalsToken) || 0;
   const previousSubmitIntroSuccessToken = Number(state.submitIntroSuccessToken) || 0;
   const previousNotificationToken = Number(state.notificationToken) || 0;
@@ -3810,7 +5212,14 @@ window.playerControls = nextState => {
   if (typeof state.volumeLevel === "number" && state.volumeLevel > 0) {
     preMuteVolumeLevel = state.volumeLevel;
   }
+  // Same pending-seek guard for Kotlin controls pushes, whose positionMs
+  // can still be the pre-seek snapshot right after a scrub release.
+  if (!isScrubbing && typeof state.positionMs === "number") {
+    state.positionMs = guardPendingSeekPosition(
+      Math.max(0, state.positionMs), Boolean(state.isLoading));
+  }
   hasReceivedPlayerControls = true;
+  applyPerformanceMode();
   const closeToken = Number(state.closeModalsToken) || 0;
   const submitIntroSuccessToken = Number(state.submitIntroSuccessToken) || 0;
   if (closeToken !== previousCloseToken) {
@@ -3846,7 +5255,7 @@ window.playerControls = nextState => {
     clearPendingCustomSubtitleStyling();
   }
   const preventModalAutoScrolling = activeModal === "sources" || activeModal === "episodes";
-  render(preventModalAutoScrolling);
+  scheduleRender("full", preventModalAutoScrolling);
   if (pendingSettingToastCommand === "resize" && (state.resizeModeLabel || "") !== previousResizeLabel) {
     pendingSettingToastCommand = "";
     showPlayerToast(settingToastLabel("resize"), { icon: "icon-aspect" });
@@ -3859,7 +5268,7 @@ window.playerControls = nextState => {
 
 const isControlsSurfaceEvent = event => {
   if (activeModal) return true;
-  if (event.target.closest("button, input, textarea, select, a, .action-pill, .volume-control, .modal-layer, .skip-prompt, .next-episode-card")) {
+  if (event.target.closest("button, input, textarea, select, a, .action-pill, .volume-control, .modal-layer, .skip-prompt, .next-episode-card, .movie-recommendations-card")) {
     return true;
   }
 
@@ -3908,17 +5317,31 @@ const clearSuppressNextRootClick = () => {
   }
 };
 
+// Single definition each: native bridges call these on window resize/PiP
+// geometry changes (macOS/Windows). The timer is a fallback in case the
+// matching resize-ended call never arrives.
 window.nuvioNativeViewportChanged = () => {
   root.classList.add("native-resizing");
+  window.clearTimeout(nativeViewportTimer);
+  const timeoutMs = state.isInPip ? 5000 : 180;
+  nativeViewportTimer = window.setTimeout(() => {
+    root.classList.remove("native-resizing");
+  }, timeoutMs);
+  syncSkipPromptPlacement(skipPrompt.classList.contains("visible"));
+  if (activeModal) renderActiveModal();
 };
 
 window.nuvioNativeResizeEnded = () => {
   pipPointerDown = false;
   clearSuppressNextRootClick();
+  window.clearTimeout(nativeViewportTimer);
   root.classList.remove("native-resizing");
   if (document.body.style.cursor && document.body.style.cursor.includes("resize")) {
     document.body.style.cursor = "";
   }
+  noteChromeActivity(true);
+  syncSkipPromptPlacement(skipPrompt.classList.contains("visible"));
+  if (activeModal) renderActiveModal();
 };
 
 let rootPointerStartX = 0;
@@ -4224,6 +5647,54 @@ document.addEventListener("keyup", event => {
 });
 
 document.addEventListener("keydown", event => {
+  if (event.code === "Tab" && !event.ctrlKey && !event.metaKey && !event.altKey) {
+    const modal = topModalElement();
+    if (modal) {
+      const focusable = modalFocusableElements(modal);
+      event.preventDefault();
+      revealChrome();
+      if (focusable.length === 0) {
+        modal.focus({ preventScroll: true });
+        return;
+      }
+      const index = focusable.indexOf(document.activeElement);
+      const next = index === -1
+        ? (event.shiftKey ? focusable[focusable.length - 1] : focusable[0])
+        : focusable[(index + (event.shiftKey ? -1 : 1) + focusable.length) % focusable.length];
+      next.focus({ preventScroll: true });
+      return;
+    }
+  }
+  if (event.key === "Escape" && event.repeat) {
+    // Held Esc must not close a modal and then navigate back on repeat.
+    event.preventDefault();
+    return;
+  }
+  if (event.altKey && !event.ctrlKey && !event.metaKey && event.code === "ArrowLeft" &&
+      !isTextEntryTarget(event.target)) {
+    // Alt+Left = back, same layering as Esc (Compose path parity).
+    event.preventDefault();
+    clearSpaceHoldTimerAndStopSpeedBoost();
+    if (activeModal) {
+      closePlayerModal(true);
+    } else if (state.isInPip) {
+      send("pictureInPicture", 0);
+    } else if (state.isFullscreen) {
+      togglePlayerFullscreen(true);
+    } else {
+      send("back", 0);
+    }
+    return;
+  }
+  if (!event.ctrlKey && !event.metaKey && !event.altKey && !isTextEntryTarget(event.target) &&
+      (event.code === "F1" || event.key === "?" ||
+        (event.code === "Slash" && event.shiftKey))) {
+    event.preventDefault();
+    if (event.repeat) return;
+    if (activeModal === "shortcutHelp") closePlayerModal(true);
+    else openPlayerModal("shortcutHelp");
+    return;
+  }
   if (event.key === "Escape" && isPartyConfirmOpen()) {
     event.preventDefault();
     closePartyConfirm();
@@ -4233,7 +5704,6 @@ document.addEventListener("keydown", event => {
     clearSpaceHoldTimerAndStopSpeedBoost();
     event.preventDefault();
     closePlayerModal(true);
-    focusShortcutRoot();
     return;
   }
   if (event.key === "Escape") {
@@ -4250,10 +5720,11 @@ document.addEventListener("keydown", event => {
   }
   if (playbackErrorText()) return;
   const isMacFullscreenShortcut = event.code === "KeyF" && event.metaKey && event.ctrlKey && !event.altKey;
-  const isPlainKeyF = event.code === "KeyF" && !event.metaKey && !event.ctrlKey && !event.altKey;
+  const isPlainKeyF = event.code === "KeyF" && !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey;
   if (event.code === "F11" || isMacFullscreenShortcut || (isPlainKeyF && !isTextEntryTarget(event.target))) {
     clearSpaceHoldTimerAndStopSpeedBoost();
     event.preventDefault();
+    if (event.repeat) return;
     focusShortcutRoot();
     togglePlayerFullscreen();
     return;
@@ -4265,7 +5736,42 @@ document.addEventListener("keydown", event => {
   if (isTextEntryTarget(event.target)) {
     return;
   }
+  // Toggle keys must not flicker at the OS repeat rate while held; seek,
+  // volume, delay, opacity-down, speed steps and channel zap may repeat.
+  if (event.repeat && [
+    "KeyA", "KeyT", "KeyS", "KeyE", "KeyQ", "KeyC", "KeyR", "Backquote",
+    "KeyM", "KeyP", "KeyB", "KeyV", "KeyO", "KeyK", "Enter", "Slash",
+  ].includes(event.code)) {
+    event.preventDefault();
+    return;
+  }
+  if (event.repeat && event.shiftKey && event.code === "KeyN") {
+    event.preventDefault();
+    return;
+  }
+  // Plain letters require no Shift (explicit Shift bindings are Shift+N,
+  // Shift+J/L/arrows fine-seek, Shift+,/. speed, Shift+/ help above), so
+  // Shift/Caps accidents do not open panels — Compose path parity.
+  if (event.shiftKey && [
+    "KeyA", "KeyT", "KeyS", "KeyE", "KeyQ", "KeyC", "KeyR", "KeyG", "KeyH",
+    "KeyM", "KeyP", "KeyB", "KeyV", "KeyO", "KeyI", "KeyK", "Backquote",
+    "Space", "Enter",
+  ].includes(event.code)) {
+    return;
+  }
   if (event.code === "Tab") revealChrome();
+  // Focused seek slider: a native arrow step is now 1/100000 of the duration
+  // (sub-100ms, one exact seek per auto-repeat). Route through the coalesced
+  // fine-seek instead: 5s, Shift for 1s, PageUp/PageDown for 60s.
+  if (event.target === seek &&
+      (event.code.startsWith("Arrow") || event.code === "PageUp" || event.code === "PageDown")) {
+    event.preventDefault();
+    noteChromeActivity();
+    const isForward = event.code === "ArrowRight" || event.code === "ArrowUp" || event.code === "PageUp";
+    const stepMs = event.code.startsWith("Page") ? 60000 : event.shiftKey ? 1000 : 5000;
+    fineSeek(isForward, stepMs);
+    return;
+  }
   if (event.code.startsWith("Arrow") && event.target.matches?.('input[type="range"]')) return;
 
   if ((activeModal === "episodes" || activeModal === "sources") && (event.code === "ArrowLeft" || event.code === "ArrowRight")) {
@@ -4378,10 +5884,39 @@ document.addEventListener("keydown", event => {
     return;
   }
 
-  if (event.code === "KeyA") {
+  if (event.code === "KeyA" || event.code === "KeyT") {
     event.preventDefault();
     if (activeModal === "audio") closePlayerModal(true);
     else openPlayerModal("audio");
+    return;
+  }
+  if (event.code === "KeyC") {
+    event.preventDefault();
+    if (state.isLiveTv) {
+      // Live channels panel lives in Compose; C toggles it there.
+      if (activeModal) closePlayerModal(true);
+      send("keyboardLiveChannelsOrSources", 0);
+    } else if (activeModal === "sources") {
+      closePlayerModal(true);
+    } else {
+      sourceFilterId = "";
+      openPlayerModal("sources");
+      send("sources", 0);
+    }
+    return;
+  }
+  if (event.code === "KeyR") {
+    event.preventDefault();
+    if (activeModal === "quality") {
+      closePlayerModal(true);
+    } else if (state.showQuality) {
+      renderQualityOptionList();
+      openPlayerModal("quality");
+    } else {
+      // No selectable quality: runtime falls back to live channels.
+      if (activeModal) closePlayerModal(true);
+      send("keyboardQuality", 0);
+    }
     return;
   }
   if (event.code === "KeyS") {
@@ -4403,7 +5938,10 @@ document.addEventListener("keydown", event => {
   }
   if (event.code === "KeyQ") {
     event.preventDefault();
-    if (activeModal === "sources") {
+    if (state.isLiveTv) {
+      if (activeModal) closePlayerModal(true);
+      send("keyboardLiveChannelsOrSources", 0);
+    } else if (activeModal === "sources") {
       closePlayerModal(true);
     } else {
       sourceFilterId = "";
@@ -4417,11 +5955,26 @@ document.addEventListener("keydown", event => {
     return;
   }
 
+  if (event.code === "PageUp" || event.code === "PageDown") {
+    event.preventDefault();
+    send(event.code === "PageUp" ? "keyboardChannelNext" : "keyboardChannelPrevious", 0);
+    return;
+  }
   if (event.code === "Enter" && state.skipPromptVisible) {
     const activeEl = document.activeElement;
     if (!activeEl || activeEl.tagName === "BODY" || activeEl === root) {
       event.preventDefault();
       send("skipInterval", 0);
+      return;
+    }
+  }
+  if (event.code === "Enter" && !state.skipPromptVisible) {
+    // Compose-path parity: Enter on the video toggles playback; Enter on a
+    // focused button still activates that button natively.
+    const activeEl = document.activeElement;
+    if (!activeEl || activeEl.tagName === "BODY" || activeEl === root) {
+      event.preventDefault();
+      requestPlaybackState("setPlaybackStateQuiet", false);
       return;
     }
   }
@@ -4536,7 +6089,7 @@ document.addEventListener("keydown", event => {
     }
     return;
   }
-  if (event.code === "Slash") {
+  if (event.code === "Slash" && !event.shiftKey) {
     event.preventDefault();
     pendingSpeedIndex = speedOptions.findIndex(o => o.value === 1.0);
     window.clearTimeout(pendingSpeedTimer);
@@ -4586,6 +6139,18 @@ document.addEventListener("keydown", event => {
   if (command === "keyboardFineSeekBack") {
     fineSeek(false);
     return;
+  }
+  if (command === "keyboardSeekBack" || command === "keyboardSeekForward") {
+    // Held plain-skip used to send one exact seek per OS auto-repeat.
+    // Route through the fine-seek coalescer (first seek immediate, repeats
+    // accumulate into one trailing absolute seek per 250ms window); live /
+    // unknown-duration keeps the relative command path.
+    const forward = command === "keyboardSeekForward";
+    const stepMs = Math.max(0, Number(forward ? state.skipForwardSeconds : state.skipBackwardSeconds) || 0) * 1000;
+    if (!state.isLiveTv && stepMs > 0 && Number(state.durationMs) > 0) {
+      fineSeek(forward, stepMs);
+      return;
+    }
   }
   showCommandToast(command);
   send(command, 0);

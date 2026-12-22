@@ -5,12 +5,16 @@
 package com.nuvio.app.controller
 
 import androidx.compose.runtime.Immutable
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 
 /**
  * Standard Windows 11 Xbox controller button layout.
@@ -183,7 +187,57 @@ object ControllerManager {
         _screenContext.value = updater(_screenContext.value)
     }
 
+    /**
+     * Gamepad events arrive on the desktop poll thread, but [ControllerFocusEngine] state
+     * (node map, handler stack, player handler, scrollables) is registered and mutated from
+     * composition on the main thread with no synchronization. Handling events inline on the
+     * poll thread raced those mutations (ConcurrentModificationException, stale player
+     * handler, callbacks and snapshot writes off-main). All pad dispatch is therefore
+     * marshalled to Main -- `immediate` keeps it synchronous when the caller already is on
+     * Main, and FIFO queueing there also unifies handled/unhandled ordering. Cost is at
+     * most one main-loop turn of latency; a slow handler can no longer stall polling.
+     * Lazy so merely touching the flows never requires a Main dispatcher.
+     */
+    private val dispatchScope: CoroutineScope by lazy {
+        CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate).also { scope ->
+            // Analog scroll is a latest-value stream, not a queue: while Main is busy the
+            // StateFlow conflates, so a deflected stick can never build a backlog of stale
+            // scroll events that keep executing after release. The sequence number stops
+            // StateFlow equality dedupe from swallowing a steady deflection.
+            scope.launch {
+                analogEvents.collect { pending ->
+                    if (pending != null) dispatchOnMain(pending.second)
+                }
+            }
+        }
+    }
+
+    private val analogEvents = MutableStateFlow<Pair<Long, ControllerEvent.AnalogScroll>?>(null)
+    private var analogSequence = 0L
+
+    /** At most one auto-repeat Navigate may sit in the Main queue; extras during a stall drop. */
+    private val repeatNavigateQueued = MutableStateFlow(false)
+
     fun dispatchEvent(event: ControllerEvent) {
+        when {
+            event is ControllerEvent.AnalogScroll -> {
+                // Touch the lazy scope first so the collector exists before the first emit.
+                dispatchScope
+                analogEvents.value = ++analogSequence to event
+            }
+            event is ControllerEvent.Navigate && event.isRepeat -> {
+                if (repeatNavigateQueued.compareAndSet(expect = false, update = true)) {
+                    dispatchScope.launch {
+                        repeatNavigateQueued.value = false
+                        dispatchOnMain(event)
+                    }
+                }
+            }
+            else -> dispatchScope.launch { dispatchOnMain(event) }
+        }
+    }
+
+    private fun dispatchOnMain(event: ControllerEvent) {
         val wokeUp = when (event) {
             is ControllerEvent.ButtonReleased -> false
             is ControllerEvent.AnalogScroll -> (event.dx != 0f || event.dy != 0f) && notifyControllerInput()

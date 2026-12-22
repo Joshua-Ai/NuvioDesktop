@@ -28,6 +28,7 @@ import platform.UserNotifications.UNAuthorizationStatusProvisional
 import platform.UserNotifications.UNCalendarNotificationTrigger
 import platform.UserNotifications.UNMutableNotificationContent
 import platform.UserNotifications.UNNotificationRequest
+import platform.UserNotifications.UNTimeIntervalNotificationTrigger
 import platform.UserNotifications.UNUserNotificationCenter
 import platform.posix.fclose
 import platform.posix.fopen
@@ -45,6 +46,8 @@ internal actual object EpisodeReleaseNotificationPlatform {
             socketTimeoutMillis = 15_000
         }
     }
+
+    actual val isSupported: Boolean = true
 
     actual suspend fun notificationsAuthorized(): Boolean = suspendCancellableCoroutine { continuation ->
         UNUserNotificationCenter.currentNotificationCenter().getNotificationSettingsWithCompletionHandler { settings ->
@@ -101,6 +104,19 @@ internal actual object EpisodeReleaseNotificationPlatform {
                 .removePendingNotificationRequestsWithIdentifiers(identifiers)
         }
         NSUserDefaults.standardUserDefaults.removeObjectForKey(ProfileScopedKey.of(scheduledIdsKey))
+    }
+
+    actual suspend fun showTestNotification(request: EpisodeReleaseNotificationRequest) {
+        val notificationRequest = UNNotificationRequest.requestWithIdentifier(
+            identifier = request.requestId,
+            content = buildNotificationContent(request),
+            trigger = UNTimeIntervalNotificationTrigger.triggerWithTimeInterval(
+                timeInterval = 1.0,
+                repeats = false,
+            ),
+        )
+        UNUserNotificationCenter.currentNotificationCenter()
+            .addNotificationRequest(notificationRequest) { _ -> }
     }
 
     private fun trackedScheduledIds(): List<String> =

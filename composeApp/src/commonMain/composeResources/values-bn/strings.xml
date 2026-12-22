@@ -621,14 +621,11 @@
     <string name="detail_tab_trailer">ট্রেলার</string>
     <string name="detail_trailer_category_count">%1$s (%2$d)</string>
     <string name="detail_trailers_title">ট্রেলার</string>
-    <string name="downloads_empty_episodes">কোনো সম্পূর্ণ পর্ব নেই</string>
     <string name="downloads_empty_title">এখনো কোনো ডাউনলোড হয়নি</string>
-    <string name="downloads_episode_count">%1$dটি ডাউনলোড করা পর্ব</string>
     <string name="downloads_open_directory">ডাউনলোড ফোল্ডার খুলুন</string>
     <string name="downloads_open_directory_failed">ডাউনলোড ফোল্ডার খোলা যায়নি</string>
     <string name="downloads_section_active">সক্রিয়</string>
     <string name="downloads_section_movies">সিনেমা</string>
-    <string name="downloads_section_shows">শো</string>
     <string name="downloads_show_downloads">ডাউনলোড দেখান</string>
     <string name="downloads_status_completed">সম্পূর্ণ হয়েছে • %1$s</string>
     <string name="downloads_status_downloading">ডাউনলোড হচ্ছে • %1$s</string>
@@ -1203,7 +1200,7 @@
     <string name="settings_playback_threshold_mode_percentage">শতাংশ</string>
     <string name="settings_playback_threshold_percentage">থ্রেশহোল্ড শতাংশ</string>
     <string name="settings_playback_threshold_percentage_description">কোনো আউটরো টাইমস্ট্যাম্প না থাকলে ফলব্যাক।</string>
-    <string name="settings_playback_threshold_percentage_value">%1$s%</string>
+    <string name="settings_playback_threshold_percentage_value">%1$s%%</string>
     <string name="settings_playback_timeout_instant">তাৎক্ষণিক</string>
     <string name="settings_playback_timeout_seconds">%1$ss</string>
     <string name="settings_playback_timeout_unlimited">সীমাহীন</string>
@@ -1641,7 +1638,7 @@
     <string name="streams_no_direct_link">কোনো সরাসরি স্ট্রিম লিঙ্ক উপলব্ধ নেই</string>
     <string name="streams_no_metadata">কোনো মেটাডেটা উপলব্ধ নেই</string>
     <string name="streams_refresh">স্ট্রিম রিফ্রেশ করুন</string>
-    <string name="streams_resume_from_percent">%1$d% থেকে আবার শুরু করুন</string>
+    <string name="streams_resume_from_percent">%1$d%% থেকে আবার শুরু করুন</string>
     <string name="streams_resume_from_time">%1$s থেকে আবার শুরু করুন</string>
     <string name="streams_size">সাইজ %1$s</string>
     <string name="streams_torrent_not_supported">এই স্ট্রিম টাইপ সমর্থিত নয়</string>
@@ -1668,7 +1665,7 @@
     <string name="updates_download_failed">ডাউনলোড ব্যর্থ</string>
     <string name="updates_download_empty_body">খালি ডাউনলোড বডি</string>
     <string name="updates_download_file_missing">ডাউনলোড করা আপডেট ফাইল অনুপস্থিত।</string>
-    <string name="updates_downloading_progress">ডাউনলোড হচ্ছে %1$d%</string>
+    <string name="updates_downloading_progress">ডাউনলোড হচ্ছে %1$d%%</string>
     <string name="updates_debug_test_complete">ব্যানার পরীক্ষা সম্পূর্ণ</string>
     <string name="updates_debug_test_description">ব্যানার এবং সিমুলেটেড ডাউনলোড অগ্রগতির প্রিভিউ দেখুন।</string>
     <string name="updates_debug_test_title">আপডেট ব্যানার পরীক্ষা করুন</string>
@@ -2286,8 +2283,8 @@
     <string name="player_external_loading_subtitles">অ্যাডন থেকে সাবটাইটেল লোড হচ্ছে…</string>
     <string name="player_external_downloading_subtitles">সাবটাইটেল ডাউনলোড করা হচ্ছে…</string>
     <plurals name="entity_browse_title_count">
-        <item quantity="one">%dটি শিরোনাম</item>
-        <item quantity="other">%dটি শিরোনাম</item>
+        <item quantity="one">%1$dটি শিরোনাম</item>
+        <item quantity="other">%1$dটি শিরোনাম</item>
     </plurals>
     <string name="entity_browse_title_count_one">%1$dটি শিরোনাম</string>
     <string name="entity_browse_title_count_other">%1$dটি শিরোনাম</string>

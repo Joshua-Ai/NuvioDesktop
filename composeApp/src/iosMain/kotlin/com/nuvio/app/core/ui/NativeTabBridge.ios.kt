@@ -12,6 +12,7 @@ private const val nativeTabAccentColorKey = "NuvioNativeTabAccentColor"
 private const val nativeTabTitleHomeKey = "NuvioNativeTabTitleHome"
 private const val nativeTabTitleSearchKey = "NuvioNativeTabTitleSearch"
 private const val nativeTabTitleLibraryKey = "NuvioNativeTabTitleLibrary"
+private const val nativeTabTitleLiveTvKey = "NuvioNativeTabTitleLiveTv"
 private const val nativeTabTitleProfileKey = "NuvioNativeTabTitleProfile"
 private const val nativeProfileNameKey = "NuvioNativeProfileName"
 private const val nativeProfileAvatarColorKey = "NuvioNativeProfileAvatarColor"
@@ -46,11 +47,13 @@ internal actual fun publishNativeTabTitles(
     home: String,
     search: String,
     library: String,
+    liveTv: String,
     profile: String,
 ) {
     publishString(nativeTabTitleHomeKey, home)
     publishString(nativeTabTitleSearchKey, search)
     publishString(nativeTabTitleLibraryKey, library)
+    publishString(nativeTabTitleLiveTvKey, liveTv)
     publishString(nativeTabTitleProfileKey, profile)
     notifyNativeTabChromeChanged()
 }

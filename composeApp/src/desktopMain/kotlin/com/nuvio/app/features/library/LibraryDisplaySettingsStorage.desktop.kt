@@ -13,4 +13,8 @@ internal actual object LibraryDisplaySettingsStorage {
     actual fun savePayload(payload: String) {
         store.putString(ProfileScopedKey.of(payloadKey), payload)
     }
+
+    actual fun removePayload(profileId: Int) {
+        store.remove(ProfileScopedKey.of(payloadKey, profileId))
+    }
 }

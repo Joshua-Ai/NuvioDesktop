@@ -17,5 +17,17 @@ internal val pluginDispatcher: CoroutineDispatcher =
     }.asCoroutineDispatcher()
 
 internal fun QuickJs.configurePluginRuntime() {
-    evaluationTimeoutMillis = PLUGIN_TIMEOUT_MS
+    // Backstop only — PluginRuntime re-arms it to the remaining scrape
+    // budget before every evaluate().
+    evaluationTimeoutMillis = PLUGIN_SCRAPE_TIMEOUT_NORMAL_MS
+    memoryLimit = PLUGIN_MEMORY_LIMIT_BYTES
+}
+
+/**
+ * Interrupt pending JS jobs when the scrape deadline/cancellation fires.
+ * The custom Android AAR has no interruptEvaluation(); requestInterrupt()
+ * is its equivalent.
+ */
+internal fun QuickJs.interruptPluginEvaluation() {
+    runCatching { requestInterrupt() }
 }

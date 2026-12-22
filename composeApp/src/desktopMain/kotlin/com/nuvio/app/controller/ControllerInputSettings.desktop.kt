@@ -9,4 +9,5 @@ internal actual var controllerInputEnabled: Boolean = store.getBoolean("enabled"
     set(value) {
         field = value
         store.putBoolean("enabled", value)
+        DesktopControllerInput.onEnabledChanged(value)
     }

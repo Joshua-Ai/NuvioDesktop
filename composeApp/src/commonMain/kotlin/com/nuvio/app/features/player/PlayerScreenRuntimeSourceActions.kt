@@ -9,6 +9,9 @@ import com.nuvio.app.features.details.MetaVideo
 import com.nuvio.app.features.downloads.DownloadItem
 import com.nuvio.app.features.downloads.DownloadSubtitles
 import com.nuvio.app.features.downloads.DownloadsRepository
+import com.nuvio.app.features.livetv.LiveTvChannel
+import com.nuvio.app.features.livetv.LiveTvRepository
+import com.nuvio.app.features.livetv.toPlaybackStreamItem
 import com.nuvio.app.features.p2p.P2pSettingsRepository
 import com.nuvio.app.features.p2p.P2pStreamingEngine
 import com.nuvio.app.features.servers.ServerPlayback
@@ -24,6 +27,7 @@ import com.nuvio.app.features.watchprogress.buildPlaybackVideoId
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import nuvio.composeapp.generated.resources.Res
+import nuvio.composeapp.generated.resources.live_tv_drm_not_supported_desktop
 import nuvio.composeapp.generated.resources.youtube_resolution_failed
 import org.jetbrains.compose.resources.getString
 
@@ -127,6 +131,7 @@ internal fun PlayerScreenRuntime.openExternalSourceUrl(stream: StreamItem): Bool
     showSourcesPanel = false
     showEpisodesPanel = false
     showChaptersPanel = false
+    showDiscTitlesPanel = false
     controlsVisible = true
     PlayerStreamsRepository.pauseSearchForPlayback()
     return true
@@ -218,7 +223,7 @@ internal fun PlayerScreenRuntime.saveP2pStreamForReuse(
     season: Int?,
     episode: Int?,
 ) {
-    if (!playerSettingsUiState.streamReuseLastLinkEnabled || videoId == null) return
+    if (videoId == null) return
     val infoHash = stream.p2pInfoHash ?: return
     val cacheKey = StreamLinkCacheRepository.contentKey(
         type = contentType ?: parentMetaType,
@@ -297,6 +302,7 @@ internal fun PlayerScreenRuntime.switchToP2pEpisodeStream(
     stream: StreamItem,
     episode: MetaVideo,
     isAutoPlay: Boolean = false,
+    autoSelection: PlayerSourceFallbackTried? = null,
 ) {
     val infoHash = stream.p2pInfoHash ?: return
     if (!P2pSettingsRepository.isVisible) return
@@ -320,8 +326,9 @@ internal fun PlayerScreenRuntime.switchToP2pEpisodeStream(
     )
     externalSubtitles = stream.externalSubtitles
     activeSourceUrl = p2pSentinelUrl(infoHash, stream.p2pFileIdx)
-    // A torrent is never an auto-selected source here, so the episode has nothing to fall back from.
-    restartSourceFallback(activeSourceUrl, autoSelection = null)
+    // Auto-play can pick a torrent for the next episode; the sentinel stays the
+    // active source URL, so the error fallback can match it and move on.
+    restartSourceFallback(activeSourceUrl, autoSelection)
     activeSourceAudioUrl = null
     activeSourceHeaders = emptyMap()
     activeSourceResponseHeaders = emptyMap()
@@ -382,7 +389,7 @@ internal fun PlayerScreenRuntime.switchToSource(
     // A newer engine session has already replaced it; otherwise the source it played is left.
     UsenetPlayback.release(activeSourceUrl)
     val currentVideoId = activeVideoId
-    if (saveForReuse && playerSettingsUiState.streamReuseLastLinkEnabled && currentVideoId != null) {
+    if (saveForReuse && currentVideoId != null) {
         saveDirectStreamForReuse(stream, url, currentVideoId, activeSeasonNumber, activeEpisodeNumber)
     }
     externalSubtitles = stream.externalSubtitles
@@ -470,7 +477,7 @@ internal fun PlayerScreenRuntime.switchToEpisodeStream(
         )
     ) return
     if (isP2pStream(stream)) {
-        switchToP2pEpisodeStream(stream, episode, isAutoPlay)
+        switchToP2pEpisodeStream(stream, episode, isAutoPlay, autoSelection)
         return
     }
     if (openExternalSourceUrl(stream)) return
@@ -483,7 +490,7 @@ internal fun PlayerScreenRuntime.switchToEpisodeStream(
     UsenetPlayback.release(activeSourceUrl)
     val epVideoId = episode.id
     val resume = serverResumeMs?.let { EpisodeResume(positionMs = it, fraction = null) } ?: resolveEpisodeResume(epVideoId, episode)
-    if (saveForReuse && playerSettingsUiState.streamReuseLastLinkEnabled) {
+    if (saveForReuse) {
         saveDirectStreamForReuse(stream, url, epVideoId, episode.season, episode.episode)
     }
     externalSubtitles = stream.externalSubtitles
@@ -630,6 +637,7 @@ internal fun PlayerScreenRuntime.openSourcesPanel() {
     showSourcesPanel = true
     showEpisodesPanel = false
     showChaptersPanel = false
+    showDiscTitlesPanel = false
     controlsVisible = false
 }
 
@@ -642,6 +650,7 @@ internal fun PlayerScreenRuntime.openEpisodesPanel() {
     showEpisodesPanel = true
     showSourcesPanel = false
     showChaptersPanel = false
+    showDiscTitlesPanel = false
     controlsVisible = false
 }
 
@@ -652,6 +661,7 @@ private fun PlayerScreenRuntime.resetEpisodePanelAndNextEpisodeState() {
     showSourcesPanel = false
     showEpisodesPanel = false
     showChaptersPanel = false
+    showDiscTitlesPanel = false
     episodeStreamsPanelState = EpisodeStreamsPanelState()
     cancelNextEpisodeAutoPlay()
     cancelStillWatchingPrompt()
@@ -747,4 +757,127 @@ internal fun PlayerScreenRuntime.saveDirectStreamForReuse(
         streamDescription = stream.streamSubtitle,
         clearKeys = stream.behaviorHints.clearKeys,
     )
+}
+
+internal fun PlayerScreenRuntime.switchToLiveChannel(channel: LiveTvChannel) {
+    scope.launch {
+        // Never fall back to the unresolved channel: a failed Stalker
+        // portal resolution would zap to the raw portal URL (and the old
+        // runCatching also swallowed CancellationException). The error
+        // toast is already shown by prepareForPlayback.
+        val playableChannel = LiveTvRepository.prepareForPlaybackOrNull(channel) ?: run {
+            showLiveChannelsPanel = false
+            controlsVisible = true
+            return@launch
+        }
+        if (playableChannel.drm.isUnsupportedByMpv()) {
+            // Desktop mpv cannot do Widevine / license-server DRM; only local
+            // ClearKey pairs from the playlist are playable.
+            showLiveChannelsPanel = false
+            controlsVisible = true
+            NuvioToastController.show(getString(Res.string.live_tv_drm_not_supported_desktop))
+            return@launch
+        }
+        // Recents/last-watched are recorded by prepareForPlayback itself
+        // (private-viewing gated there); marking again here was redundant.
+        if (playableChannel.streamUrl == activeSourceUrl) {
+            // Same URL, possibly a different channel (shared stream across
+            // playlists): refresh headers/type/stream so ClearKeys and
+            // request headers do not stay stale from the previous channel.
+            activeSourceHeaders = sanitizePlaybackHeaders(playableChannel.headers)
+            activeSourceResponseHeaders = emptyMap()
+            activeStreamType = playableChannel.streamType
+            activeStream = playableChannel.toPlaybackStreamItem()
+            activeProviderName = "Live TV"
+            activeProviderAddonId = "live-tv"
+            activeStreamTitle = playableChannel.name
+            activeStreamSubtitle = playableChannel.group
+            activeVideoId = playableChannel.id
+            showLiveChannelsPanel = false
+            controlsVisible = true
+            return@launch
+        }
+        stopActiveP2pStream()
+        UsenetPlayback.release(activeSourceUrl)
+        externalSubtitles = emptyList()
+        activeSourceUrl = playableChannel.streamUrl
+        // A live channel is never an auto-selected source, so it has nothing to fall back from.
+        restartSourceFallback(playableChannel.streamUrl, autoSelection = null)
+        activeSourceAudioUrl = null
+        activeSourceHeaders = sanitizePlaybackHeaders(playableChannel.headers)
+        activeSourceResponseHeaders = emptyMap()
+        activeStreamType = playableChannel.streamType
+        activeTorrentInfoHash = null
+        activeTorrentFileIdx = null
+        activeTorrentFilename = null
+        activeSourceFilename = null
+        activeTorrentTrackers = emptyList()
+        activeSourceIdentityKey = "url:${playableChannel.streamUrl}"
+        activeStreamTitle = playableChannel.name
+        activeStreamSubtitle = playableChannel.group
+        activeStreamFilename = sourceFilenameFromUrl(playableChannel.streamUrl)
+        activeProviderName = "Live TV"
+        activeProviderAddonId = "live-tv"
+        // Carries the playlist ClearKey pairs into the mpv ClearKey path.
+        activeStream = playableChannel.toPlaybackStreamItem()
+        currentStreamBingeGroup = null
+        activeSubtitleExtras = null
+        currentStreamFilename = null
+        currentStreamInfoHash = null
+        activeSeasonNumber = null
+        activeEpisodeNumber = null
+        activeEpisodeTitle = null
+        activeEpisodeThumbnail = null
+        activeVideoId = playableChannel.id
+        activeInitialPositionMs = 0L
+        activeInitialProgressFraction = null
+        initialSeekApplied = true
+        showSourcesPanel = false
+        showEpisodesPanel = false
+        showLiveChannelsPanel = false
+        controlsVisible = true
+        initialLoadCompleted = false
+        playbackSnapshot = playbackSnapshot.copy(
+            isLoading = true,
+            videoWidth = 0,
+            videoHeight = 0,
+        )
+        errorMessage = null
+        shouldPlay = true
+    }
+}
+
+/**
+ * Applies an HLS quality choice: [qualityId] null = Auto (recommended variant,
+ * capped in performance mode), otherwise a variant id. Switching reloads the
+ * surface from the variant's temporary playlist at the current position
+ * (Live TV: at the live edge, with no position restore). Auto with no
+ * explicit pick keeps playing the master playlist unless [forceVariant]
+ * (performance cap, VOD only) so mpv can adapt freely.
+ */
+internal fun PlayerScreenRuntime.selectPlayerQuality(qualityId: String?, forceVariant: Boolean = false) {
+    selectedPlayerQualityId = qualityId.takeUnless { it == PlayerQualityAutoId }
+    showQualityPanel = false
+    val targetUrl = when {
+        selectedPlayerQualityId != null -> playerQualityState.playbackUrlFor(selectedPlayerQualityId)
+        forceVariant && !isLiveTvPlayback -> playerQualityState.playbackUrlFor(null)
+        else -> null
+    }
+    if (targetUrl == qualityPlaybackUrl) return
+    if (isLiveTvPlayback) {
+        // Live edge: never restore a position into the reloaded variant —
+        // mpv's live time-pos does not map onto the variant playlist's
+        // window, and seeking would drop the viewer behind (or past) the
+        // edge. Reloading with no initial position rejoins at the edge.
+        activeInitialPositionMs = 0L
+        activeInitialProgressFraction = null
+    } else if (initialSeekApplied) {
+        activeInitialPositionMs = playbackSnapshot.itemPositionMs.coerceAtLeast(0L)
+        activeInitialProgressFraction = null
+    }
+    qualityPlaybackUrl = targetUrl
+    initialLoadCompleted = false
+    errorMessage = null
+    shouldPlay = true
+    controlsVisible = true
 }

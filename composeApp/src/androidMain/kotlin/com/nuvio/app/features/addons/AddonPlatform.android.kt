@@ -8,6 +8,8 @@ import com.nuvio.app.core.network.API_RESPONSE_MAX_BYTES
 import com.nuvio.app.core.network.IPv4FirstDns
 import com.nuvio.app.core.network.NetworkErrorInterceptor
 import kotlinx.coroutines.CancellationException
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.runBlocking
@@ -18,6 +20,8 @@ import nuvio.composeapp.generated.resources.network_empty_response_body
 import nuvio.composeapp.generated.resources.network_request_failed_http
 import org.jetbrains.compose.resources.getString
 import okhttp3.Cache
+import okhttp3.Interceptor
+import okhttp3.Response
 import okhttp3.ResponseBody
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -34,6 +38,8 @@ actual object AddonStorage {
     private const val preferencesName = "nuvio_addons"
     private const val addonUrlsKey = "installed_manifest_urls"
     private const val addonEnabledStatesKey = "installed_manifest_enabled_states"
+    private const val cachedManifestsKey = "cached_manifests"
+    private val json = Json { ignoreUnknownKeys = true }
 
     private var preferences: SharedPreferences? = null
 
@@ -74,6 +80,19 @@ actual object AddonStorage {
             ?.putString("${addonEnabledStatesKey}_$profileId", payload)
             ?.apply()
     }
+
+    actual fun loadCachedManifests(profileId: Int): Map<String, String> =
+        preferences
+            ?.getString("${cachedManifestsKey}_$profileId", null)
+            ?.let { payload -> runCatching { json.decodeFromString<Map<String, String>>(payload) }.getOrNull() }
+            ?: emptyMap()
+
+    actual fun saveCachedManifests(profileId: Int, manifests: Map<String, String>) {
+        preferences
+            ?.edit()
+            ?.putString("${cachedManifestsKey}_$profileId", json.encodeToString(manifests))
+            ?.apply()
+    }
 }
 
 private fun parseEnabledStateLine(line: String): Pair<String, Boolean>? {
@@ -103,14 +122,75 @@ internal object AddonHttpClientProvider {
     fun get(): OkHttpClient = client
 }
 
+/**
+ * Manual redirect following (security S5): OkHttp's built-in follower
+ * resends Cookie/Referer/custom headers cross-host (it strips only
+ * Authorization) and, with followSslRedirects, in cleartext on an
+ * https -> http downgrade. Here downgrades are returned unfollowed,
+ * http -> https upgrades are followed, and a cross-origin hop keeps only
+ * a small non-credential header allowlist. Clients using this must set
+ * followRedirects(false)/followSslRedirects(false) so hops are visible
+ * here instead of inside OkHttp.
+ */
+internal object SafeRedirectInterceptor : Interceptor {
+    private val redirectCodes = setOf(301, 302, 303, 307, 308)
+    private val crossOriginKeepHeaders = setOf(
+        "accept", "accept-language", "user-agent", "range", "content-type",
+    )
+    private const val MAX_REDIRECTS = 10
+
+    override fun intercept(chain: Interceptor.Chain): Response {
+        var request = chain.request()
+        var response = chain.proceed(request)
+        var redirects = 0
+        while (response.code in redirectCodes) {
+            val location = response.header("Location") ?: break
+            val target = request.url.resolve(location) ?: break
+            // Never follow a downgrade: credentials/custom headers would
+            // be resent in cleartext.
+            if (request.url.scheme == "https" && target.scheme == "http") break
+            if (++redirects > MAX_REDIRECTS) break
+            val toGet = response.code == 303 ||
+                ((response.code == 301 || response.code == 302) && request.method == "POST")
+            // A one-shot body cannot be resent on 307/308.
+            if (!toGet && request.body?.isOneShot() == true) break
+            response.close()
+            val builder = request.newBuilder().url(target)
+            // Same-host http -> https upgrade keeps headers (they were
+            // already sent to that host); any host change, or a port
+            // change within a scheme, strips to the allowlist.
+            val crossOrigin = target.host != request.url.host ||
+                (target.scheme == request.url.scheme && target.port != request.url.port)
+            if (crossOrigin) {
+                request.headers.names().forEach { name ->
+                    if (name.lowercase() !in crossOriginKeepHeaders) {
+                        builder.removeHeader(name)
+                    }
+                }
+            }
+            if (toGet) {
+                builder.method("GET", null)
+                builder.removeHeader("Content-Length")
+                builder.removeHeader("Content-Type")
+            }
+            request = builder.build()
+            response = chain.proceed(request)
+        }
+        return response
+    }
+}
+
 private fun buildAddonHttpClient(cache: Cache? = null): OkHttpClient =
     OkHttpClient.Builder()
         .dns(IPv4FirstDns())
         .connectTimeout(60, TimeUnit.SECONDS)
         .readTimeout(60, TimeUnit.SECONDS)
         .writeTimeout(60, TimeUnit.SECONDS)
-        .followRedirects(true)
-        .followSslRedirects(true)
+        // SafeRedirectInterceptor follows redirects manually (no
+        // https -> http downgrade, no credential headers cross-origin).
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .addInterceptor(SafeRedirectInterceptor)
         .addInterceptor { chain ->
             val request = chain.request()
             if (request.header("User-Agent") == null) {
@@ -145,7 +225,7 @@ private data class LimitedReadResult(
 
 private fun requestAllowsBody(method: String): Boolean =
     when (method.uppercase()) {
-        "POST", "PUT", "PATCH", "DELETE" -> true
+        "POST", "PUT", "PATCH", "DELETE", "PROPFIND" -> true
         else -> false
     }
 
@@ -307,6 +387,8 @@ actual suspend fun httpRequestRaw(
             AddonHttpClientProvider.get().newBuilder()
                 .followRedirects(false)
                 .followSslRedirects(false)
+                // Raw callers pin redirects themselves (WebDAV origin checks).
+                .apply { interceptors().removeAll { it === SafeRedirectInterceptor } }
                 .build()
         }
 

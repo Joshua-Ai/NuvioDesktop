@@ -87,6 +87,7 @@ fun SubtitleModal(
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
     supportsAssStyleCustomization: Boolean = false,
+    onSyncByEarClick: () -> Unit = {},
 ) {
     val effectiveSelectedAddonSubtitle = selectedAddonSubtitle
         ?: addonSubtitles.findSelectedAddon(selectedAddonSubtitleId)
@@ -312,6 +313,7 @@ fun SubtitleModal(
                                     onSubtitleDelayChanged = onSubtitleDelayChanged,
                                     onSubtitleDelayReset = onSubtitleDelayReset,
                                     onAutoSyncCapture = onAutoSyncCapture,
+                                    onSyncByEarClick = onSyncByEarClick,
                                     onAutoSyncCueSelected = onAutoSyncCueSelected,
                                     onAutoSyncReload = onAutoSyncReload,
                                 )

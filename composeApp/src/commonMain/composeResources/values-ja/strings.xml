@@ -629,14 +629,11 @@
     <string name="detail_tab_trailer">予告編</string>
     <string name="detail_trailer_category_count">%1$s (%2$d)</string>
     <string name="detail_trailers_title">予告編</string>
-    <string name="downloads_empty_episodes">完了したエピソードがありません</string>
     <string name="downloads_empty_title">ダウンロードがありません</string>
-    <string name="downloads_episode_count">%1$d 件のエピソードをダウンロード済み</string>
     <string name="downloads_open_directory">ダウンロードフォルダーを開く</string>
     <string name="downloads_open_directory_failed">ダウンロードフォルダーを開けませんでした</string>
     <string name="downloads_section_active">ダウンロード中</string>
     <string name="downloads_section_movies">映画</string>
-    <string name="downloads_section_shows">シリーズ</string>
     <string name="downloads_show_downloads">ダウンロードを表示</string>
     <string name="downloads_status_completed">完了 • %1$s</string>
     <string name="downloads_status_downloading">ダウンロード中 • %1$s</string>
@@ -1237,7 +1234,7 @@
     <string name="settings_playback_threshold_mode_percentage">パーセンテージ</string>
     <string name="settings_playback_threshold_percentage">しきい値（%）</string>
     <string name="settings_playback_threshold_percentage_description">アウトロのタイムスタンプがない場合のフォールバック。</string>
-    <string name="settings_playback_threshold_percentage_value">%1$s%</string>
+    <string name="settings_playback_threshold_percentage_value">%1$s%%</string>
     <string name="settings_playback_timeout_instant">即時</string>
     <string name="settings_playback_timeout_seconds">%1$s 秒</string>
     <string name="settings_playback_timeout_unlimited">無制限</string>
@@ -1723,7 +1720,7 @@
     <string name="streams_no_direct_link">直接のストリームリンクがありません</string>
     <string name="streams_no_metadata">メタデータがありません</string>
     <string name="streams_refresh">ストリームを更新</string>
-    <string name="streams_resume_from_percent">%1$d% から再開</string>
+    <string name="streams_resume_from_percent">%1$d%% から再開</string>
     <string name="streams_resume_from_time">%1$s から再開</string>
     <string name="streams_size">%1$s</string>
     <string name="streams_torrent_not_supported">このストリームタイプはサポートされていません</string>
@@ -1750,7 +1747,7 @@
     <string name="updates_download_failed">ダウンロードに失敗しました</string>
     <string name="updates_download_empty_body">ダウンロードボディが空です</string>
     <string name="updates_download_file_missing">ダウンロードした更新ファイルが見つかりません。</string>
-    <string name="updates_downloading_progress">ダウンロード中 %1$d%</string>
+    <string name="updates_downloading_progress">ダウンロード中 %1$d%%</string>
     <string name="updates_debug_test_complete">バナーのテストが完了しました</string>
     <string name="updates_debug_test_description">バナーと模擬ダウンロード進捗をプレビューします。</string>
     <string name="updates_debug_test_title">アップデートバナーをテスト</string>
@@ -2407,8 +2404,8 @@
     <string name="player_external_loading_subtitles">アドオンから字幕を読み込み中…</string>
     <string name="player_external_downloading_subtitles">字幕をダウンロード中...</string>
     <plurals name="entity_browse_title_count">
-        <item quantity="one">%d 作品</item>
-        <item quantity="other">%d 作品</item>
+        <item quantity="one">%1$d 作品</item>
+        <item quantity="other">%1$d 作品</item>
     </plurals>
     <string name="settings_playback_auto_skip_segments">自動スキップ</string>
     <string name="settings_playback_auto_skip_none">なし</string>

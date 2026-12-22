@@ -67,14 +67,36 @@ class ThemeSettingsRepositoryTest {
     }
 
     @Test
-    fun savingAGradientWithoutMembershipStoresOnlyItsMainColor() {
-        ThemeSettingsRepository.setCustomTheme(CustomThemeColors(0x112233, 0x445566, 0x778899))
-        val expected = CustomThemeColors.solid(0x445566)
+    fun savingAGradientWithoutMembershipKeepsStoredGradientButDisplaysSolid() {
+        val gradient = CustomThemeColors(0x112233, 0x445566, 0x778899)
+        ThemeSettingsRepository.setCustomTheme(gradient)
 
         assertEquals(AppTheme.CUSTOM, ThemeSettingsRepository.selectedTheme.value)
-        assertEquals(expected, ThemeSettingsRepository.customThemeColors.value)
-        assertEquals(expected, ThemeSettingsRepository.customThemePreference.value)
-        assertEquals(expected.encode(), ThemeSettingsStorage.loadCustomThemeColors())
+        // Effective colours resolve to solid without membership, but the
+        // stored preference keeps the gradient for when membership returns.
+        assertEquals(CustomThemeColors.solid(0x445566), ThemeSettingsRepository.customThemeColors.value)
+        assertEquals(gradient, ThemeSettingsRepository.customThemePreference.value)
+        assertEquals(gradient.encode(), ThemeSettingsStorage.loadCustomThemeColors())
+    }
+
+    @Test
+    fun navBarDefaultIconColorDraftPersistsOnSaveAndSurvivesSyncReplace() {
+        ThemeSettingsRepository.ensureLoaded()
+        assertEquals(false, ThemeSettingsRepository.navBarDefaultIconColorEnabled.value)
+        assertEquals(0x969CA3, ThemeSettingsRepository.navBarDefaultIconColor.value)
+
+        ThemeSettingsRepository.setNavBarDefaultIconColorEnabled(true)
+        ThemeSettingsRepository.updateNavBarDefaultIconColor(0xF141F5)
+        assertEquals(null, ThemeSettingsStorage.loadNavBarDefaultIconColor())
+
+        ThemeSettingsRepository.saveNavBarDefaultIconColorSettings()
+        assertEquals("#F141F5", ThemeSettingsStorage.loadNavBarDefaultIconColor())
+
+        // Device-local: a sync payload replace must not wipe it.
+        ThemeSettingsStorage.replaceFromSyncPayload(kotlinx.serialization.json.buildJsonObject {})
+        ThemeSettingsRepository.onProfileChanged()
+        assertEquals(true, ThemeSettingsRepository.navBarDefaultIconColorEnabled.value)
+        assertEquals(0xF141F5, ThemeSettingsRepository.navBarDefaultIconColor.value)
     }
 
     @Test

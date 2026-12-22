@@ -26,6 +26,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import com.nuvio.app.features.shuffle.ShuffleBadge
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
@@ -33,6 +34,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -68,6 +70,9 @@ import com.nuvio.app.core.ui.rememberPosterCardStyleUiState
 import com.nuvio.app.features.cloud.CloudLibraryContentType
 import com.nuvio.app.features.cloud.cloudLibraryDisplayArtworkUrl
 import com.nuvio.app.features.tracking.WatchProgressSource
+import com.nuvio.app.features.settings.PerformanceSettingsRepository
+import com.nuvio.app.features.watchprogress.ContinueWatchingCardDisplay
+import com.nuvio.app.features.watchprogress.ContinueWatchingCardDisplayRepository
 import com.nuvio.app.features.watchprogress.ContinueWatchingItem
 import com.nuvio.app.features.watchprogress.ContinueWatchingSectionStyle
 import com.nuvio.app.features.watchprogress.WatchProgressCompletionPercentThreshold
@@ -345,6 +350,13 @@ private fun HomeContinueWatchingSectionContent(
     onItemLongPress: ((ContinueWatchingItem) -> Unit)?,
     disintegrationRequest: DisintegrationRequest<String>?,
 ) {
+    // Collected once for the whole row instead of once per visible card.
+    val cardDisplay by ContinueWatchingCardDisplayRepository.uiState.collectAsStateWithLifecycle()
+    LaunchedEffect(Unit) { ContinueWatchingCardDisplayRepository.ensureLoaded() }
+    val performanceModeEnabled by remember {
+        PerformanceSettingsRepository.ensureLoaded()
+        PerformanceSettingsRepository.effectiveEnabled
+    }.collectAsStateWithLifecycle()
     key(dataSourceKey) {
         val disintegration = remember {
             ScopedDisintegrationTracker<WatchProgressSource, String, ContinueWatchingItem>(
@@ -361,7 +373,9 @@ private fun HomeContinueWatchingSectionContent(
             rowContentPadding = PaddingValues(horizontal = sectionPadding),
             itemSpacing = layout.itemGap,
             key = { entry -> entry.key },
-            animatePlacement = true,
+            // Placement animation reshuffles the row on every progressive
+            // Next-Up publish; performance mode keeps the row still.
+            animatePlacement = !performanceModeEnabled,
             state = listState,
         ) { entry ->
             val item = entry.item
@@ -376,6 +390,8 @@ private fun HomeContinueWatchingSectionContent(
                         item = item,
                         useEpisodeThumbnails = useEpisodeThumbnails,
                         blurNextUp = blurNextUp,
+                        cardDisplay = cardDisplay,
+                        performanceModeEnabled = performanceModeEnabled,
                         onClick = onClick,
                         onLongClick = onLongClick,
                     )
@@ -384,6 +400,7 @@ private fun HomeContinueWatchingSectionContent(
                         layout = layout,
                         useEpisodeThumbnails = useEpisodeThumbnails,
                         blurNextUp = blurNextUp,
+                        performanceModeEnabled = performanceModeEnabled,
                         onClick = onClick,
                         onLongClick = onLongClick,
                     )
@@ -392,6 +409,8 @@ private fun HomeContinueWatchingSectionContent(
                         layout = layout,
                         useEpisodeThumbnails = useEpisodeThumbnails,
                         blurNextUp = blurNextUp,
+                        cardDisplay = cardDisplay,
+                        performanceModeEnabled = performanceModeEnabled,
                         onClick = onClick,
                         onLongClick = onLongClick,
                     )
@@ -680,6 +699,8 @@ private fun ContinueWatchingCard(
     item: ContinueWatchingItem,
     useEpisodeThumbnails: Boolean,
     blurNextUp: Boolean,
+    cardDisplay: ContinueWatchingCardDisplay,
+    performanceModeEnabled: Boolean,
     onClick: (() -> Unit)?,
     onLongClick: (() -> Unit)?,
 ) {
@@ -718,6 +739,7 @@ private fun ContinueWatchingCard(
     val badgeText = continueWatchingCardBadgeText(item = item, airDateText = airDateText)
     val backgroundColor = MaterialTheme.colorScheme.background
     val badgeBackground = continueWatchingBadgeBackground(item)
+    val showCardText = cardDisplay.showTitle
 
     Box(
         modifier = Modifier
@@ -748,7 +770,7 @@ private fun ContinueWatchingCard(
                 contentDescription = item.title,
                 modifier = Modifier
                     .fillMaxSize()
-                    .then(if (shouldBlurArtwork) Modifier.blur(18.dp) else Modifier)
+                    .continueWatchingArtworkBlur(shouldBlurArtwork, performanceModeEnabled)
                     .drawWithCache {
                         val startY = size.height * 0.45f
                         val gradient = Brush.verticalGradient(
@@ -764,6 +786,7 @@ private fun ContinueWatchingCard(
                         val rectSize = Size(size.width + 4f, (size.height - startY) + 4f)
                         onDrawWithContent {
                             drawContent()
+                            if (!showCardText) return@onDrawWithContent
                             drawRect(
                                 brush = gradient,
                                 topLeft = rectTopLeft,
@@ -772,11 +795,15 @@ private fun ContinueWatchingCard(
                         }
                     },
                 contentScale = ContentScale.Crop,
+                // Card cap like the other CW styles: bounds decode when the
+                // card-size setting / display scaling makes this landscape
+                // card large (Auto would decode at full layout size).
+                desktopImageScaling = NuvioDesktopImageScaling.Card,
                 desktopAnimation = rememberAnimatedArtworkAnimation(),
             )
         }
         if (item.shufflePlayback) ShuffleBadge(Modifier.align(Alignment.TopStart).padding(8.dp))
-        Column(
+        if (showCardText) Column(
             modifier = Modifier
                 .align(Alignment.BottomStart)
                 .padding(cardMetrics.contentPadding),
@@ -817,7 +844,7 @@ private fun ContinueWatchingCard(
                 )
             }
         }
-        Box(
+        if (cardDisplay.showStatusBadge) Box(
             modifier = Modifier
                 .align(Alignment.TopEnd)
                 .padding(cardMetrics.badgeInset)
@@ -905,6 +932,7 @@ private fun ContinueWatchingWideCard(
     layout: ContinueWatchingLayout,
     useEpisodeThumbnails: Boolean,
     blurNextUp: Boolean,
+    performanceModeEnabled: Boolean,
     onClick: (() -> Unit)?,
     onLongClick: (() -> Unit)?,
 ) {
@@ -938,6 +966,7 @@ private fun ContinueWatchingWideCard(
             imageUrl = artworkUrl,
             width = layout.widePosterStripWidth,
             blurred = shouldBlurArtwork,
+            performanceModeEnabled = performanceModeEnabled,
             fallbackUrl = item.fallbackUrlForArtwork(artworkUrl),
             contentScale = if (item.isCloudLibraryItem()) ContentScale.Fit else ContentScale.Crop,
             modifier = Modifier.fillMaxHeight(),
@@ -1044,11 +1073,14 @@ private fun ContinueWatchingPosterCard(
     layout: ContinueWatchingLayout,
     useEpisodeThumbnails: Boolean,
     blurNextUp: Boolean,
+    cardDisplay: ContinueWatchingCardDisplay,
+    performanceModeEnabled: Boolean,
     onClick: (() -> Unit)?,
     onLongClick: (() -> Unit)?,
 ) {
     val cornerRadius = rememberPosterCardStyleUiState().cornerRadiusDp.dp
     val imageUrl = item.continueWatchingPosterArtworkUrl(useEpisodeThumbnails)
+    val showStatusBadge = cardDisplay.showStatusBadge
     Column(
         modifier = Modifier
             .desktopPosterHoverScale()
@@ -1090,14 +1122,14 @@ private fun ContinueWatchingPosterCard(
                     contentDescription = item.title,
                     modifier = Modifier
                         .fillMaxSize()
-                        .then(if (shouldBlurArtwork) Modifier.blur(18.dp) else Modifier),
+                        .continueWatchingArtworkBlur(shouldBlurArtwork, performanceModeEnabled),
                     contentScale = if (item.isCloudLibraryItem()) ContentScale.Fit else ContentScale.Crop,
                     desktopImageScaling = NuvioDesktopImageScaling.Card,
                     desktopAnimation = rememberAnimatedArtworkAnimation(),
                 )
             }
             if (item.shufflePlayback) ShuffleBadge(Modifier.align(Alignment.TopStart).padding(8.dp))
-            if (item.progressFraction <= 0f && item.seasonNumber != null && item.episodeNumber != null) {
+            if (showStatusBadge && item.progressFraction <= 0f && item.seasonNumber != null && item.episodeNumber != null) {
                 Box(
                     modifier = Modifier
                         .align(Alignment.TopEnd)
@@ -1184,11 +1216,29 @@ private fun ContinueWatchingPosterCard(
     }
 }
 
+/**
+ * Spoiler blur for unwatched-episode artwork. A live blur per card is
+ * expensive on low-end GPUs, so performance mode substitutes a dark scrim:
+ * the artwork stays obscured at a fraction of the rendering cost.
+ */
+private fun Modifier.continueWatchingArtworkBlur(
+    blurred: Boolean,
+    performanceModeEnabled: Boolean,
+): Modifier = when {
+    !blurred -> this
+    performanceModeEnabled -> drawWithContent {
+        drawContent()
+        drawRect(Color.Black.copy(alpha = 0.75f))
+    }
+    else -> blur(18.dp)
+}
+
 @Composable
 private fun ArtworkPanel(
     imageUrl: String?,
     width: Dp,
     blurred: Boolean = false,
+    performanceModeEnabled: Boolean = false,
     fallbackUrl: String? = null,
     contentScale: ContentScale = ContentScale.Crop,
     modifier: Modifier = Modifier,
@@ -1208,7 +1258,7 @@ private fun ArtworkPanel(
                 contentDescription = null,
                 modifier = Modifier
                     .fillMaxSize()
-                    .then(if (blurred) Modifier.blur(18.dp) else Modifier),
+                    .continueWatchingArtworkBlur(blurred, performanceModeEnabled),
                 contentScale = contentScale,
                 desktopImageScaling = NuvioDesktopImageScaling.Card,
                 desktopAnimation = rememberAnimatedArtworkAnimation(),

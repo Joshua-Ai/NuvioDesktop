@@ -183,7 +183,8 @@ class DebridFileSelectorTest {
         )
 
         assertEquals(2, TorboxFileSelector().selectFile(files, resolve(filename = "Season 2\\Episode 02.mkv"), null, null)?.id)
-        assertNull(TorboxFileSelector().selectFile(files, resolve(filename = "Episode 02.mkv", fileIdx = 0), null, null))
+        // Ambiguous basename: fileIdx inside the match pool disambiguates (D10).
+        assertEquals(1, TorboxFileSelector().selectFile(files, resolve(filename = "Episode 02.mkv", fileIdx = 0), null, null)?.id)
     }
 
     @Test
@@ -194,7 +195,8 @@ class DebridFileSelectorTest {
         )
 
         assertEquals(2, TorboxFileSelector().selectFile(files, resolve(filename = "Attack On Titan - 02.mkv"), null, null)?.id)
-        assertNull(TorboxFileSelector().selectFile(files, resolve(filename = "ATTACK ON TITAN - 02.MKV"), null, null))
+        // Ambiguous case-insensitive match: largest among the matches (D10).
+        assertEquals(1, TorboxFileSelector().selectFile(files, resolve(filename = "ATTACK ON TITAN - 02.MKV"), null, null)?.id)
         assertEquals(2, TorboxFileSelector().selectFile(files.takeLast(1), resolve(filename = "ATTACK ON TITAN - 02.MKV"), null, null)?.id)
     }
 
@@ -211,7 +213,7 @@ class DebridFileSelectorTest {
     }
 
     @Test
-    fun `missing or ambiguous episodes do not fall back to another file`() {
+    fun `missing episodes do not fall back to another file and ambiguous ones take the largest match`() {
         val files = listOf(
             TorboxTorrentFileDto(id = 1, name = "Show.S01E01.mkv", size = 900),
             TorboxTorrentFileDto(id = 2, name = "Show.S01E02.720p.mkv", size = 200),
@@ -219,7 +221,7 @@ class DebridFileSelectorTest {
         )
 
         assertNull(TorboxFileSelector().selectFile(files, resolve(), 1, 3))
-        assertNull(TorboxFileSelector().selectFile(files, resolve(), 1, 2))
+        assertEquals(3, TorboxFileSelector().selectFile(files, resolve(), 1, 2)?.id)
         assertNull(TorboxFileSelector().selectFile(files, resolve(filename = "missing.mkv", fileIdx = 0), null, null))
     }
 

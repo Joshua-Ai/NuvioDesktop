@@ -4,6 +4,7 @@
 #include <windows.h>
 #include <windowsx.h>
 #include <d3d11.h>
+#include <dxgi.h>
 #include <dwmapi.h>
 #include <shlobj.h>
 #include <wrl.h>
@@ -13,11 +14,13 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <climits>
 #include <clocale>
 #include <cmath>
 #include <condition_variable>
 #include <cctype>
 #include <cstdint>
+#include <cstdlib>
 #include <cstdio>
 #include <cwctype>
 #include <deque>
@@ -52,7 +55,14 @@ typedef enum mpv_event_id {
     MPV_EVENT_LOG_MESSAGE = 2,
     MPV_EVENT_END_FILE = 7,
     MPV_EVENT_VIDEO_RECONFIG = 17,
+    MPV_EVENT_PROPERTY_CHANGE = 22,
 } mpv_event_id;
+
+typedef struct mpv_event_property {
+    const char *name;
+    mpv_format format;
+    void *data;
+} mpv_event_property;
 
 typedef enum mpv_end_file_reason {
     MPV_END_FILE_REASON_ERROR = 4,
@@ -82,7 +92,26 @@ namespace {
 
 HMODULE gModule = nullptr;
 constexpr UINT WM_NUVIO_TASK = WM_APP + 0x4E50;
+// Reveal input captured by the low-level hooks installed while the controls
+// WebView is hidden (chrome auto-hidden during playback). wParam: 0 = mouse,
+// 1 = key down, 2 = key up; lParam carries the virtual-key code for keys.
+constexpr UINT WM_NUVIO_REVEAL = WM_APP + 0x4E51;
 constexpr UINT_PTR NUVIO_TIMER_ID = 0x4E50;
+
+// mpv_observe_property reply_userdata ids. Property changes replace the old
+// unconditional 500 ms track-list rebuild / state re-read: steady playback
+// produces no property events, so the bridge does no per-tick mpv work at all
+// while the chrome is hidden.
+constexpr uint64_t kObserveTrackList = 1;
+constexpr uint64_t kObserveAudioTrackId = 2;
+constexpr uint64_t kObserveSubtitleTrackId = 3;
+constexpr uint64_t kObserveSubtitleCodec = 4;
+constexpr uint64_t kObservePause = 5;
+constexpr uint64_t kObservePausedForCache = 6;
+constexpr uint64_t kObserveEofReached = 7;
+constexpr uint64_t kObserveCoreIdle = 8;
+constexpr uint64_t kObserveVolume = 9;
+constexpr uint64_t kObserveDuration = 10;
 constexpr int MPV_LOG_LEVEL_ERROR = 20;
 
 // Caps on waiting for the player's own UI thread during teardown. Exceeding these means that
@@ -90,6 +119,53 @@ constexpr int MPV_LOG_LEVEL_ERROR = 20;
 constexpr UINT kUiTaskTimeoutMs = 2000;
 constexpr UINT kShutdownJoinTimeoutMs = 3000;
 constexpr double kMaxVolumePercent = 200.0;
+
+// --- Playback input hardening (security S6, last mile before mpv) ---
+// Header lines and the source URL ultimately come from addon/playlist
+// content. Kotlin sanitizes, but the bridge re-checks so a CRLF-bearing
+// header value can never inject extra HTTP headers, and exotic mpv
+// schemes (edl:, concat:, avdevice:, lavf:) can never reach loadfile.
+bool isSafePlaybackHeaderLine(const std::string &line) {
+    size_t colon = line.find(':');
+    if (colon == std::string::npos || colon == 0 || colon > 128) return false;
+    for (size_t i = 0; i < colon; i++) {
+        unsigned char c = (unsigned char)line[i];
+        bool token = std::isalnum(c) || std::string("!#$%&'*+-.^_`|~").find((char)c) != std::string::npos;
+        if (!token) return false;
+    }
+    std::string name = line.substr(0, colon);
+    for (char &c : name) c = (char)std::tolower((unsigned char)c);
+    if (name == "host" || name == "content-length" || name == "connection" ||
+        name == "transfer-encoding" || name == "range") {
+        return false;
+    }
+    for (size_t i = colon + 1; i < line.size(); i++) {
+        unsigned char c = (unsigned char)line[i];
+        if (c < 0x20 || c == 0x7f) return false; // CR/LF/control injection
+    }
+    return line.size() <= 8192;
+}
+
+bool isAllowedPlaybackSource(const std::string &url) {
+    if (url.empty() || url.size() > 16384) return false;
+    for (unsigned char c : url) {
+        if (c < 0x20 || c == 0x7f) return false;
+    }
+    size_t schemeEnd = url.find("://");
+    if (schemeEnd == std::string::npos) {
+        // Local path (downloaded file) or drive-letter path; a bare
+        // "scheme:" prefix (edl:, concat:) has no "//" and is rejected.
+        size_t colon = url.find(':');
+        if (colon == std::string::npos) return true;
+        return colon == 1 && std::isalpha((unsigned char)url[0]);
+    }
+    std::string scheme = url.substr(0, schemeEnd);
+    for (char &c : scheme) c = (char)std::tolower((unsigned char)c);
+    return scheme == "http" || scheme == "https" || scheme == "rtsp" ||
+        scheme == "rtsps" || scheme == "rtmp" || scheme == "rtmps" ||
+        scheme == "udp" || scheme == "rtp" || scheme == "file";
+}
+
 
 const wchar_t *kMessageWindowClass = L"NuvioPlayerBridgeMessageWindow";
 const wchar_t *kContainerWindowClass = L"NuvioPlayerBridgeContainerWindow";
@@ -187,7 +263,9 @@ bool setDisplaySleepInhibited(bool inhibited) {
 }
 
 std::wstring toWide(const std::string &value) {
-    if (value.empty()) return std::wstring();
+    // MultiByteToWideChar takes int lengths; refuse absurd inputs instead
+    // of truncating the cast.
+    if (value.empty() || value.size() > (size_t)INT_MAX) return std::wstring();
     int size = MultiByteToWideChar(CP_UTF8, 0, value.data(), (int)value.size(), nullptr, 0);
     if (size <= 0) return std::wstring();
     std::wstring result((size_t)size, L'\0');
@@ -196,7 +274,7 @@ std::wstring toWide(const std::string &value) {
 }
 
 std::string toUtf8(const std::wstring &value) {
-    if (value.empty()) return std::string();
+    if (value.empty() || value.size() > (size_t)INT_MAX) return std::string();
     int size = WideCharToMultiByte(CP_UTF8, 0, value.data(), (int)value.size(), nullptr, 0, nullptr, nullptr);
     if (size <= 0) return std::string();
     std::string result((size_t)size, '\0');
@@ -204,11 +282,20 @@ std::string toUtf8(const std::wstring &value) {
     return result;
 }
 
+// Real UTF-8 via UTF-16 (GetStringChars), NOT GetStringUTFChars: that
+// returns Modified UTF-8 (CESU-8), where non-BMP characters (emoji in a
+// cache/subtitle path) become invalid surrogate-pair encodings mpv
+// rejects or mangles. Matches the Linux/macOS bridges.
 std::string jstringToUtf8(JNIEnv *env, jstring value) {
-    if (!value) return std::string();
+    if (!env || !value) return std::string();
     jsize length = env->GetStringLength(value);
+    if (length <= 0) return std::string();
     const jchar *chars = env->GetStringChars(value, nullptr);
-    if (!chars) return std::string();
+    if (!chars) {
+        // Pending OOM from the JNI call must not leak into later JNI use.
+        if (env->ExceptionCheck()) env->ExceptionClear();
+        return std::string();
+    }
     std::wstring wide(reinterpret_cast<const wchar_t *>(chars), (size_t)length);
     env->ReleaseStringChars(value, chars);
     return toUtf8(wide);
@@ -255,6 +342,53 @@ std::string lowerCopy(std::string value) {
         return (char)std::tolower(ch);
     });
     return value;
+}
+
+long long steadyNowMs() {
+    return (long long)std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()
+    ).count();
+}
+
+// Minimal field readers for the playerControls JSON Kotlin sends through
+// updateControls(). The bridge only needs a handful of top-level booleans to
+// decide whether the controls WebView may be hidden while the chrome is
+// auto-hidden; a full JSON parser for that would be dead weight. First
+// occurrence wins: top-level fields are emitted before the nested item
+// arrays that reuse some names (e.g. isLoading), and an escaped quote inside
+// a string value can never match the unescaped `"field":` pattern.
+bool jsonBoolField(const std::string &json, const char *field, bool fallback) {
+    std::string key = std::string("\"") + field + "\":";
+    size_t index = json.find(key);
+    if (index == std::string::npos) return fallback;
+    size_t value = index + key.size();
+    if (json.compare(value, 4, "true") == 0) return true;
+    if (json.compare(value, 5, "false") == 0) return false;
+    return fallback;
+}
+
+long long jsonLongField(const std::string &json, const char *field, long long fallback) {
+    std::string key = std::string("\"") + field + "\":";
+    size_t index = json.find(key);
+    if (index == std::string::npos) return fallback;
+    size_t value = index + key.size();
+    size_t end = value;
+    if (end < json.size() && json[end] == '-') end++;
+    while (end < json.size() && json[end] >= '0' && json[end] <= '9') end++;
+    if (end == value) return fallback;
+    try {
+        return std::stoll(json.substr(value, end - value));
+    } catch (...) {
+        return fallback;
+    }
+}
+
+bool jsonStringFieldEmpty(const std::string &json, const char *field) {
+    std::string key = std::string("\"") + field + "\":\"";
+    size_t index = json.find(key);
+    if (index == std::string::npos) return true;
+    size_t value = index + key.size();
+    return value >= json.size() || json[value] == '"';
 }
 
 COLORREF rgbIntToColorRef(jint rgb) {
@@ -521,6 +655,46 @@ std::string mpvShaderCacheDirectory() {
     }
 }
 
+// True only when a real NVIDIA adapter is present. RTX Video pins
+// d3d11-adapter=NVIDIA and installs a d3d11vpp scaling-mode=nvidia filter;
+// on an Intel/AMD-only machine (e.g. Surface Go 2) that pin/filter can break
+// hwdec negotiation and disable the unified-memory fast profile, so a stored
+// RTX-on preference must never reach mpv there. Enumerates every adapter (a
+// hybrid laptop's default adapter is the iGPU). CreateDXGIFactory1 is loaded
+// dynamically so the bridge needs no Dxgi.lib link change.
+bool hasNvidiaAdapter() {
+    static const bool present = []() {
+        HMODULE dxgi = LoadLibraryW(L"dxgi.dll");
+        if (!dxgi) {
+            return false;
+        }
+        using CreateDXGIFactory1Fn = HRESULT(WINAPI *)(REFIID, void **);
+        auto createFactory = reinterpret_cast<CreateDXGIFactory1Fn>(
+            GetProcAddress(dxgi, "CreateDXGIFactory1"));
+        if (!createFactory) {
+            return false;
+        }
+        ComPtr<IDXGIFactory1> factory;
+        if (FAILED(createFactory(IID_PPV_ARGS(&factory)))) {
+            return false;
+        }
+        constexpr UINT kNvidiaVendorId = 0x10DE;
+        for (UINT index = 0;; ++index) {
+            ComPtr<IDXGIAdapter1> adapter;
+            if (FAILED(factory->EnumAdapters1(index, &adapter)) || !adapter) {
+                break;  // DXGI_ERROR_NOT_FOUND once adapters are exhausted
+            }
+            DXGI_ADAPTER_DESC1 desc = {};
+            if (SUCCEEDED(adapter->GetDesc1(&desc)) && desc.VendorId == kNvidiaVendorId &&
+                (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) == 0) {
+                return true;
+            }
+        }
+        return false;
+    }();
+    return present;
+}
+
 bool unifiedMemoryGpu() {
     static const bool unified = []() {
         ComPtr<ID3D11Device> device;
@@ -532,6 +706,35 @@ bool unifiedMemoryGpu() {
             options.UnifiedMemoryArchitecture;
     }();
     return unified;
+}
+
+// Mirrors PerformanceSettingsPlatform.detectLowEndDevice() (the heuristic that
+// drives performance mode "Auto" on desktop): <=8.5 GiB RAM, or <=4 hardware
+// threads with <=12 GiB, counts as low-end (both Surface Go 2 variants
+// trigger). The bridge has no channel for the user's manual performance-mode
+// On/Off choice without a JNI signature change through the player layer, so
+// mpv buffer/thread sizing follows this hardware detection instead: a manual
+// "On" on a large machine will not shrink mpv buffers, and "Off" on a Go 2
+// still gets the smaller buffers (protective on 4 GB). Plumb an explicit
+// lowEnd flag through startMpv if that distinction ever matters.
+bool lowEndDevice() {
+    static const bool lowEnd = []() {
+        MEMORYSTATUSEX status = {};
+        status.dwLength = sizeof(status);
+        if (!GlobalMemoryStatusEx(&status)) {
+            return false;
+        }
+        const unsigned long long gibibyte = 1024ULL * 1024ULL * 1024ULL;
+        const unsigned long long totalPhys = status.ullTotalPhys;
+        if (totalPhys <= 8 * gibibyte + gibibyte / 2) {
+            return true;
+        }
+        SYSTEM_INFO systemInfo = {};
+        GetSystemInfo(&systemInfo);
+        const DWORD processors = systemInfo.dwNumberOfProcessors;
+        return processors >= 1 && processors <= 4 && totalPhys <= 12 * gibibyte;
+    }();
+    return lowEnd;
 }
 
 struct MpvApi {
@@ -549,6 +752,7 @@ struct MpvApi {
     using mpv_wait_event_fn = mpv_event *(*)(mpv_handle *, double);
     using mpv_wakeup_fn = void (*)(mpv_handle *);
     using mpv_request_log_messages_fn = int (*)(mpv_handle *, const char *);
+    using mpv_observe_property_fn = int (*)(mpv_handle *, uint64_t, const char *, mpv_format);
 
     HMODULE library = nullptr;
     std::once_flag loadOnce;
@@ -568,6 +772,9 @@ struct MpvApi {
     mpv_wait_event_fn waitEvent = nullptr;
     mpv_wakeup_fn wakeup = nullptr;
     mpv_request_log_messages_fn requestLogMessages = nullptr;
+    // Optional: if a libmpv build lacks it, the bridge falls back to
+    // rebuilding track JSON on demand instead of failing to load.
+    mpv_observe_property_fn observeProperty = nullptr;
 
     void ensureLoaded() {
         std::call_once(loadOnce, [this]() { load(); });
@@ -628,6 +835,9 @@ struct MpvApi {
         waitEvent = loadSymbol<mpv_wait_event_fn>("mpv_wait_event");
         wakeup = loadSymbol<mpv_wakeup_fn>("mpv_wakeup");
         requestLogMessages = loadSymbol<mpv_request_log_messages_fn>("mpv_request_log_messages");
+        observeProperty = reinterpret_cast<mpv_observe_property_fn>(
+            GetProcAddress(library, "mpv_observe_property")
+        );
     }
 
     template <typename T>
@@ -652,6 +862,14 @@ MpvApi &mpvApi() {
 class WindowsMpvWebPlayer;
 LRESULT CALLBACK messageWindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam);
 LRESULT CALLBACK containerWindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam);
+LRESULT CALLBACK revealMouseHookProc(int code, WPARAM wParam, LPARAM lParam);
+LRESULT CALLBACK revealKeyboardHookProc(int code, WPARAM wParam, LPARAM lParam);
+
+// The one player (if any) whose controls WebView is currently hidden and
+// which therefore owns the low-level reveal hooks. Hooks only post
+// WM_NUVIO_REVEAL to that player's message window; all real work happens
+// there, off the hook callback's timeout budget.
+std::atomic<WindowsMpvWebPlayer *> gRevealHookPlayer = nullptr;
 
 void registerWindowClasses() {
     static std::once_flag once;
@@ -1033,25 +1251,69 @@ public:
         }
     }
 
+    // 500 ms tick. This used to unconditionally re-layout the native windows
+    // (SetWindowPos x2 + WebView2 put_Bounds/put_IsVisible) and rebuild +
+    // ExecuteScript the full controls state including both track lists,
+    // even with the chrome auto-hidden for a whole film. Now:
+    //  - layout is change-gated (rect compares only; a forced z-order /
+    //    visibility re-assert every 5 s covers drift),
+    //  - with the WebView hidden the tick does nothing but that 5 s safety
+    //    check: no mpv reads, no JSON, no script, no DWM overlay blend,
+    //  - with the chrome visible it sends the scalar progress update
+    //    (track JSON comes from the observe-invalidated cache, and an
+    //    unchanged script — paused/idle — is not re-sent).
+    // State changes that matter between ticks (pause, buffering, track
+    // list, volume, duration) arrive via mpv_observe_property instead.
     void onTimer() {
         if (shuttingDown.load()) return;
-        layoutNativeSubviews();
-        syncControls();
+        timerTickCount++;
+        const bool safetyTick = timerTickCount % 10 == 0;
+        if (webViewHidden) {
+            if (safetyTick) {
+                layoutNativeSubviews(false, true);
+                if (!awaitingHiddenKeyUp) uninstallRevealHooks();
+            }
+            return;
+        }
+        if (safetyTick && (revealMouseHook || revealKeyboardHook) &&
+            (!awaitingHiddenKeyUp || steadyNowMs() - hiddenKeyDownAtMs > 60000)) {
+            // Hooks outlived the hidden state (e.g. key-up went to another
+            // app after alt-tab): never leave system-wide hooks installed.
+            uninstallRevealHooks();
+        }
+        layoutNativeSubviews(false, safetyTick);
+        maybeHideWebView();
+        if (!webViewHidden) {
+            syncControls();
+        }
     }
 
     void updateControlsJson(const std::string &controlsJson) {
         if (controlsJson.empty()) return;
+        updateChromeHideEligibility(controlsJson);
         {
             std::lock_guard<std::mutex> lock(controlsMutex);
             pendingControlsJson = controlsJson;
         }
+        // Visibility first, then the JS state flush: a skip/next-episode/
+        // error prompt must never render into a still-hidden WebView.
         postUiTask([self = shared_from_this()]() {
+            self->applyChromeHideEligibility();
             self->flushPendingControlsJsonIfReady();
         });
     }
 
     void requestFocus() {
         postUiTask([self = shared_from_this()]() {
+            // Focus was asked for explicitly (window reactivated, fullscreen
+            // change): a hidden WebView cannot take keyboard focus, so
+            // reveal it and give the chrome a grace period before the
+            // auto-hide eligibility can hide it again.
+            if (self->webViewHidden) {
+                self->suppressHideUntilMs = steadyNowMs() + 1500;
+                self->showWebViewIfHidden();
+                self->syncControls(true);
+            }
             self->focusNativeControls();
         });
     }
@@ -1098,6 +1360,9 @@ public:
 
     void syncNativeBounds(int width, int height) {
         if (shuttingDown.load() || width <= 0 || height <= 0) return;
+        // Change-gated like layoutNativeSubviews: identical bounds must not
+        // re-issue SetWindowPos over the presenting video surface.
+        if (width == lastLayoutWidth && height == lastLayoutHeight) return;
         if (hostHwnd && IsWindow(hostHwnd)) {
             SetWindowPos(hostHwnd, nullptr, 0, 0, width, height,
                          SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS);
@@ -1120,23 +1385,87 @@ public:
         });
     }
 
-    void reparentSurface(HWND newHost) {
-        if (!newHost || !IsWindow(newHost)) return;
-        sendUiTask([self = shared_from_this(), newHost]() {
-            if (self->shuttingDown.load() || !IsWindow(newHost) || !self->containerHwnd) return;
-            self->hostHwnd = newHost;
+    // Synchronous, truthful reparent: returns true only once the container
+    // is actually parented to newHost. The old version fire-and-forgot via
+    // sendUiTask and Kotlin read "no exception" as success, so a shutting
+    // down / invalid player left the PiP window open with video nowhere,
+    // and a failed restore disposed the window holding the surface.
+    bool reparentSurface(HWND newHost) {
+        if (!newHost || !IsWindow(newHost) || shuttingDown.load()) return false;
+
+        struct ReparentState {
+            std::mutex mutex;
+            std::condition_variable doneCv;
+            bool done = false;
+            bool aborted = false;
+            bool result = false;
+        };
+        auto state = std::make_shared<ReparentState>();
+        auto run = [self = shared_from_this(), newHost, state]() {
+            // Holding the state mutex for the whole move closes the timeout
+            // race: either the caller aborts first (we see it and do
+            // nothing) or we finish first (caller waits on the mutex and
+            // reads the real result). A late task can never move the
+            // surface after the caller was told it failed.
+            std::lock_guard<std::mutex> lock(state->mutex);
+            if (state->aborted) return;
+            state->done = true;
+            if (self->shuttingDown.load() || !IsWindow(newHost) ||
+                !self->containerHwnd || !IsWindow(self->containerHwnd)) {
+                state->doneCv.notify_all();
+                return;
+            }
             LONG_PTR hostStyle = GetWindowLongPtrW(newHost, GWL_STYLE);
             hostStyle |= WS_CLIPCHILDREN;
             SetWindowLongPtrW(newHost, GWL_STYLE, hostStyle);
             SetParent(self->containerHwnd, newHost);
+            if (GetParent(self->containerHwnd) != newHost) {
+                state->doneCv.notify_all();
+                return;
+            }
+            self->hostHwnd = newHost;
             LONG_PTR style = GetWindowLongPtrW(self->containerHwnd, GWL_STYLE);
             style |= WS_CHILD;
             style &= ~WS_POPUP;
             SetWindowLongPtrW(self->containerHwnd, GWL_STYLE, style);
-            self->layoutNativeSubviews();
+            // New host (PiP in/out): cached layout no longer describes the
+            // surface, and PiP chrome must never stay hidden.
+            self->invalidateLayoutCache();
+            self->suppressHideUntilMs = steadyNowMs() + 1500;
+            self->showWebViewIfHidden();
+            self->layoutNativeSubviews(true);
             ShowWindow(self->containerHwnd, SW_SHOW);
             self->focusNativeControls();
-        });
+            state->result = true;
+            state->doneCv.notify_all();
+        };
+
+        if (GetCurrentThreadId() == uiThreadId || !messageHwnd) {
+            run();
+            return state->result;
+        }
+        postUiTask(run);
+        if (shuttingDown.load()) {
+            // postUiTask drops tasks once shutting down; don't wait out the
+            // timeout for a task that will never run. If it is already
+            // running, this lock waits for it and done is set.
+            std::lock_guard<std::mutex> lock(state->mutex);
+            if (!state->done) state->aborted = true;
+            return state->result;
+        }
+        // Wake the UI thread now instead of waiting for its next pump.
+        SendMessageTimeoutW(
+            messageHwnd, WM_NUVIO_TASK, 0, 0,
+            SMTO_ABORTIFHUNG | SMTO_NORMAL, kUiTaskTimeoutMs, nullptr
+        );
+        std::unique_lock<std::mutex> lock(state->mutex);
+        if (!state->doneCv.wait_for(
+                lock, std::chrono::milliseconds(kUiTaskTimeoutMs),
+                [&]() { return state->done; })) {
+            state->aborted = true;
+            return false;
+        }
+        return state->result;
     }
 
     void setPaused(bool paused) {
@@ -1154,7 +1483,15 @@ public:
         std::lock_guard<std::mutex> lock(mpvMutex);
         if (!mpv) return;
         std::string seconds = std::to_string((double)positionMs / 1000.0);
-        const char *command[] = {"seek", seconds.c_str(), "absolute+exact", nullptr};
+        // Large jumps (scrub across the timeline, 60 s PageUp/Down) seek to
+        // the nearest keyframe: exact seeks decode from the previous
+        // keyframe and are the slow path on low-end hardware. Small/fine
+        // seeks stay exact.
+        double current = 0.0;
+        mpvApi().getProperty(mpv, "time-pos", MPV_FORMAT_DOUBLE, &current);
+        bool largeJump = std::fabs((double)positionMs / 1000.0 - current) >= 60.0;
+        const char *command[] = {"seek", seconds.c_str(),
+                                 largeJump ? "absolute" : "absolute+exact", nullptr};
         mpvApi().command(mpv, command);
     }
 
@@ -1162,7 +1499,9 @@ public:
         std::lock_guard<std::mutex> lock(mpvMutex);
         if (!mpv) return;
         std::string seconds = std::to_string((double)offsetMs / 1000.0);
-        const char *command[] = {"seek", seconds.c_str(), "relative+exact", nullptr};
+        const char *command[] = {"seek", seconds.c_str(),
+                                 std::llabs(offsetMs) >= 60000 ? "relative" : "relative+exact",
+                                 nullptr};
         mpvApi().command(mpv, command);
     }
 
@@ -1248,51 +1587,110 @@ public:
         return stringProperty(name, "");
     }
 
+    bool mpvSetStringProperty(const char *name, const std::string &value) {
+        return setStringProperty(name, value);
+    }
+
+    static const char *mpvLogLevelFromEnv() {
+        const char *debug = std::getenv("NUVIO_DEBUG");
+        if ((debug != nullptr && std::string(debug) == "1") ||
+            std::getenv("NUVIO_BRIDGE_DEBUG") != nullptr) {
+            return "info";
+        }
+        return "warn";
+    }
+
+    // In-app debug capture toggle: info while capturing, env floor after.
+    void setLogLevel(bool verbose) {
+        std::lock_guard<std::mutex> lock(mpvMutex);
+        if (!mpv) return;
+        if (mpvApi().requestLogMessages) {
+            (void)mpvApi().requestLogMessages(mpv, verbose ? "info" : mpvLogLevelFromEnv());
+        }
+    }
+
+    // Cached track JSON. Rebuilt only when mpv signals a track-list / aid /
+    // sid change (mpv_observe_property) or a selection made through this
+    // bridge invalidates it synchronously — the latter covers a caller that
+    // selects a track and immediately re-reads the list before the property
+    // event is drained. Without observe support the cache stays disabled
+    // and every call rebuilds, exactly as before.
     std::string audioTracksJson() {
-        return tracksJsonForType("audio");
+        if (!trackCacheEnabled.load()) return tracksJsonForType("audio");
+        std::lock_guard<std::mutex> lock(trackCacheMutex);
+        if (audioTracksDirty.exchange(false)) {
+            cachedAudioTracksJson = tracksJsonForType("audio");
+        }
+        return cachedAudioTracksJson;
     }
 
     std::string subtitleTracksJson() {
-        return tracksJsonForType("sub");
+        if (!trackCacheEnabled.load()) return tracksJsonForType("sub");
+        std::lock_guard<std::mutex> lock(trackCacheMutex);
+        if (subtitleTracksDirty.exchange(false)) {
+            cachedSubtitleTracksJson = tracksJsonForType("sub");
+        }
+        return cachedSubtitleTracksJson;
+    }
+
+    void invalidateTrackCache() {
+        audioTracksDirty.store(true);
+        subtitleTracksDirty.store(true);
+        subtitleOverrideDirty.store(true);
     }
 
     void selectAudioTrackId(int trackId) {
-        std::lock_guard<std::mutex> lock(mpvMutex);
-        if (!mpv) return;
-        if (trackId < 0) {
-            mpvApi().setPropertyString(mpv, "aid", "no");
-            return;
+        invalidateTrackCache();
+        {
+            std::lock_guard<std::mutex> lock(mpvMutex);
+            if (!mpv) return;
+            if (trackId < 0) {
+                mpvApi().setPropertyString(mpv, "aid", "no");
+            } else {
+                int64_t id = trackId;
+                mpvApi().setProperty(mpv, "aid", MPV_FORMAT_INT64, &id);
+            }
         }
-        int64_t id = trackId;
-        mpvApi().setProperty(mpv, "aid", MPV_FORMAT_INT64, &id);
+        invalidateTrackCache();
     }
 
     void setAudioLanguages(const std::string &languages) {
-        std::lock_guard<std::mutex> lock(mpvMutex);
-        if (!mpv) return;
-        mpvApi().setPropertyString(mpv, "alang", languages.c_str());
-        mpvApi().setPropertyString(mpv, "aid", "auto");
+        invalidateTrackCache();
+        {
+            std::lock_guard<std::mutex> lock(mpvMutex);
+            if (!mpv) return;
+            mpvApi().setPropertyString(mpv, "alang", languages.c_str());
+            mpvApi().setPropertyString(mpv, "aid", "auto");
+        }
+        invalidateTrackCache();
     }
 
     void selectSubtitleTrackId(int trackId) {
-        std::lock_guard<std::mutex> lock(mpvMutex);
-        if (!mpv) return;
-        if (trackId < 0) {
-            mpvApi().setPropertyString(mpv, "sid", "no");
-            return;
+        invalidateTrackCache();
+        {
+            std::lock_guard<std::mutex> lock(mpvMutex);
+            if (!mpv) return;
+            if (trackId < 0) {
+                mpvApi().setPropertyString(mpv, "sid", "no");
+            } else {
+                int64_t id = trackId;
+                mpvApi().setProperty(mpv, "sid", MPV_FORMAT_INT64, &id);
+            }
         }
-        int64_t id = trackId;
-        mpvApi().setProperty(mpv, "sid", MPV_FORMAT_INT64, &id);
+        invalidateTrackCache();
     }
 
     void addSubtitleUrl(const std::string &url) {
         if (url.empty()) return;
+        invalidateTrackCache();
         command({"sub-add", url, "select"});
+        invalidateTrackCache();
     }
 
     void removeExternalSubtitles() {
         removeExternalSubtitleTracks();
         setStringProperty("sid", "no");
+        invalidateTrackCache();
     }
 
     void removeExternalSubtitlesAndSelect(int trackId) {
@@ -1302,6 +1700,7 @@ public:
         } else {
             setStringProperty("sid", "no");
         }
+        invalidateTrackCache();
     }
 
     void setSubtitleVisible(bool visible) {
@@ -1325,13 +1724,40 @@ public:
         double shadowOffset,
         double shadowBlur
     ) {
-        if (!fontsDir.empty()) setStringProperty("sub-fonts-dir", fontsDir);
-        setStringProperty("sub-font", font);
-        setStringProperty("sub-shadow-color", shadowColor);
-        std::lock_guard<std::mutex> lock(mpvMutex);
-        if (!mpv) return;
-        mpvApi().setProperty(mpv, "sub-shadow-offset", MPV_FORMAT_DOUBLE, &shadowOffset);
-        mpvApi().setProperty(mpv, "sub-blur", MPV_FORMAT_DOUBLE, &shadowBlur);
+        // Per-field dedupe, mirroring applySubtitleStyle: this is reapplied on
+        // every controls show/hide (lift-subtitles) and track change, and
+        // re-setting sub-font/sub-fonts-dir forces libass to re-resolve the
+        // font and re-rasterise the current cue even when nothing changed.
+        std::lock_guard<std::mutex> styleLock(subtitleStyleMutex);
+        bool firstApply = !hasAppliedSubtitleAppearance;
+        // Only cache a field once mpv accepted it, so an apply that lands
+        // before mpv exists is retried in full on the next call.
+        if (!fontsDir.empty() && (firstApply || appliedSubtitleFontsDir != fontsDir) &&
+            setStringProperty("sub-fonts-dir", fontsDir)) {
+            appliedSubtitleFontsDir = fontsDir;
+        }
+        if ((firstApply || appliedSubtitleFont != font) && setStringProperty("sub-font", font)) {
+            appliedSubtitleFont = font;
+        }
+        if ((firstApply || appliedSubtitleShadowColor != shadowColor) &&
+            setStringProperty("sub-shadow-color", shadowColor)) {
+            appliedSubtitleShadowColor = shadowColor;
+        }
+        bool offsetChanged = firstApply || appliedSubtitleShadowOffset != shadowOffset;
+        bool blurChanged = firstApply || appliedSubtitleShadowBlur != shadowBlur;
+        if (offsetChanged || blurChanged) {
+            std::lock_guard<std::mutex> lock(mpvMutex);
+            if (!mpv) return;
+            if (offsetChanged) {
+                mpvApi().setProperty(mpv, "sub-shadow-offset", MPV_FORMAT_DOUBLE, &shadowOffset);
+                appliedSubtitleShadowOffset = shadowOffset;
+            }
+            if (blurChanged) {
+                mpvApi().setProperty(mpv, "sub-blur", MPV_FORMAT_DOUBLE, &shadowBlur);
+                appliedSubtitleShadowBlur = shadowBlur;
+            }
+        }
+        hasAppliedSubtitleAppearance = !font.empty() && appliedSubtitleFont == font;
     }
 
     void applySubtitleStyle(
@@ -1512,6 +1938,12 @@ private:
     std::string appliedSubtitleAssOverride;
     std::string appliedSubtitleAssStyleOverride;
     bool appliedSubtitleStripSdh = false;
+    bool hasAppliedSubtitleAppearance = false;
+    std::string appliedSubtitleFont;
+    std::string appliedSubtitleFontsDir;
+    std::string appliedSubtitleShadowColor;
+    double appliedSubtitleShadowOffset = 0.0;
+    double appliedSubtitleShadowBlur = 0.0;
 
     JavaVM *javaVm = nullptr;
     jobject eventSink = nullptr;
@@ -1524,8 +1956,56 @@ private:
     std::string pendingControlsJson;
     double initialStartSeconds = 0.0;
 
+    // Track JSON cache (see audioTracksJson). Dirty flags are atomics so
+    // invalidation from mpv's event thread or a selection holding mpvMutex
+    // never takes trackCacheMutex; rebuilds serialize on it and then take
+    // mpvMutex per property read, so lock order is always cache -> mpv.
+    std::mutex trackCacheMutex;
+    std::string cachedAudioTracksJson = "[]";
+    std::string cachedSubtitleTracksJson = "[]";
+    std::atomic_bool audioTracksDirty = true;
+    std::atomic_bool subtitleTracksDirty = true;
+    std::atomic_bool subtitleOverrideDirty = true;
+    std::atomic_bool trackCacheEnabled = false;
+    std::atomic_bool syncControlsPosted = false;
+    std::atomic_bool syncPlaybackStatePending = false;
+
+    // Layout change-gate cache (UI thread only). -1/empty = nothing applied.
+    LONG lastLayoutWidth = -1;
+    LONG lastLayoutHeight = -1;
+    HWND lastLayoutHost = nullptr;
+    HWND lastLayoutContainer = nullptr;
+    RECT lastHostLayoutRect = {};
+    bool lastHostLayoutRectValid = false;
+    RECT lastWebBounds = {};
+    bool lastWebBoundsValid = false;
+    bool lastAppliedWebVisible = true;
+    int timerTickCount = 0;
+
+    // Chrome-hidden WebView hiding. Eligibility is parsed from the
+    // playerControls JSON on the caller's thread into atomics; the actual
+    // put_IsVisible transitions and hook install/uninstall happen on the
+    // UI thread (webViewHidden and friends below are UI-thread only).
+    std::atomic_bool chromeHideEligible = false;
+    std::atomic<long long> overlayNeededUntilMs = 0;
+    std::atomic<long long> lastNotificationToken = 0;
+    bool webViewHidden = false;
+    long long hideEligibleSinceMs = 0;
+    long long suppressHideUntilMs = 0;
+    bool hideDeferredForPlayback = false;
+    HHOOK revealMouseHook = nullptr;
+    HHOOK revealKeyboardHook = nullptr;
+    std::atomic_bool revealMessagePosted = false;
+    std::atomic<DWORD> pendingHiddenKeyVk = 0;
+    bool awaitingHiddenKeyUp = false;
+    DWORD hiddenKeyDownVk = 0;
+    long long hiddenKeyDownAtMs = 0;
+    std::string lastSyncControlsScript;
+
     friend LRESULT CALLBACK messageWindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam);
     friend LRESULT CALLBACK containerWindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam);
+    friend LRESULT CALLBACK revealMouseHookProc(int code, WPARAM wParam, LPARAM lParam);
+    friend LRESULT CALLBACK revealKeyboardHookProc(int code, WPARAM wParam, LPARAM lParam);
 
     void runNativeUiThread(
         std::string sourceUrl,
@@ -1632,6 +2112,8 @@ private:
     }
 
     void cleanupUiResources() {
+        uninstallRevealHooks();
+        webViewHidden = false;
         if (messageHwnd) {
             KillTimer(messageHwnd, NUVIO_TIMER_ID);
         }
@@ -1736,6 +2218,9 @@ private:
                                     return S_OK;
                                 }
                                 controllerSelf->controller = createdController;
+                                // Fresh controller: default-visible with no
+                                // bounds, whatever the layout cache says.
+                                controllerSelf->invalidateLayoutCache();
                                 createdController->get_CoreWebView2(&controllerSelf->webView);
 
                                 ComPtr<ICoreWebView2Controller2> controller2;
@@ -1823,7 +2308,17 @@ private:
         bool nvidiaRtxHdrEnabled
     ) {
         MpvApi &api = mpvApi();
-        bool rtxVideoEnabled = nvidiaRtxSuperResolutionEnabled || nvidiaRtxHdrEnabled;
+        // Gate RTX here, at the last mile, regardless of how the preference
+        // got set (stored, synced from another device, toggled before a GPU
+        // change): no NVIDIA adapter -> no adapter pin / d3d11vpp filter, and
+        // software decoding (decoderPriority 2, hwdec=no below) cannot feed
+        // d3d11vpp, which needs D3D11VA frames. Performance mode is gated in
+        // PlayerEngine.desktop.kt before these flags reach the bridge.
+        const bool rtxAllowed = (nvidiaRtxSuperResolutionEnabled || nvidiaRtxHdrEnabled) &&
+            decoderPriority != 2 && hasNvidiaAdapter();
+        const bool rtxSuperResolutionEnabled = nvidiaRtxSuperResolutionEnabled && rtxAllowed;
+        const bool rtxHdrEnabled = nvidiaRtxHdrEnabled && rtxAllowed;
+        bool rtxVideoEnabled = rtxSuperResolutionEnabled || rtxHdrEnabled;
         bool fastProfile = !rtxVideoEnabled && unifiedMemoryGpu();
         {
             std::lock_guard<std::mutex> lock(mpvMutex);
@@ -1839,7 +2334,11 @@ private:
             }
             initialStartSeconds = initialPositionMs > 0 ? (double)initialPositionMs / 1000.0 : 0.0;
 
-            (void)api.requestLogMessages(mpv, "info");
+            // Warn floor normally: info lines otherwise cross JNI (two jstrings +
+            // a callback each) only to be dropped by the Kotlin diagnostic
+            // filter. NUVIO_DEBUG=1 / NUVIO_BRIDGE_DEBUG raise to info; the
+            // in-app capture toggle raises a live player via setLogLevel.
+            (void)api.requestLogMessages(mpv, mpvLogLevelFromEnv());
             setMpvOptionStringLocked("config", "no");
             setMpvOptionStringLocked("osc", "no");
             setMpvOptionStringLocked("input-default-bindings", "yes");
@@ -1853,14 +2352,23 @@ private:
                 setMpvOptionStringLocked("gpu-api", "d3d11");
                 setMpvOptionStringLocked("hwdec", "d3d11va");
                 setMpvOptionStringLocked("d3d11-adapter", "NVIDIA");
+            } else if (fastProfile) {
+                // Unified-memory GPU (Intel UHD 615 on the Surface Go 2, AMD
+                // APUs): pin the zero-copy D3D11 path like the NVIDIA branch
+                // instead of hwdec=auto, which can negotiate a copy-back
+                // variant the iGPU cannot afford at 1080p+. No adapter pin:
+                // the default adapter is the unified GPU that was detected.
+                // decoderPriority==2 below still overrides hwdec to "no".
+                setMpvOptionStringLocked("gpu-api", "d3d11");
+                setMpvOptionStringLocked("hwdec", "d3d11va");
             } else {
                 setMpvOptionStringLocked("gpu-api", "auto");
                 setMpvOptionStringLocked("hwdec", "auto");
             }
             setMpvOptionStringLocked("hwdec-codecs", "all");
 
-            rtxSuperResolution = nvidiaRtxSuperResolutionEnabled;
-            rtxHdr = nvidiaRtxHdrEnabled;
+            rtxSuperResolution = rtxSuperResolutionEnabled;
+            rtxHdr = rtxHdrEnabled;
             appliedVideoFilter = rtxVideoFilter(false);
             if (!appliedVideoFilter.empty()) {
                 setMpvOptionStringLocked("vf", appliedVideoFilter.c_str());
@@ -1874,7 +2382,9 @@ private:
             } else {
                 setMpvOptionStringLocked("vd-lavc-software-fallback", "yes");
             }
-            setMpvOptionStringLocked("vd-lavc-threads", "4");
+            // Software-fallback decode (AV1 / profiles the iGPU cannot
+            // decode): 4 threads starve the UI on a 2-core/4-thread Go 2.
+            setMpvOptionStringLocked("vd-lavc-threads", lowEndDevice() ? "2" : "4");
             setMpvOptionStringLocked("tone-mapping", "bt.2390");
             setMpvOptionStringLocked("dither-depth", "auto");
             if (fastProfile) {
@@ -1884,8 +2394,17 @@ private:
                 setMpvOptionStringLocked("scale", "spline36");
                 setMpvOptionStringLocked("cscale", "spline36");
             }
-            setMpvOptionStringLocked("demuxer-max-bytes", "150MiB");
-            setMpvOptionStringLocked("demuxer-max-back-bytes", "50MiB");
+            // 150+50 MiB of native demuxer cache is desktop-sized; on a
+            // 4-8 GB low-end machine (performance-mode Auto) 64+16 MiB still
+            // buffers minutes of typical streams without pressuring RAM
+            // alongside the JVM heap and WebView2.
+            if (lowEndDevice()) {
+                setMpvOptionStringLocked("demuxer-max-bytes", "64MiB");
+                setMpvOptionStringLocked("demuxer-max-back-bytes", "16MiB");
+            } else {
+                setMpvOptionStringLocked("demuxer-max-bytes", "150MiB");
+                setMpvOptionStringLocked("demuxer-max-back-bytes", "50MiB");
+            }
             setMpvOptionStringLocked("demuxer-seekable-cache", "yes");
             setMpvOptionStringLocked(
                 "stream-lavf-o",
@@ -1902,17 +2421,22 @@ private:
                 throw std::runtime_error(std::string("mpv wid option failed: ") + api.errorText(widResult));
             }
 
-            if (!headerLines.empty()) {
+            {
                 std::string headers;
+                bool firstHeader = true;
                 for (size_t index = 0; index < headerLines.size(); index++) {
-                    if (index > 0) headers.push_back(',');
+                    if (!isSafePlaybackHeaderLine(headerLines[index])) continue;
+                    if (!firstHeader) headers.push_back(',');
+                    firstHeader = false;
                     // Escape backslashes and commas in header values
                     for (char c : headerLines[index]) {
                         if (c == '\\' || c == ',') headers.push_back('\\');
                         headers.push_back(c);
                     }
                 }
-                setMpvOptionStringLocked("http-header-fields", headers.c_str());
+                if (!headers.empty()) {
+                    setMpvOptionStringLocked("http-header-fields", headers.c_str());
+                }
             }
             if (!lavfOptions.empty()) {
                 setMpvOptionStringLocked("demuxer-lavf-o", lavfOptions.c_str());
@@ -1923,7 +2447,30 @@ private:
                 throw std::runtime_error(std::string("mpv_initialize failed: ") + api.errorText(initResult));
             }
 
+            // Event-driven state, Stremio shell-ng style: track-list and
+            // playback-state changes push a coalesced controls sync instead
+            // of the timer re-reading/rebuilding everything at 2 Hz.
+            // FORMAT_NONE = change notification only; syncControls reads the
+            // values it needs when it actually runs. Registered before
+            // loadfile so the initial track-list is observed too.
+            if (api.observeProperty) {
+                api.observeProperty(mpv, kObserveTrackList, "track-list", MPV_FORMAT_NONE);
+                api.observeProperty(mpv, kObserveAudioTrackId, "aid", MPV_FORMAT_NONE);
+                api.observeProperty(mpv, kObserveSubtitleTrackId, "sid", MPV_FORMAT_NONE);
+                api.observeProperty(mpv, kObserveSubtitleCodec, "current-tracks/sub/codec", MPV_FORMAT_NONE);
+                api.observeProperty(mpv, kObservePause, "pause", MPV_FORMAT_NONE);
+                api.observeProperty(mpv, kObservePausedForCache, "paused-for-cache", MPV_FORMAT_NONE);
+                api.observeProperty(mpv, kObserveEofReached, "eof-reached", MPV_FORMAT_NONE);
+                api.observeProperty(mpv, kObserveCoreIdle, "core-idle", MPV_FORMAT_NONE);
+                api.observeProperty(mpv, kObserveVolume, "volume", MPV_FORMAT_NONE);
+                api.observeProperty(mpv, kObserveDuration, "duration", MPV_FORMAT_NONE);
+                trackCacheEnabled.store(true);
+            }
+
             audioErrorSeen = false;
+            if (!isAllowedPlaybackSource(sourceUrl)) {
+                throw std::runtime_error("blocked playback source scheme");
+            }
             std::vector<const char *> loadCommand = {"loadfile", sourceUrl.c_str()};
             std::string loadOptions;
             if (initialPositionMs > 0 || initialProgressFraction > 0) {
@@ -1951,30 +2498,338 @@ private:
         eventThread = std::thread([self]() { self->drainMpvEvents(); });
     }
 
-    void layoutNativeSubviews() {
-        if (!hostHwnd || !IsWindow(hostHwnd)) {
+    void invalidateLayoutCache() {
+        lastLayoutWidth = -1;
+        lastLayoutHeight = -1;
+        lastLayoutHost = nullptr;
+        lastLayoutContainer = nullptr;
+        lastHostLayoutRectValid = false;
+        lastWebBoundsValid = false;
+        lastAppliedWebVisible = true;
+    }
+
+    // Change-gated layout. Real resizes already arrive via WM_SIZE, PiP
+    // onResized and reparentSurface; the 500 ms timer calling this is only
+    // a safety net, so identical geometry must cost two rect reads and no
+    // SetWindowPos / put_Bounds / put_IsVisible at all — each of those
+    // invalidates the transparent WebView2 surface DWM blends over the
+    // video. force=true re-applies everything (reparent); forceZOrder
+    // re-asserts container z-order + WebView visibility only (5 s safety
+    // tick), without touching bounds.
+    void layoutNativeSubviews(bool force = false, bool forceZOrder = false) {
+        if (shuttingDown.load() || !hostHwnd || !IsWindow(hostHwnd)) {
             return;
         }
         RECT bounds = {};
         HWND rootWindow = GetAncestor(hostHwnd, GA_ROOT);
-        if (rootWindow && IsWindow(rootWindow) && GetPropW(rootWindow, L"NuvioPipOldProc")) {
+        const bool pipHost = rootWindow && IsWindow(rootWindow) && GetPropW(rootWindow, L"NuvioPipOldProc");
+        if (pipHost) {
             GetClientRect(rootWindow, &bounds);
             LONG rw = std::max<LONG>(1, bounds.right - bounds.left);
             LONG rh = std::max<LONG>(1, bounds.bottom - bounds.top);
-            SetWindowPos(hostHwnd, nullptr, 0, 0, rw, rh, SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS);
+            RECT hostRect = {0, 0, rw, rh};
+            if (force || !lastHostLayoutRectValid || hostHwnd != lastLayoutHost ||
+                hostRect.right != lastHostLayoutRect.right || hostRect.bottom != lastHostLayoutRect.bottom) {
+                SetWindowPos(hostHwnd, nullptr, 0, 0, rw, rh, SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS);
+                lastHostLayoutRect = hostRect;
+                lastHostLayoutRectValid = true;
+            }
         } else {
             GetClientRect(hostHwnd, &bounds);
+            lastHostLayoutRectValid = false;
         }
         LONG width = std::max<LONG>(1, bounds.right - bounds.left);
         LONG height = std::max<LONG>(1, bounds.bottom - bounds.top);
-        if (containerHwnd) {
+        const bool geometryChanged = width != lastLayoutWidth || height != lastLayoutHeight ||
+            hostHwnd != lastLayoutHost || containerHwnd != lastLayoutContainer;
+        if (containerHwnd && (force || forceZOrder || geometryChanged)) {
             SetWindowPos(containerHwnd, HWND_TOP, 0, 0, width, height, SWP_SHOWWINDOW | SWP_NOACTIVATE | SWP_NOCOPYBITS);
         }
         if (controller) {
             RECT webBounds = {0, 0, width, height};
-            controller->put_Bounds(webBounds);
-            controller->put_IsVisible(TRUE);
+            if (force || !lastWebBoundsValid ||
+                webBounds.right != lastWebBounds.right || webBounds.bottom != lastWebBounds.bottom) {
+                controller->put_Bounds(webBounds);
+                lastWebBounds = webBounds;
+                lastWebBoundsValid = true;
+            }
+            const bool desiredVisible = !webViewHidden;
+            if (force || desiredVisible != lastAppliedWebVisible) {
+                controller->put_IsVisible(desiredVisible ? TRUE : FALSE);
+                lastAppliedWebVisible = desiredVisible;
+            }
         }
+        lastLayoutWidth = width;
+        lastLayoutHeight = height;
+        lastLayoutHost = hostHwnd;
+        lastLayoutContainer = containerHwnd;
+    }
+
+    // ---- Chrome-hidden WebView hiding -------------------------------------
+    // While the chrome is auto-hidden and nothing else needs the overlay
+    // (no skip/next-episode/recommendation prompt, parental guide, opening
+    // overlay, error, toast, party pill, lock, PiP), the full-window
+    // transparent WebView2 is put_IsVisible(FALSE) so DWM stops alpha-
+    // blending it over every video frame on the iGPU. Eligibility comes
+    // from the playerControls JSON Kotlin already sends; playback state is
+    // double-checked against mpv before hiding, and pause/buffering/EOF
+    // property events reveal it again even if Kotlin state lags.
+    void updateChromeHideEligibility(const std::string &json) {
+        const bool skipPrompt = jsonBoolField(json, "skipPromptVisible", false) &&
+            !jsonBoolField(json, "skipPromptDismissed", false);
+        const bool recommendations = jsonBoolField(json, "movieRecommendationsVisible", false) &&
+            jsonLongField(json, "movieRecommendationStage", 0) > 0 &&
+            !jsonBoolField(json, "movieRecommendationsDismissed", false);
+        bool partyActive = false;
+        size_t partyIndex = json.find("\"party\":");
+        if (partyIndex != std::string::npos) {
+            partyActive = json.find("\"active\":true", partyIndex) != std::string::npos;
+        }
+        const bool eligible =
+            !jsonBoolField(json, "controlsVisible", true) &&
+            jsonBoolField(json, "isPlaying", false) &&
+            !jsonBoolField(json, "isLoading", false) &&
+            !jsonBoolField(json, "showOpeningOverlay", false) &&
+            !jsonBoolField(json, "showParentalGuide", false) &&
+            !jsonBoolField(json, "showP2pConsent", false) &&
+            !jsonBoolField(json, "isInPip", false) &&
+            !jsonBoolField(json, "isLocked", false) &&
+            !jsonBoolField(json, "lockedOverlayVisible", false) &&
+            !skipPrompt &&
+            !jsonBoolField(json, "nextEpisodeVisible", false) &&
+            !recommendations &&
+            !partyActive &&
+            jsonStringFieldEmpty(json, "playbackErrorMessage");
+        chromeHideEligible.store(eligible);
+
+        // Toasts are JS-timed (1.4 s) and the message stays in state after
+        // expiry, so key overlay-needed off the token change, not the text.
+        const long long token = jsonLongField(json, "notificationToken", 0);
+        if (token != lastNotificationToken.exchange(token) &&
+            !jsonStringFieldEmpty(json, "notificationMessage")) {
+            overlayNeededUntilMs.store(steadyNowMs() + 2000);
+        }
+    }
+
+    void applyChromeHideEligibility() {
+        if (shuttingDown.load()) return;
+        if (!chromeHideEligible.load()) {
+            hideEligibleSinceMs = 0;
+            hideDeferredForPlayback = false;
+            if (webViewHidden) {
+                showWebViewIfHidden();
+                syncControls(true);
+            }
+            return;
+        }
+        if (hideEligibleSinceMs == 0) {
+            hideEligibleSinceMs = steadyNowMs();
+        }
+    }
+
+    void maybeHideWebView() {
+        if (webViewHidden || !controller || !controlsWebReady.load()) return;
+        if (!chromeHideEligible.load() || hideDeferredForPlayback) return;
+        const long long now = steadyNowMs();
+        if (now < overlayNeededUntilMs.load() || now < suppressHideUntilMs) return;
+        if (hideEligibleSinceMs == 0) {
+            hideEligibleSinceMs = now;
+            return;
+        }
+        // Let the 160 ms CSS chrome fade finish before the surface goes.
+        if (now - hideEligibleSinceMs < 300) return;
+        // Kotlin state can lag mpv: never hide over a pause/buffer/EOF
+        // overlay. Deferred until the next playback property event or
+        // eligibility change, so this is not a per-tick mpv read.
+        if (isPaused() || flagProperty("paused-for-cache", false) || isEnded()) {
+            hideDeferredForPlayback = true;
+            return;
+        }
+        webViewHidden = true;
+        controller->put_IsVisible(FALSE);
+        lastAppliedWebVisible = false;
+        lastSyncControlsScript.clear();
+        installRevealHooks();
+        if (containerHwnd && IsWindow(containerHwnd)) {
+            SetFocus(containerHwnd);
+        }
+    }
+
+    void showWebViewIfHidden() {
+        if (!webViewHidden) return;
+        webViewHidden = false;
+        hideEligibleSinceMs = 0;
+        if (controller) {
+            controller->put_IsVisible(TRUE);
+            lastAppliedWebVisible = true;
+            controller->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
+        }
+        if (!awaitingHiddenKeyUp) {
+            uninstallRevealHooks();
+        }
+    }
+
+    void installRevealHooks() {
+        if (revealMouseHook && revealKeyboardHook) return;
+        gRevealHookPlayer.store(this);
+        if (!revealMouseHook) {
+            revealMouseHook = SetWindowsHookExW(WH_MOUSE_LL, revealMouseHookProc, gModule, 0);
+        }
+        if (!revealKeyboardHook) {
+            revealKeyboardHook = SetWindowsHookExW(WH_KEYBOARD_LL, revealKeyboardHookProc, gModule, 0);
+        }
+        // If hook installation failed the WebView stays hidden until the
+        // next Kotlin state change; do not strand the user without chrome.
+        if (!revealMouseHook && !revealKeyboardHook) {
+            gRevealHookPlayer.store(nullptr);
+            webViewHidden = false;
+            if (controller) {
+                controller->put_IsVisible(TRUE);
+                lastAppliedWebVisible = true;
+            }
+            hideDeferredForPlayback = true;
+        }
+    }
+
+    void uninstallRevealHooks() {
+        if (revealMouseHook) {
+            UnhookWindowsHookEx(revealMouseHook);
+            revealMouseHook = nullptr;
+        }
+        if (revealKeyboardHook) {
+            UnhookWindowsHookEx(revealKeyboardHook);
+            revealKeyboardHook = nullptr;
+        }
+        WindowsMpvWebPlayer *expected = this;
+        gRevealHookPlayer.compare_exchange_strong(expected, nullptr);
+        awaitingHiddenKeyUp = false;
+        hiddenKeyDownVk = 0;
+    }
+
+    bool isForegroundPlayerWindow() {
+        if (!containerHwnd || !IsWindow(containerHwnd)) return false;
+        HWND foreground = GetForegroundWindow();
+        if (!foreground) return false;
+        HWND root = GetAncestor(containerHwnd, GA_ROOT);
+        return root && GetAncestor(foreground, GA_ROOT) == root;
+    }
+
+    // Called from the hook procs (UI thread). Cheap checks only; the real
+    // reveal is posted to the message window.
+    void noteHiddenInputActivity(WPARAM kind, DWORD virtualKey, const POINT *point) {
+        if (shuttingDown.load()) return;
+        if (revealMessagePosted.load()) {
+            // A key landing in the same instant as a mouse reveal must not
+            // be dropped; the reveal handler replays it after showing.
+            if (kind == 1) pendingHiddenKeyVk.store(virtualKey);
+            return;
+        }
+        // Hooks can briefly outlive the hidden state while awaiting the
+        // revealing key's key-up; ignore everything else in that window.
+        if (kind == 2) {
+            if (!awaitingHiddenKeyUp || virtualKey != hiddenKeyDownVk) return;
+        } else if (!webViewHidden) {
+            return;
+        }
+        if (!isForegroundPlayerWindow()) return;
+        if (kind == 0 && point) {
+            RECT rect = {};
+            if (!GetWindowRect(containerHwnd, &rect) || !PtInRect(&rect, *point)) return;
+        }
+        if (messageHwnd && !revealMessagePosted.exchange(true)) {
+            PostMessageW(messageHwnd, WM_NUVIO_REVEAL, kind, (LPARAM)virtualKey);
+        }
+    }
+
+    void revealFromHiddenInput(WPARAM kind, DWORD virtualKey) {
+        revealMessagePosted.store(false);
+        if (shuttingDown.load()) return;
+        if (kind == 2) {
+            // Key up for a key whose down revealed the chrome: forward it so
+            // JS hold-to-speed etc. cannot stick, then drop the hooks.
+            if (awaitingHiddenKeyUp && virtualKey == hiddenKeyDownVk) {
+                dispatchSyntheticKey(virtualKey, false);
+                uninstallRevealHooks();
+            }
+            return;
+        }
+        if (!webViewHidden) return;
+        suppressHideUntilMs = steadyNowMs() + 1500;
+        DWORD keyToDispatch = kind == 1 ? virtualKey : pendingHiddenKeyVk.exchange(0);
+        const bool keyStillDown = keyToDispatch != 0 &&
+            (GetAsyncKeyState((int)keyToDispatch) & 0x8000) != 0;
+        if (keyStillDown) {
+            awaitingHiddenKeyUp = true;
+            hiddenKeyDownVk = keyToDispatch;
+            hiddenKeyDownAtMs = steadyNowMs();
+        }
+        showWebViewIfHidden();
+        sendPlayerEvent("cursorActivity", 0.0);
+        syncControls(true);
+        if (keyToDispatch != 0) {
+            dispatchSyntheticKey(keyToDispatch, true);
+            if (!keyStillDown) {
+                // Released before the reveal ran (quick tap): replay the
+                // key-up too, or JS hold-to-speed would stick on.
+                dispatchSyntheticKey(keyToDispatch, false);
+            }
+        }
+    }
+
+    // The key that revealed the chrome never reached the hidden WebView;
+    // replay it as a DOM KeyboardEvent so Space/arrows/shortcuts act on
+    // first press exactly as they did with the overlay visible. controls.js
+    // keys off event.code (plus shiftKey), both supplied here.
+    void dispatchSyntheticKey(DWORD virtualKey, bool keyDown) {
+        if (!webView || !controlsWebReady.load()) return;
+        std::string key;
+        std::string code;
+        if (virtualKey >= 'A' && virtualKey <= 'Z') {
+            code = std::string("Key") + (char)virtualKey;
+            key = std::string(1, (char)std::tolower((int)virtualKey));
+        } else if (virtualKey >= '0' && virtualKey <= '9') {
+            code = std::string("Digit") + (char)virtualKey;
+            key = std::string(1, (char)virtualKey);
+        } else {
+            switch (virtualKey) {
+                case VK_SPACE: key = " "; code = "Space"; break;
+                case VK_LEFT: key = "ArrowLeft"; code = "ArrowLeft"; break;
+                case VK_RIGHT: key = "ArrowRight"; code = "ArrowRight"; break;
+                case VK_UP: key = "ArrowUp"; code = "ArrowUp"; break;
+                case VK_DOWN: key = "ArrowDown"; code = "ArrowDown"; break;
+                case VK_ESCAPE: key = "Escape"; code = "Escape"; break;
+                case VK_RETURN: key = "Enter"; code = "Enter"; break;
+                case VK_TAB: key = "Tab"; code = "Tab"; break;
+                case VK_BACK: key = "Backspace"; code = "Backspace"; break;
+                case VK_DELETE: key = "Delete"; code = "Delete"; break;
+                case VK_HOME: key = "Home"; code = "Home"; break;
+                case VK_END: key = "End"; code = "End"; break;
+                case VK_PRIOR: key = "PageUp"; code = "PageUp"; break;
+                case VK_NEXT: key = "PageDown"; code = "PageDown"; break;
+                // No VK_F11: the container window (focused while hidden)
+                // already turns the real F11 into toggleFullscreen, and a
+                // synthetic one would toggle straight back.
+                case VK_F11: return;
+                case VK_OEM_COMMA: key = ","; code = "Comma"; break;
+                case VK_OEM_PERIOD: key = "."; code = "Period"; break;
+                case VK_OEM_2: key = "/"; code = "Slash"; break;
+                default: return;
+            }
+        }
+        const bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+        const bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+        const bool alt = (GetKeyState(VK_MENU) & 0x8000) != 0;
+        std::wstring script = L"document.dispatchEvent(new KeyboardEvent(";
+        script += keyDown ? L"\"keydown\"" : L"\"keyup\"";
+        script += L",{key:";
+        script += javaScriptStringLiteral(key);
+        script += L",code:";
+        script += javaScriptStringLiteral(code);
+        script += shift ? L",shiftKey:true" : L",shiftKey:false";
+        script += ctrl ? L",ctrlKey:true" : L",ctrlKey:false";
+        script += alt ? L",altKey:true" : L",altKey:false";
+        script += L",bubbles:true,cancelable:true}));";
+        webView->ExecuteScript(script.c_str(), nullptr);
     }
 
     void focusNativeControls() {
@@ -2011,17 +2866,70 @@ private:
         webView->ExecuteScript(script.c_str(), nullptr);
     }
 
-    void syncControls() {
-        if (!webView) return;
-        double duration = doubleProperty("duration", 0.0);
-        double position = doubleProperty("time-pos", 0.0);
-        double bufferedPosition = (double)(bufferedPositionMs() / 1000.0);
-        double volumeLevel = volume();
-        bool paused = isPaused();
-        bool loading = isLoading();
-        syncSubtitleTrackOverride();
-        std::string audioTracks = audioTracksJson();
-        std::string subtitleTracks = subtitleTracksJson();
+    // Coalesced sync request from mpv's event thread (property changes).
+    // Playback-state changes also re-check WebView visibility: pausing or
+    // buffering while the chrome is hidden must surface the overlay even
+    // before Kotlin's next controls state arrives.
+    void postSyncControlsFromMpvEvent(bool playbackStateChanged) {
+        if (playbackStateChanged) syncPlaybackStatePending.store(true);
+        if (syncControlsPosted.exchange(true)) return;
+        postUiTask([self = shared_from_this()]() {
+            self->syncControlsPosted.store(false);
+            const bool playbackStateChanged = self->syncPlaybackStatePending.exchange(false);
+            if (self->shuttingDown.load()) return;
+            if (playbackStateChanged) {
+                self->hideDeferredForPlayback = false;
+                if (self->webViewHidden &&
+                    (self->isPaused() || self->flagProperty("paused-for-cache", false) || self->isEnded())) {
+                    self->suppressHideUntilMs = steadyNowMs() + 1500;
+                    self->showWebViewIfHidden();
+                    self->syncControls(true);
+                    return;
+                }
+            }
+            self->syncControls();
+        });
+    }
+
+    void syncControls(bool force = false) {
+        if (!webView || webViewHidden || !controlsWebReady.load()) return;
+        // Single pass: each mpv property is read once. The old version
+        // re-read time-pos up to 3x and duration/pause twice through
+        // bufferedPositionMs()/isLoading(), then rebuilt both track lists.
+        const double duration = doubleProperty("duration", 0.0);
+        const double rawPosition = doubleProperty("time-pos", 0.0);
+        const double position = std::isfinite(rawPosition) ? std::max(rawPosition, 0.0) : 0.0;
+        double bufferedAhead = 0.0;
+        const double cacheTime = doubleProperty("demuxer-cache-time", 0.0);
+        if (std::isfinite(cacheTime) && cacheTime > 0.0) {
+            const double effectivePosition =
+                (initialStartSeconds > 0.0 && position + 5.0 < initialStartSeconds)
+                    ? initialStartSeconds
+                    : position;
+            bufferedAhead = cacheTime >= effectivePosition - 5.0
+                ? std::max(cacheTime - effectivePosition, 0.0)
+                : std::max(cacheTime - position, 0.0);
+        } else {
+            const double cacheDuration = doubleProperty("demuxer-cache-duration", 0.0);
+            if (std::isfinite(cacheDuration) && cacheDuration > 0.0) {
+                bufferedAhead = cacheDuration;
+            }
+        }
+        const double bufferedPosition = position + bufferedAhead;
+        const double volumeLevel = volume();
+        const bool paused = isPaused();
+        const bool pausedForCache = flagProperty("paused-for-cache", false);
+        const bool eofReached = isEnded();
+        const bool coreIdle = flagProperty("core-idle", true);
+        const bool fileReady = duration > 0.0 || int64Property("track-list/count", 0) > 0;
+        const bool loading = !fileReady || (coreIdle && !paused && !eofReached) || pausedForCache;
+        // Subtitle ASS override only depends on the selected subtitle
+        // track/codec; re-check it on track events, not every tick.
+        if (subtitleOverrideDirty.exchange(false)) {
+            syncSubtitleTrackOverride();
+        }
+        const std::string audioTracks = audioTracksJson();
+        const std::string subtitleTracks = subtitleTracksJson();
 
         std::ostringstream script;
         script << "window.playerUpdate({duration:" << duration
@@ -2033,7 +2941,13 @@ private:
                << ",audioTracks:" << audioTracks
                << ",subtitleTracks:" << subtitleTracks
                << "})";
-        std::wstring wideScript = toWide(script.str());
+        std::string scriptText = script.str();
+        // Paused/idle: identical update 2x/sec used to be parsed and
+        // signature-checked in JS for nothing. Track fields cannot be
+        // omitted instead — normalizeTracks(undefined) clears the lists.
+        if (!force && scriptText == lastSyncControlsScript) return;
+        lastSyncControlsScript = scriptText;
+        std::wstring wideScript = toWide(scriptText);
         webView->ExecuteScript(wideScript.c_str(), nullptr);
     }
 
@@ -2045,12 +2959,12 @@ private:
         if (type == "controlsReady") {
             controlsWebReady.store(true);
             flushPendingControlsJsonIfReady();
-            syncControls();
+            syncControls(true);
             return;
         }
         if (type == "selectSubtitleTrack") {
             selectSubtitleTrackId((int)std::llround(value));
-            syncControls();
+            syncControls(true);
             return;
         }
         if (type == "setPlaybackState" || type == "setPlaybackStateQuiet") {
@@ -2197,6 +3111,29 @@ private:
                     sendPlayerLog(message->prefix, message->log_level, message->text);
                 }
             }
+            if (event->event_id == MPV_EVENT_PROPERTY_CHANGE) {
+                switch (event->reply_userdata) {
+                    case kObserveTrackList:
+                    case kObserveAudioTrackId:
+                    case kObserveSubtitleTrackId:
+                    case kObserveSubtitleCodec:
+                        invalidateTrackCache();
+                        postSyncControlsFromMpvEvent(false);
+                        break;
+                    case kObservePause:
+                    case kObservePausedForCache:
+                    case kObserveEofReached:
+                    case kObserveCoreIdle:
+                        postSyncControlsFromMpvEvent(true);
+                        break;
+                    case kObserveVolume:
+                    case kObserveDuration:
+                        postSyncControlsFromMpvEvent(false);
+                        break;
+                    default:
+                        break;
+                }
+            }
             if (event->event_id == MPV_EVENT_VIDEO_RECONFIG) {
                 updateRtxVideoFilter();
             }
@@ -2311,10 +3248,11 @@ private:
         return result;
     }
 
-    void setStringProperty(const char *name, const std::string &value) {
+    bool setStringProperty(const char *name, const std::string &value) {
+        if (!name || !*name) return false;
         std::lock_guard<std::mutex> lock(mpvMutex);
-        if (!mpv) return;
-        mpvApi().setPropertyString(mpv, name, value.c_str());
+        if (!mpv) return false;
+        return mpvApi().setPropertyString(mpv, name, value.c_str()) >= 0;
     }
 
     void command(const std::vector<std::string> &args) {
@@ -2512,6 +3450,9 @@ LRESULT CALLBACK messageWindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARA
         case WM_NUVIO_TASK:
             if (player) player->processUiTasks();
             return 0;
+        case WM_NUVIO_REVEAL:
+            if (player) player->revealFromHiddenInput(wParam, (DWORD)lParam);
+            return 0;
         case WM_TIMER:
             if (player && wParam == NUVIO_TIMER_ID) player->onTimer();
             return 0;
@@ -2541,12 +3482,30 @@ LRESULT CALLBACK containerWindowProc(HWND hwnd, UINT message, WPARAM wParam, LPA
         case WM_LBUTTONDBLCLK:
             if (player) player->sendPlayerEvent("toggleFullscreen", 0.0);
             return 0;
+        case WM_MOUSEMOVE:
+        case WM_LBUTTONDOWN:
+        case WM_RBUTTONDOWN:
+        case WM_MBUTTONDOWN:
+        case WM_MOUSEWHEEL:
+            // Fallback reveal path for input that reaches the container
+            // directly (mpv's VO child normally covers it, hence the
+            // low-level hooks while hidden). No-op when already visible.
+            if (player && player->webViewHidden) {
+                POINT point = {};
+                GetCursorPos(&point);
+                player->noteHiddenInputActivity(0, 0, &point);
+            }
+            return DefWindowProcW(hwnd, message, wParam, lParam);
         case WM_SIZE: {
             LONG w = LOWORD(lParam);
             LONG h = HIWORD(lParam);
-            if (player && player->controller && w > 0 && h > 0) {
+            if (player && player->controller && w > 0 && h > 0 &&
+                (!player->lastWebBoundsValid ||
+                 w != player->lastWebBounds.right || h != player->lastWebBounds.bottom)) {
                 RECT webBounds = {0, 0, w, h};
                 player->controller->put_Bounds(webBounds);
+                player->lastWebBounds = webBounds;
+                player->lastWebBoundsValid = true;
             }
             return 0;
         }
@@ -2562,6 +3521,58 @@ LRESULT CALLBACK containerWindowProc(HWND hwnd, UINT message, WPARAM wParam, LPA
         default:
             return DefWindowProcW(hwnd, message, wParam, lParam);
     }
+}
+
+// Low-level hooks, installed only while the controls WebView is hidden.
+// They never swallow input; they just note activity over/for the player
+// window so the chrome can reveal (the hidden WebView and the AWT host
+// behind mpv's VO child window receive no pointer/key events themselves).
+LRESULT CALLBACK revealMouseHookProc(int code, WPARAM wParam, LPARAM lParam) {
+    if (code >= 0 && lParam) {
+        switch (wParam) {
+            case WM_MOUSEMOVE:
+            case WM_LBUTTONDOWN:
+            case WM_RBUTTONDOWN:
+            case WM_MBUTTONDOWN:
+            case WM_XBUTTONDOWN:
+            case WM_MOUSEWHEEL: {
+                WindowsMpvWebPlayer *player = gRevealHookPlayer.load();
+                if (player) {
+                    const auto *mouse = reinterpret_cast<const MSLLHOOKSTRUCT *>(lParam);
+                    player->noteHiddenInputActivity(0, 0, &mouse->pt);
+                }
+                break;
+            }
+            default:
+                break;
+        }
+    }
+    return CallNextHookEx(nullptr, code, wParam, lParam);
+}
+
+LRESULT CALLBACK revealKeyboardHookProc(int code, WPARAM wParam, LPARAM lParam) {
+    if (code >= 0 && lParam) {
+        const auto *key = reinterpret_cast<const KBDLLHOOKSTRUCT *>(lParam);
+        const bool injected = (key->flags & LLKHF_INJECTED) != 0;
+        const DWORD vk = key->vkCode;
+        const bool modifierOnly = vk == VK_SHIFT || vk == VK_CONTROL || vk == VK_MENU ||
+            vk == VK_LSHIFT || vk == VK_RSHIFT || vk == VK_LCONTROL || vk == VK_RCONTROL ||
+            vk == VK_LMENU || vk == VK_RMENU || vk == VK_LWIN || vk == VK_RWIN ||
+            vk == VK_CAPITAL || vk == VK_VOLUME_MUTE || vk == VK_VOLUME_DOWN ||
+            vk == VK_VOLUME_UP || vk == VK_MEDIA_NEXT_TRACK || vk == VK_MEDIA_PREV_TRACK ||
+            vk == VK_MEDIA_STOP || vk == VK_MEDIA_PLAY_PAUSE;
+        if (!injected && !modifierOnly) {
+            WindowsMpvWebPlayer *player = gRevealHookPlayer.load();
+            if (player) {
+                if (wParam == WM_KEYDOWN || wParam == WM_SYSKEYDOWN) {
+                    player->noteHiddenInputActivity(1, vk, nullptr);
+                } else if (wParam == WM_KEYUP || wParam == WM_SYSKEYUP) {
+                    player->noteHiddenInputActivity(2, vk, nullptr);
+                }
+            }
+        }
+    }
+    return CallNextHookEx(nullptr, code, wParam, lParam);
 }
 
 std::mutex gPlayerMutex;
@@ -2989,19 +4000,20 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_layoutNativeSubvie
     }
 }
 
-extern "C" JNIEXPORT void JNICALL
+extern "C" JNIEXPORT jboolean JNICALL
 Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_reparentSurfaceNative(JNIEnv *, jobject, jlong handle, jlong hostViewPtr) {
     auto player = playerFromHandle(handle);
-    if (player) {
-        HWND host = (HWND)(intptr_t)hostViewPtr;
-        if (host && IsWindow(host)) {
-            HWND rootWindow = GetAncestor(host, GA_ROOT);
-            if (rootWindow && IsWindow(rootWindow) && GetPropW(rootWindow, L"NuvioPipOldProc")) {
-                SetPropW(rootWindow, L"NuvioPipPlayer", reinterpret_cast<HANDLE>(static_cast<intptr_t>(handle)));
-            }
-        }
-        player->reparentSurface(host);
+    if (!player) return JNI_FALSE;
+    HWND host = (HWND)(intptr_t)hostViewPtr;
+    if (!host || !IsWindow(host)) return JNI_FALSE;
+    if (!player->reparentSurface(host)) return JNI_FALSE;
+    // Only tag the PiP root window with the player once the surface is
+    // really in it; the window proc uses this for drag/resize.
+    HWND rootWindow = GetAncestor(host, GA_ROOT);
+    if (rootWindow && IsWindow(rootWindow) && GetPropW(rootWindow, L"NuvioPipOldProc")) {
+        SetPropW(rootWindow, L"NuvioPipPlayer", reinterpret_cast<HANDLE>(static_cast<intptr_t>(handle)));
     }
+    return JNI_TRUE;
 }
 
 extern "C" JNIEXPORT void JNICALL
@@ -3104,6 +4116,26 @@ extern "C" JNIEXPORT jstring JNICALL
 Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_stringProperty(JNIEnv *env, jobject, jlong handle, jstring name) {
     auto player = playerFromHandle(handle);
     return newJavaStringUtf8(env, player ? player->mpvStringProperty(jstringToUtf8(env, name).c_str()) : "");
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_setStringProperty(JNIEnv *env, jobject, jlong handle, jstring name, jstring value) {
+    auto player = playerFromHandle(handle);
+    if (!player) return JNI_FALSE;
+    // Named locals (not temporaries) so the c_str() pointer's lifetime is
+    // obvious; jstringToUtf8 maps null name/value to "", which mpv rejects
+    // for the name and treats as clearing the property for the value,
+    // matching the Linux/macOS bridges.
+    std::string propertyName = jstringToUtf8(env, name);
+    if (propertyName.empty()) return JNI_FALSE;
+    std::string propertyValue = jstringToUtf8(env, value);
+    return player->mpvSetStringProperty(propertyName.c_str(), propertyValue) ? JNI_TRUE : JNI_FALSE;
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_setLogLevel(JNIEnv *, jobject, jlong handle, jboolean verbose) {
+    auto player = playerFromHandle(handle);
+    if (player) player->setLogLevel(verbose == JNI_TRUE);
 }
 
 extern "C" JNIEXPORT jstring JNICALL

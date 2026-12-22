@@ -11,6 +11,7 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -24,11 +25,14 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Backspace
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -52,9 +56,12 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.key.utf16CodePoint
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.nuvio.app.core.ui.DialogSurface
+import com.nuvio.app.core.ui.NuvioPrimaryButton
 import kotlinx.coroutines.launch
 import nuvio.composeapp.generated.resources.*
 import org.jetbrains.compose.resources.getString
@@ -67,8 +74,12 @@ fun PinEntryDialog(
     onVerify: suspend (String) -> PinVerifyResult,
     onDismiss: () -> Unit,
     onVerified: ((String) -> Unit)? = null,
-    onForgotPin: (() -> Unit)? = null,
+    // Forgotten-PIN recovery: clears the PIN with the account password.
+    // When provided, a "Forgot PIN?" affordance swaps the keypad for a
+    // password prompt; success is reported through onVerified.
+    onRecoverWithPassword: (suspend (String) -> PinVerifyResult)? = null,
 ) {
+    var showRecovery by remember { mutableStateOf(false) }
     var pin by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
     var isVerifying by remember { mutableStateOf(false) }
@@ -120,7 +131,14 @@ fun PinEntryDialog(
     DialogSurface(
         onDismissRequest = onDismiss,
     ) {
-        Column(
+        if (showRecovery && onRecoverWithPassword != null) {
+            ForgotPinPasswordForm(
+                profileName = profileName,
+                onRecover = onRecoverWithPassword,
+                onRecovered = { onVerified?.invoke("") },
+                onCancel = { showRecovery = false },
+            )
+        } else Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .focusRequester(focusRequester)
@@ -190,7 +208,7 @@ fun PinEntryDialog(
                 onBackspace = ::deleteDigit,
             )
 
-            if (onForgotPin != null) {
+            if (onRecoverWithPassword != null) {
                 Spacer(modifier = Modifier.height(16.dp))
                 Text(
                     text = stringResource(Res.string.pin_forgot),
@@ -199,7 +217,7 @@ fun PinEntryDialog(
                     fontWeight = FontWeight.Medium,
                     modifier = Modifier
                         .clip(RoundedCornerShape(8.dp))
-                        .clickable(onClick = onForgotPin)
+                        .clickable(enabled = !isVerifying) { showRecovery = true }
                         .padding(horizontal = 12.dp, vertical = 6.dp),
                 )
             }
@@ -271,12 +289,12 @@ private fun PinKeypad(
                                     .size(64.dp)
                                     .clip(CircleShape)
                                     .background(MaterialTheme.colorScheme.surfaceVariant)
-                                    .clickable(onClick = onBackspace),
+                                    .clickable(role = Role.Button, onClick = onBackspace),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Icon(
                                     imageVector = Icons.AutoMirrored.Rounded.Backspace,
-                                    contentDescription = null,
+                                    contentDescription = stringResource(Res.string.pin_backspace),
                                     tint = MaterialTheme.colorScheme.onSurface,
                                     modifier = Modifier.size(24.dp),
                                 )
@@ -288,7 +306,7 @@ private fun PinKeypad(
                                     .size(64.dp)
                                     .clip(CircleShape)
                                     .background(MaterialTheme.colorScheme.surfaceVariant)
-                                    .clickable { onDigit(key) },
+                                    .clickable(role = Role.Button) { onDigit(key) },
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Text(
@@ -303,5 +321,107 @@ private fun PinKeypad(
                 }
             }
         }
+    }
+}
+
+/**
+ * Account-password prompt for forgotten-PIN recovery. Shown in place of a
+ * PIN keypad (dialog, popup, or sidebar) so recovery works on every PIN
+ * surface without stacking dialogs. The password is masked, never logged,
+ * and cleared from state as soon as a submit finishes.
+ */
+@Composable
+internal fun ForgotPinPasswordForm(
+    profileName: String,
+    onRecover: suspend (String) -> PinVerifyResult,
+    onRecovered: () -> Unit,
+    onCancel: () -> Unit,
+) {
+    var password by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf<String?>(null) }
+    var isSubmitting by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+
+    fun submit() {
+        if (password.isEmpty() || isSubmitting) return
+        isSubmitting = true
+        error = null
+        val submitted = password
+        scope.launch {
+            val result = onRecover(submitted)
+            password = ""
+            isSubmitting = false
+            if (result.unlocked) {
+                onRecovered()
+            } else {
+                error = result.message ?: getString(Res.string.profile_pin_clear_failed)
+            }
+        }
+    }
+
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Text(
+            text = stringResource(Res.string.pin_forgot),
+            style = MaterialTheme.typography.headlineLarge,
+            color = MaterialTheme.colorScheme.onSurface,
+            fontWeight = FontWeight.Bold,
+            textAlign = TextAlign.Center,
+        )
+        Spacer(modifier = Modifier.height(4.dp))
+        Text(
+            text = profileName,
+            style = MaterialTheme.typography.bodyLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center,
+        )
+        Spacer(modifier = Modifier.height(20.dp))
+        OutlinedTextField(
+            value = password,
+            onValueChange = {
+                password = it
+                error = null
+            },
+            modifier = Modifier.fillMaxWidth(),
+            singleLine = true,
+            enabled = !isSubmitting,
+            isError = error != null,
+            placeholder = { Text(text = stringResource(Res.string.compose_auth_password)) },
+            visualTransformation = PasswordVisualTransformation(),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+            keyboardActions = KeyboardActions(onDone = { submit() }),
+        )
+        AnimatedVisibility(
+            visible = error != null,
+            enter = expandVertically() + fadeIn(),
+            exit = shrinkVertically() + fadeOut(),
+        ) {
+            Text(
+                text = error.orEmpty(),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.error,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.padding(top = 12.dp),
+            )
+        }
+        Spacer(modifier = Modifier.height(20.dp))
+        NuvioPrimaryButton(
+            text = stringResource(Res.string.profile_remove_pin_lock),
+            enabled = password.isNotEmpty() && !isSubmitting,
+            onClick = ::submit,
+        )
+        Spacer(modifier = Modifier.height(8.dp))
+        Text(
+            text = stringResource(Res.string.action_cancel),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.primary,
+            fontWeight = FontWeight.Medium,
+            modifier = Modifier
+                .clip(RoundedCornerShape(8.dp))
+                .clickable(enabled = !isSubmitting, onClick = onCancel)
+                .padding(horizontal = 12.dp, vertical = 6.dp),
+        )
     }
 }

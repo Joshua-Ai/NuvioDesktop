@@ -7,6 +7,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
+import kotlin.test.assertNull
 
 class SearchRequestStateTest {
     @Test
@@ -148,6 +149,127 @@ class SearchRequestStateTest {
         } finally {
             SearchRepository.reset()
         }
+    }
+
+    @Test
+    fun `search fan-out cap is stricter in performance mode and playback`() {
+        assertEquals(4, searchConcurrencyCap(performanceMode = false, playbackActive = false))
+        assertEquals(2, searchConcurrencyCap(performanceMode = true, playbackActive = false))
+        assertEquals(1, searchConcurrencyCap(performanceMode = false, playbackActive = true))
+        assertEquals(1, searchConcurrencyCap(performanceMode = true, playbackActive = true))
+        assertTrue(searchSectionItemCap(performanceMode = true) < searchSectionItemCap(performanceMode = false))
+        assertTrue(discoverRetainedItemCap(performanceMode = true) < discoverRetainedItemCap(performanceMode = false))
+    }
+
+    @Test
+    fun `empty catalogs are no-results not request-failed`() {
+        assertEquals(
+            SearchEmptyStateReason.NoResults,
+            resolveSearchEmptyReason(
+                sectionCount = 0,
+                emptySourceCount = 3,
+                failedSourceCount = 0,
+                hasPendingAddonManifests = false,
+            ),
+        )
+        // Some sources empty, some failed: still not an all-failed search.
+        assertEquals(
+            SearchEmptyStateReason.NoResults,
+            resolveSearchEmptyReason(
+                sectionCount = 0,
+                emptySourceCount = 1,
+                failedSourceCount = 2,
+                hasPendingAddonManifests = false,
+            ),
+        )
+        assertEquals(
+            SearchEmptyStateReason.RequestFailed,
+            resolveSearchEmptyReason(
+                sectionCount = 0,
+                emptySourceCount = 0,
+                failedSourceCount = 2,
+                hasPendingAddonManifests = false,
+            ),
+        )
+        assertNull(
+            resolveSearchEmptyReason(
+                sectionCount = 1,
+                emptySourceCount = 0,
+                failedSourceCount = 2,
+                hasPendingAddonManifests = false,
+            ),
+        )
+        assertNull(
+            resolveSearchEmptyReason(
+                sectionCount = 0,
+                emptySourceCount = 0,
+                failedSourceCount = 2,
+                hasPendingAddonManifests = true,
+            ),
+        )
+    }
+
+    @Test
+    fun `failed request state is not reused`() {
+        assertFalse(
+            canReuseRequestState(
+                forceRefresh = false,
+                requestKey = "same",
+                cachedRequestKey = "same",
+                previousFailed = true,
+            ),
+        )
+    }
+
+    @Test
+    fun `single character query does not search`() {
+        try {
+            SearchRepository.reset()
+            SearchRepository.search(query = "a", addons = emptyList())
+            assertFalse(SearchRepository.uiState.value.isLoading)
+            assertNull(SearchRepository.uiState.value.emptyStateReason)
+        } finally {
+            SearchRepository.reset()
+        }
+    }
+
+    @Test
+    fun `failed discover load more keeps nextSkip but stops auto loading`() {
+        val failed = DiscoverUiState(nextSkip = 100, loadMoreFailed = true)
+        // nextSkip preserved for the manual footer retry, while
+        // canLoadMore=false prevents the scroll loader retry-looping.
+        assertEquals(100, failed.nextSkip)
+        assertFalse(failed.canLoadMore)
+        assertTrue(failed.copy(loadMoreFailed = false).canLoadMore)
+    }
+
+    @Test
+    fun `search fan-out source count is bounded`() {
+        assertEquals(32, searchSourceCap(performanceMode = false))
+        assertEquals(16, searchSourceCap(performanceMode = true))
+        assertTrue(discoverSourceCap(performanceMode = true) < discoverSourceCap(performanceMode = false))
+    }
+
+    @Test
+    fun `query is trimmed and length bounded`() {
+        assertEquals("dune", normalizeSearchQuery("  dune  "))
+        assertEquals(SEARCH_MAX_QUERY_LENGTH, normalizeSearchQuery("x".repeat(500)).length)
+    }
+
+    @Test
+    fun `legacy discover key without manifest hash still resolves`() {
+        val current = discoverCatalog(key = "addon:12345:movie:top", type = "movie")
+        val other = discoverCatalog(key = "addon:67890:movie:top", type = "movie")
+        // Stored pre-hash selection resolves to the first matching catalog;
+        // an exact hashed key still wins over the legacy match.
+        assertEquals(
+            current,
+            resolveDiscoverCatalog(listOf(current, other), "addon:movie:top", null),
+        )
+        assertEquals(
+            other,
+            resolveDiscoverCatalog(listOf(current, other), other.key, null),
+        )
     }
 
     private fun discoverCatalog(key: String, type: String): DiscoverCatalogOption =

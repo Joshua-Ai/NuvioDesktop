@@ -23,4 +23,10 @@ internal actual object EpisodeReleaseNotificationsStorage {
             ?.putString(ProfileScopedKey.of(payloadKey), payload)
             ?.apply()
     }
+
+    actual fun removePayload(profileId: Int) {
+        preferences?.edit()
+            ?.remove(ProfileScopedKey.of(payloadKey, profileId))
+            ?.apply()
+    }
 }

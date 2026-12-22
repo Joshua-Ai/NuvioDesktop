@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeContent
@@ -25,15 +26,26 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Album
+import androidx.compose.material.icons.rounded.Tv
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.rounded.Build
+import androidx.compose.material.icons.rounded.Cast
+import androidx.compose.material.icons.rounded.CastConnected
 import androidx.compose.material.icons.rounded.Flag
 import androidx.compose.material.icons.rounded.Groups
+import androidx.compose.material.icons.rounded.HighQuality
+import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Forward10
+import androidx.compose.material.icons.rounded.Forward30
+import androidx.compose.material.icons.rounded.Forward5
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
+import androidx.compose.material.icons.rounded.Replay
 import androidx.compose.material.icons.rounded.Replay10
+import androidx.compose.material.icons.rounded.Replay30
+import androidx.compose.material.icons.rounded.Replay5
 import com.nuvio.app.core.ui.NuvioLoadingIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -43,6 +55,7 @@ import androidx.compose.material3.SliderState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -68,6 +81,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.unit.LayoutDirection
@@ -86,6 +100,7 @@ import com.nuvio.app.core.i18n.localizedEpisodeTitle
 @Composable
 internal fun PlayerControlsShell(
     title: String,
+    titleLogo: String? = null,
     streamTitle: String,
     providerName: String,
     seasonNumber: Int?,
@@ -112,6 +127,8 @@ internal fun PlayerControlsShell(
     onTogglePlayback: () -> Unit,
     onSeekBack: () -> Unit,
     onSeekForward: () -> Unit,
+    skipBackwardSeconds: Int = PLAYER_SKIP_SECONDS_DEFAULT,
+    skipForwardSeconds: Int = PLAYER_SKIP_SECONDS_DEFAULT,
     onResizeModeClick: () -> Unit,
     onSpeedClick: () -> Unit,
     onSubtitleClick: () -> Unit,
@@ -119,12 +136,19 @@ internal fun PlayerControlsShell(
     onVideoSettingsClick: (() -> Unit)? = null,
     onSourcesClick: (() -> Unit)? = null,
     onEpisodesClick: (() -> Unit)? = null,
+    onLiveChannelsClick: (() -> Unit)? = null,
     chapters: List<PlayerChapter> = emptyList(),
     onChaptersClick: (() -> Unit)? = null,
+    onDiscTitlesClick: (() -> Unit)? = null,
+    seekThumbnailUrl: String? = null,
+    seekThumbnailHeaders: Map<String, String> = emptyMap(),
+    seekThumbnailPersist: Boolean = true,
     onOpenInExternalPlayer: (() -> Unit)? = null,
     onSubmitIntroClick: (() -> Unit)? = null,
     onSwitchEngineClick: (() -> Unit)? = null,
     onStreamInfoClick: () -> Unit = {},
+    qualityLabel: String? = null,
+    onQualityClick: (() -> Unit)? = null,
     parentalWarnings: List<ParentalWarning> = emptyList(),
     showParentalGuide: Boolean = false,
     onParentalGuideAnimationComplete: () -> Unit = {},
@@ -135,6 +159,12 @@ internal fun PlayerControlsShell(
     foldLayout: Boolean = false,
     gestureController: PlayerGestureController? = null,
     onWake: () -> Unit = {},
+    onCastClick: (() -> Unit)? = null,
+    isCasting: Boolean = false,
+    toolbarLayout: PlayerToolbarLayout = PlayerToolbarLayout.Default,
+    legacyTopButtons: LegacyTopButtonLayout = LegacyPlayerButtonLayouts.DefaultTop,
+    legacyBottomButtons: LegacyBottomButtonLayout = LegacyPlayerButtonLayouts.DefaultBottom,
+    onCustomizeButtonsClick: (() -> Unit)? = null,
 ) {
     if (foldLayout) {
         FoldControls(
@@ -157,14 +187,18 @@ internal fun PlayerControlsShell(
             onTogglePlayback = onTogglePlayback,
             onSeekBack = onSeekBack,
             onSeekForward = onSeekForward,
+            skipBackwardSeconds = skipBackwardSeconds,
+            skipForwardSeconds = skipForwardSeconds,
             onScrubChange = onScrubChange,
             onScrubFinished = onScrubFinished,
             onSubtitleClick = onSubtitleClick,
             onAudioClick = onAudioClick,
             onSourcesClick = onSourcesClick,
             onEpisodesClick = onEpisodesClick,
+            onLiveChannelsClick = onLiveChannelsClick,
             onChaptersClick = onChaptersClick,
             chapters = chapters,
+            onDiscTitlesClick = onDiscTitlesClick,
             onSpeedClick = onSpeedClick,
             onResizeModeClick = onResizeModeClick,
             onVideoSettingsClick = onVideoSettingsClick,
@@ -172,6 +206,8 @@ internal fun PlayerControlsShell(
             onStreamInfoClick = onStreamInfoClick,
             onSubmitIntroClick = onSubmitIntroClick,
             onSwitchEngineClick = onSwitchEngineClick,
+            onCastClick = onCastClick,
+            isCasting = isCasting,
             gestureController = gestureController,
             dimmed = !showPlaybackControls,
             onWake = onWake,
@@ -244,6 +280,12 @@ internal fun PlayerControlsShell(
                     onPartyClick = onPartyClick,
                     partyActive = partyActive,
                     onBack = onBack,
+                    legacyTopButtons = legacyTopButtons,
+                    onSwitchEngineClick = onSwitchEngineClick,
+                    onCastClick = onCastClick,
+                    isCasting = isCasting,
+                    onDiscTitlesClick = onDiscTitlesClick,
+                    onStreamInfoClick = onStreamInfoClick,
                     modifier = Modifier
                         .align(Alignment.TopStart)
                         .fillMaxWidth()
@@ -260,9 +302,14 @@ internal fun PlayerControlsShell(
                         isLocked = isLocked,
                         onLockToggle = onLockToggle,
                         onBack = onBack,
-                        onPartyClick = onPartyClick,
+                        // Modern toolbar model can hide party (pill fallback
+                        // still opens the panel while a party is active).
+                        onPartyClick = onPartyClick?.takeUnless {
+                            PlayerToolbarButton.PARTY in toolbarLayout.hiddenButtons
+                        },
                         partyActive = partyActive,
                         onSwitchEngineClick = onSwitchEngineClick,
+                        onDiscTitlesClick = onDiscTitlesClick,
                         modifier = Modifier
                             .align(Alignment.TopEnd)
                             .windowInsetsPadding(WindowInsets.safeContent.only(WindowInsetsSides.Top))
@@ -297,6 +344,8 @@ internal fun PlayerControlsShell(
                             if (!useLegacyLayout) onInteraction()
                             onTogglePlayback()
                         },
+                        skipBackwardSeconds = skipBackwardSeconds,
+                        skipForwardSeconds = skipForwardSeconds,
                         modifier = Modifier
                             .align(Alignment.Center)
                             .padding(bottom = centerBottomPadding),
@@ -318,8 +367,12 @@ internal fun PlayerControlsShell(
                     onAudioClick = onAudioClick,
                     onSourcesClick = onSourcesClick,
                     onEpisodesClick = onEpisodesClick,
+                    onLiveChannelsClick = onLiveChannelsClick,
                     chapters = chapters,
                     onChaptersClick = onChaptersClick,
+                    legacyBottomButtons = legacyBottomButtons,
+                    qualityLabel = qualityLabel,
+                    onQualityClick = onQualityClick,
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .fillMaxWidth()
@@ -339,6 +392,7 @@ internal fun PlayerControlsShell(
                     if (!hideDetails) {
                         PlayerTimelineDetails(
                             title = title,
+                            titleLogo = titleLogo,
                             seasonNumber = seasonNumber,
                             episodeNumber = episodeNumber,
                             episodeTitle = episodeTitle,
@@ -348,6 +402,13 @@ internal fun PlayerControlsShell(
                         )
                     }
                     PlayerChapterTitle(chapters = chapters, positionMs = displayedPositionMs)
+                    PlayerEndTimeLabel(
+                        positionMs = displayedPositionMs,
+                        durationMs = playbackSnapshot.durationMs,
+                        playbackSpeed = playbackSnapshot.playbackSpeed,
+                        isPlaying = playbackSnapshot.isPlaying,
+                        metrics = metrics,
+                    )
                     PlayerTimeline(
                         snapshot = playbackSnapshot,
                         displayedPositionMs = displayedPositionMs,
@@ -357,6 +418,9 @@ internal fun PlayerControlsShell(
                             onScrubFinished(it)
                         },
                         chapters = chapters,
+                        seekThumbnailUrl = seekThumbnailUrl,
+                        seekThumbnailHeaders = seekThumbnailHeaders,
+                        seekThumbnailPersist = seekThumbnailPersist,
                     )
                     PlayerControlActions(
                         playbackSnapshot = playbackSnapshot,
@@ -369,6 +433,7 @@ internal fun PlayerControlsShell(
                         onAudioClick = onAudioClick,
                         onSourcesClick = onSourcesClick,
                         onEpisodesClick = onEpisodesClick,
+                        onLiveChannelsClick = onLiveChannelsClick,
                         onChaptersClick = onChaptersClick,
                         onNextEpisodeClick = onNextEpisodeClick,
                         onSpeedClick = onSpeedClick,
@@ -376,8 +441,15 @@ internal fun PlayerControlsShell(
                         onVideoSettingsClick = onVideoSettingsClick,
                         onOpenInExternalPlayer = onOpenInExternalPlayer,
                         onStreamInfoClick = onStreamInfoClick,
+                        qualityLabel = qualityLabel,
+                        onQualityClick = onQualityClick,
                         onSubmitIntroClick = onSubmitIntroClick,
                         onInteraction = onInteraction,
+                        toolbarLayout = toolbarLayout,
+                        onSwitchEngineClick = onSwitchEngineClick,
+                        onCastClick = onCastClick,
+                        isCasting = isCasting,
+                        onCustomizeButtonsClick = onCustomizeButtonsClick,
                     )
                 }
             }
@@ -407,6 +479,12 @@ private fun PlayerHeader(
     partyActive: Boolean,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
+    legacyTopButtons: LegacyTopButtonLayout = LegacyPlayerButtonLayouts.DefaultTop,
+    onSwitchEngineClick: (() -> Unit)? = null,
+    onCastClick: (() -> Unit)? = null,
+    isCasting: Boolean = false,
+    onDiscTitlesClick: (() -> Unit)? = null,
+    onStreamInfoClick: () -> Unit = {},
 ) {
     val typeScale = MaterialTheme.nuvioTypeScale
     val metadataAlpha by animateFloatAsState(
@@ -496,53 +574,93 @@ private fun PlayerHeader(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    if (onSubmitIntroClick != null) {
+                    if (onDiscTitlesClick != null) {
                         PlayerHeaderIconButton(
-                            icon = Icons.Rounded.Flag,
-                            contentDescription = stringResource(Res.string.submit_intro_action),
+                            icon = Icons.Rounded.Album,
+                            contentDescription = stringResource(Res.string.player_disc_titles),
                             buttonSize = metrics.headerIconSize + 16.dp,
                             iconSize = metrics.headerIconSize,
-                            onClick = onSubmitIntroClick,
+                            onClick = onDiscTitlesClick,
                         )
                     }
-                    if (onOpenInExternalPlayer != null) {
-                        PlayerHeaderIconButton(
-                            icon = Icons.Filled.SwapHoriz,
-                            contentDescription = stringResource(Res.string.streams_open_external_player),
-                            buttonSize = metrics.headerIconSize + 16.dp,
-                            iconSize = metrics.headerIconSize,
-                            onClick = onOpenInExternalPlayer,
-                        )
-                    }
-                    if (onPartyClick != null) {
-                        PlayerHeaderIconButton(
-                            icon = Icons.Rounded.Groups,
-                            contentDescription = stringResource(Res.string.party_title),
-                            buttonSize = metrics.headerIconSize + 16.dp,
-                            iconSize = metrics.headerIconSize,
-                            onClick = onPartyClick,
-                            tint = if (partyActive) MaterialTheme.colorScheme.primary else Color.White,
-                        )
-                    }
-                    PlayerHeaderIconButton(
-                        icon = if (isLocked) Icons.Rounded.LockOpen else Icons.Rounded.Lock,
-                        contentDescription = if (isLocked) {
-                            stringResource(Res.string.compose_player_unlock_controls)
-                        } else {
-                            stringResource(Res.string.compose_player_lock_controls)
-                        },
-                        buttonSize = metrics.headerIconSize + 16.dp,
-                        iconSize = metrics.headerIconSize,
-                        onClick = onLockToggle,
-                    )
-                    if (onVideoSettingsClick != null) {
-                        PlayerHeaderIconButton(
-                            icon = Icons.Rounded.Build,
-                            contentDescription = stringResource(Res.string.player_action_video_settings),
-                            buttonSize = metrics.headerIconSize + 16.dp,
-                            iconSize = metrics.headerIconSize,
-                            onClick = onVideoSettingsClick,
-                        )
+                    // Customizable legacy top buttons (close always stays, below).
+                    legacyTopButtons.visibleButtons.forEach { button ->
+                        when (button) {
+                            LegacyTopButton.SUBMIT_INTRO -> if (onSubmitIntroClick != null) {
+                                PlayerHeaderIconButton(
+                                    icon = Icons.Rounded.Flag,
+                                    contentDescription = stringResource(Res.string.submit_intro_action),
+                                    buttonSize = metrics.headerIconSize + 16.dp,
+                                    iconSize = metrics.headerIconSize,
+                                    onClick = onSubmitIntroClick,
+                                )
+                            }
+                            LegacyTopButton.EXTERNAL_PLAYER -> if (onOpenInExternalPlayer != null) {
+                                PlayerHeaderIconButton(
+                                    icon = Icons.Filled.SwapHoriz,
+                                    contentDescription = stringResource(Res.string.streams_open_external_player),
+                                    buttonSize = metrics.headerIconSize + 16.dp,
+                                    iconSize = metrics.headerIconSize,
+                                    onClick = onOpenInExternalPlayer,
+                                )
+                            }
+                            LegacyTopButton.PARTY -> if (onPartyClick != null) {
+                                PlayerHeaderIconButton(
+                                    icon = Icons.Rounded.Groups,
+                                    contentDescription = stringResource(Res.string.party_title),
+                                    buttonSize = metrics.headerIconSize + 16.dp,
+                                    iconSize = metrics.headerIconSize,
+                                    onClick = onPartyClick,
+                                    tint = if (partyActive) MaterialTheme.colorScheme.primary else Color.White,
+                                )
+                            }
+                            LegacyTopButton.LOCK -> PlayerHeaderIconButton(
+                                icon = if (isLocked) Icons.Rounded.LockOpen else Icons.Rounded.Lock,
+                                contentDescription = if (isLocked) {
+                                    stringResource(Res.string.compose_player_unlock_controls)
+                                } else {
+                                    stringResource(Res.string.compose_player_lock_controls)
+                                },
+                                buttonSize = metrics.headerIconSize + 16.dp,
+                                iconSize = metrics.headerIconSize,
+                                onClick = onLockToggle,
+                            )
+                            LegacyTopButton.VIDEO_SETTINGS -> if (onVideoSettingsClick != null) {
+                                PlayerHeaderIconButton(
+                                    icon = Icons.Rounded.Build,
+                                    contentDescription = stringResource(Res.string.player_action_video_settings),
+                                    buttonSize = metrics.headerIconSize + 16.dp,
+                                    iconSize = metrics.headerIconSize,
+                                    onClick = onVideoSettingsClick,
+                                )
+                            }
+                            LegacyTopButton.SWITCH_ENGINE -> if (onSwitchEngineClick != null) {
+                                PlayerHeaderIconButton(
+                                    icon = Icons.Filled.SwapHoriz,
+                                    contentDescription = stringResource(Res.string.cd_switch_player_engine),
+                                    buttonSize = metrics.headerIconSize + 16.dp,
+                                    iconSize = metrics.headerIconSize,
+                                    onClick = onSwitchEngineClick,
+                                )
+                            }
+                            LegacyTopButton.CAST -> if (onCastClick != null) {
+                                PlayerHeaderIconButton(
+                                    icon = if (isCasting) Icons.Rounded.CastConnected else Icons.Rounded.Cast,
+                                    contentDescription = stringResource(Res.string.player_cast),
+                                    buttonSize = metrics.headerIconSize + 16.dp,
+                                    iconSize = metrics.headerIconSize,
+                                    onClick = onCastClick,
+                                    tint = if (isCasting) MaterialTheme.colorScheme.primary else Color.White,
+                                )
+                            }
+                            LegacyTopButton.PLAYBACK_INFO -> PlayerHeaderIconButton(
+                                icon = Icons.Rounded.Info,
+                                contentDescription = stringResource(Res.string.compose_player_playback_info),
+                                buttonSize = metrics.headerIconSize + 16.dp,
+                                iconSize = metrics.headerIconSize,
+                                onClick = onStreamInfoClick,
+                            )
+                        }
                     }
                     NuvioBackButton(
                         onClick = onBack,
@@ -592,52 +710,85 @@ private fun CenterControls(
     onSeekForward: () -> Unit,
     onTogglePlayback: () -> Unit,
     modifier: Modifier = Modifier,
+    skipBackwardSeconds: Int = PLAYER_SKIP_SECONDS_DEFAULT,
+    skipForwardSeconds: Int = PLAYER_SKIP_SECONDS_DEFAULT,
 ) {
+    val playerSettings by PlayerSettingsRepository.uiState.collectAsState()
     Row(
         modifier = modifier,
         horizontalArrangement = Arrangement.spacedBy(metrics.centerGap),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        SideControlButton(
-            icon = Icons.Rounded.Replay10,
-            contentDescription = stringResource(Res.string.compose_player_seek_back_10),
+        if (playerSettings.showSkipButtons) SideControlButton(
+            contentDescription = stringResource(Res.string.compose_player_seek_back_seconds, skipBackwardSeconds),
             metrics = metrics,
             onClick = onSeekBack,
-        )
+        ) { SkipStepIcon(seconds = skipBackwardSeconds, forward = false, size = metrics.playIconSize) }
         PlayPauseControlButton(
             isPlaying = snapshot.isPlaying,
             isBuffering = snapshot.isLoading,
             metrics = metrics,
             onClick = onTogglePlayback,
         )
-        SideControlButton(
-            icon = Icons.Rounded.Forward10,
-            contentDescription = stringResource(Res.string.compose_player_seek_forward_10),
+        if (playerSettings.showSkipButtons) SideControlButton(
+            contentDescription = stringResource(Res.string.compose_player_seek_forward_seconds, skipForwardSeconds),
             metrics = metrics,
             onClick = onSeekForward,
-        )
+        ) { SkipStepIcon(seconds = skipForwardSeconds, forward = true, size = metrics.playIconSize) }
     }
 }
 
 @Composable
 private fun SideControlButton(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
     contentDescription: String,
     metrics: PlayerLayoutMetrics,
     onClick: () -> Unit,
+    icon: @Composable () -> Unit,
 ) {
     Box(
         modifier = Modifier
             .clip(CircleShape)
             .clickable(onClick = onClick)
-            .padding(metrics.sideButtonPadding),
+            .padding(metrics.sideButtonPadding)
+            .semantics { this.contentDescription = contentDescription },
         contentAlignment = Alignment.Center,
     ) {
+        icon()
+    }
+}
+
+/** Numbered Material icons exist only for 5/10/30; other steps (3/15) draw the number over Replay. */
+@Composable
+internal fun SkipStepIcon(seconds: Int, forward: Boolean, size: Dp) {
+    val numbered = when (seconds) {
+        5 -> if (forward) Icons.Rounded.Forward5 else Icons.Rounded.Replay5
+        10 -> if (forward) Icons.Rounded.Forward10 else Icons.Rounded.Replay10
+        30 -> if (forward) Icons.Rounded.Forward30 else Icons.Rounded.Replay30
+        else -> null
+    }
+    if (numbered != null) {
+        Icon(numbered, contentDescription = null, tint = Color.White, modifier = Modifier.size(size))
+        return
+    }
+    Box(modifier = Modifier.size(size), contentAlignment = Alignment.Center) {
         Icon(
-            imageVector = icon,
-            contentDescription = contentDescription,
+            imageVector = Icons.Rounded.Replay,
+            contentDescription = null,
             tint = Color.White,
-            modifier = Modifier.size(metrics.playIconSize),
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer { if (forward) scaleX = -1f },
+        )
+        val density = LocalDensity.current
+        Text(
+            text = seconds.toString(),
+            color = Color.White,
+            style = MaterialTheme.nuvioTypeScale.labelSm.copy(
+                fontSize = with(density) { (size * 0.26f).toSp() },
+                lineHeight = with(density) { (size * 0.26f).toSp() },
+                fontWeight = FontWeight.Bold,
+            ),
+            modifier = Modifier.offset(y = size * 0.1f),
         )
     }
 }
@@ -693,9 +844,13 @@ private fun ProgressControls(
     onAudioClick: () -> Unit,
     onSourcesClick: (() -> Unit)? = null,
     onEpisodesClick: (() -> Unit)? = null,
+    onLiveChannelsClick: (() -> Unit)? = null,
     chapters: List<PlayerChapter> = emptyList(),
     onChaptersClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
+    legacyBottomButtons: LegacyBottomButtonLayout = LegacyPlayerButtonLayouts.DefaultBottom,
+    qualityLabel: String? = null,
+    onQualityClick: (() -> Unit)? = null,
 ) {
     val aspectRatioPainter = appIconPainter(AppIconResource.PlayerAspectRatio)
     val subtitlesPainter = appIconPainter(AppIconResource.PlayerSubtitles)
@@ -716,65 +871,96 @@ private fun ProgressControls(
             onScrubChange = onScrubChange,
             onScrubFinished = onScrubFinished,
             chapters = chapters,
+            playbackSpeed = playbackSnapshot.playbackSpeed,
+            isPlaying = playbackSnapshot.isPlaying,
         )
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.Center,
         ) {
+            val glassEnabled by PlayerSettingsRepository.uiState.collectAsState()
             Surface(
-                color = Color.Black.copy(alpha = 0.5f),
+                color = if (glassEnabled.playerControlGlassEnabled) {
+                    Color.Black.copy(alpha = 0.5f)
+                } else {
+                    Color.Transparent
+                },
                 shape = RoundedCornerShape(24.dp),
-                modifier = Modifier.border(
-                    width = 1.dp,
-                    color = Color.White.copy(alpha = 0.2f),
-                    shape = RoundedCornerShape(24.dp),
-                ),
+                modifier = if (glassEnabled.playerControlGlassEnabled) {
+                    Modifier.border(
+                        width = 1.dp,
+                        color = Color.White.copy(alpha = 0.2f),
+                        shape = RoundedCornerShape(24.dp),
+                    )
+                } else {
+                    Modifier
+                },
             ) {
                 Row(
                     modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
                     horizontalArrangement = Arrangement.Center,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    PlayerActionPillButton(
-                        label = stringResource(resizeMode.labelRes),
-                        painter = aspectRatioPainter,
-                        onClick = onResizeModeClick,
-                    )
-                    PlayerActionPillButton(
-                        label = formatPlaybackSpeedLabel(playbackSnapshot.playbackSpeed),
-                        icon = Icons.Filled.Speed,
-                        onClick = onSpeedClick,
-                    )
-                    PlayerActionPillButton(
-                        label = stringResource(Res.string.compose_player_subs),
-                        painter = subtitlesPainter,
-                        onClick = onSubtitleClick,
-                    )
-                    PlayerActionPillButton(
-                        label = stringResource(Res.string.compose_player_audio),
-                        painter = audioPainter,
-                        onClick = onAudioClick,
-                    )
-                    if (onChaptersClick != null) {
-                        PlayerActionPillButton(
-                            label = stringResource(Res.string.compose_player_chapters),
-                            icon = Icons.AutoMirrored.Rounded.Toc,
-                            onClick = onChaptersClick,
-                        )
-                    }
-                    if (onSourcesClick != null) {
-                        PlayerActionPillButton(
-                            label = stringResource(Res.string.compose_player_sources),
-                            painter = sourcePainter,
-                            onClick = onSourcesClick,
-                        )
-                    }
-                    if (onEpisodesClick != null) {
-                        PlayerActionPillButton(
-                            label = stringResource(Res.string.compose_player_episodes),
-                            painter = episodesPainter,
-                            onClick = onEpisodesClick,
-                        )
+                    // Customizable legacy bottom buttons, in layout order.
+                    legacyBottomButtons.visibleButtons.forEach { button ->
+                        when (button) {
+                            LegacyBottomButton.RESIZE -> PlayerActionPillButton(
+                                label = stringResource(resizeMode.labelRes),
+                                painter = aspectRatioPainter,
+                                onClick = onResizeModeClick,
+                            )
+                            LegacyBottomButton.SPEED -> PlayerActionPillButton(
+                                label = formatPlaybackSpeedLabel(playbackSnapshot.playbackSpeed),
+                                icon = Icons.Filled.Speed,
+                                onClick = onSpeedClick,
+                            )
+                            LegacyBottomButton.SUBTITLES -> PlayerActionPillButton(
+                                label = stringResource(Res.string.compose_player_subs),
+                                painter = subtitlesPainter,
+                                onClick = onSubtitleClick,
+                            )
+                            LegacyBottomButton.AUDIO -> PlayerActionPillButton(
+                                label = stringResource(Res.string.compose_player_audio),
+                                painter = audioPainter,
+                                onClick = onAudioClick,
+                            )
+                            LegacyBottomButton.CHAPTERS -> if (onChaptersClick != null) {
+                                PlayerActionPillButton(
+                                    label = stringResource(Res.string.compose_player_chapters),
+                                    icon = Icons.AutoMirrored.Rounded.Toc,
+                                    onClick = onChaptersClick,
+                                )
+                            }
+                            LegacyBottomButton.SOURCES -> if (onSourcesClick != null) {
+                                PlayerActionPillButton(
+                                    label = stringResource(Res.string.compose_player_sources),
+                                    painter = sourcePainter,
+                                    onClick = onSourcesClick,
+                                )
+                            }
+                            LegacyBottomButton.EPISODES -> if (onEpisodesClick != null) {
+                                PlayerActionPillButton(
+                                    label = stringResource(Res.string.compose_player_episodes),
+                                    painter = episodesPainter,
+                                    onClick = onEpisodesClick,
+                                )
+                            }
+                            LegacyBottomButton.LIVE_CHANNELS -> if (onLiveChannelsClick != null) {
+                                PlayerActionPillButton(
+                                    label = stringResource(Res.string.compose_player_channels),
+                                    icon = Icons.Rounded.Tv,
+                                    onClick = onLiveChannelsClick,
+                                )
+                            }
+                            LegacyBottomButton.QUALITY -> if (onQualityClick != null) {
+                                PlayerActionPillButton(
+                                    label = qualityLabel?.takeIf { it.isNotBlank() }
+                                        ?: stringResource(Res.string.player_toolbar_button_quality),
+                                    icon = Icons.Rounded.HighQuality,
+                                    onClick = onQualityClick,
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -791,6 +977,8 @@ internal fun PlayerSeekBar(
     onScrubFinished: (Long) -> Unit,
     modifier: Modifier = Modifier,
     chapters: List<PlayerChapter> = emptyList(),
+    playbackSpeed: Float = 1f,
+    isPlaying: Boolean = true,
 ) {
     val seekDurationMs = durationMs.coerceAtLeast(1L)
     val seekDescription = stringResource(Res.string.player_seek_position)
@@ -802,6 +990,15 @@ internal fun PlayerSeekBar(
                 .fillMaxWidth()
                 .height(metrics.sliderTouchHeight)
                 .graphicsLayer(scaleY = metrics.sliderScaleY)
+                .tapToSeekOnTimeline(
+                    durationMs = durationMs,
+                    currentPositionMs = { displayedPositionMs },
+                    onSeek = { positionMs ->
+                        val targetPositionMs = positionMs.coerceIn(0L, seekDurationMs)
+                        onScrubChange(targetPositionMs)
+                        onScrubFinished(targetPositionMs)
+                    },
+                )
                 .semantics { contentDescription = seekDescription },
             state = seekState,
             onValueChange = { value -> onScrubChange(value.toLong()) },
@@ -818,6 +1015,13 @@ internal fun PlayerSeekBar(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             TimePill(text = formatPlaybackTime(displayedPositionMs), fontSize = metrics.timeSize)
+            PlayerEndTimeLabel(
+                positionMs = displayedPositionMs,
+                durationMs = durationMs,
+                playbackSpeed = playbackSpeed,
+                isPlaying = isPlaying,
+                metrics = metrics,
+            )
             TimePill(text = formatPlaybackTime(durationMs), fontSize = metrics.timeSize)
         }
     }
@@ -991,11 +1195,20 @@ private fun TimePill(
     text: String,
     fontSize: androidx.compose.ui.unit.TextUnit,
 ) {
+    val playerSettings by PlayerSettingsRepository.uiState.collectAsState()
+    val glass = playerSettings.playerControlGlassEnabled
     Box(
         modifier = Modifier
             .clip(RoundedCornerShape(12.dp))
-            .background(Color.Black.copy(alpha = 0.5f))
-            .border(1.dp, Color.White.copy(alpha = 0.2f), RoundedCornerShape(12.dp))
+            .then(
+                if (glass) {
+                    Modifier
+                        .background(Color.Black.copy(alpha = 0.5f))
+                        .border(1.dp, Color.White.copy(alpha = 0.2f), RoundedCornerShape(12.dp))
+                } else {
+                    Modifier
+                },
+            )
             .padding(horizontal = 10.dp, vertical = 4.dp),
     ) {
         Text(

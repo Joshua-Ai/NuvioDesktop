@@ -189,8 +189,8 @@ internal object TrailerExtractionPlatform {
         diagnostic(
             "selected mode=$mode video=[$videoSummary] audio=[${bestAudio.takeIf { useSeparatedStreams }.diagnosticSummary()}]",
         )
-        diagnostic("source videoUrl=$videoUrl")
-        diagnostic("source audioUrl=${audioUrl ?: "none"}")
+        diagnostic("source video ${describeUrl(videoUrl)}")
+        diagnostic("source audio ${audioUrl?.let(::describeUrl) ?: "none"}")
         TrailerPlaybackSource(
             videoUrl = videoUrl,
             audioUrl = audioUrl,

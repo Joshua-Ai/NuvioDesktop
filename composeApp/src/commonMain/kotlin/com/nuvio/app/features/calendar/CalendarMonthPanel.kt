@@ -37,7 +37,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
-import coil3.compose.AsyncImage
+import com.nuvio.app.core.ui.NuvioAsyncImage
+import com.nuvio.app.core.ui.NuvioDesktopImageScaling
 import com.nuvio.app.core.ui.Chip
 import com.nuvio.app.core.ui.nuvio
 import nuvio.composeapp.generated.resources.Res
@@ -272,10 +273,12 @@ private fun MonthCell(cell: CalendarMonthCell, selected: Boolean, wideArtwork: B
             .clickable(onClick = onClick),
     ) {
         if (artwork != null) {
-            AsyncImage(
+            // Up to 42 cells compose at once: cap decode to card size.
+            NuvioAsyncImage(
                 model = artwork,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
+                desktopImageScaling = NuvioDesktopImageScaling.Card,
                 modifier = Modifier
                     .fillMaxSize()
                     .alpha(if (cell.inMonth) 1f else 0.35f),

@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_anilist_paste_link">Aanmeldlink plakken</string>
+    <string name="settings_anilist_paste_title">AniList-aanmelding voltooien</string>
+    <string name="settings_anilist_paste_description">Op desktop stuurt de browser je mogelijk niet automatisch terug naar Nuvio. Kopieer na goedkeuring het volledige adres uit je browser (het begint met nuvio://auth/anilist en bevat access_token) en plak het hier. Je kunt ook alleen het toegangstoken plakken.</string>
+    <string name="settings_anilist_paste_label">Aanmeldlink of toegangstoken</string>
+    <string name="settings_anilist_paste_action">Verbinden</string>
+    <string name="settings_anilist_paste_invalid">Dat lijkt geen AniList-aanmeldlink. Kopieer het volledige adres nadat je in je browser hebt goedgekeurd en probeer het opnieuw.</string>
+</resources>

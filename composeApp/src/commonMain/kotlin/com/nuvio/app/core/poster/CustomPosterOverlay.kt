@@ -41,7 +41,9 @@ fun MetaPreview.withCustomPosterUrl(pattern: String): MetaPreview {
         poster = resolvedPoster ?: poster,
         rawPosterUrl = rawPosterUrl ?: poster,
         landscapePoster = resolvedLandscape ?: landscapePoster,
-        rawLandscapePosterUrl = if (rawPosterUrl == null) landscapePoster else rawLandscapePosterUrl,
+        // Record unconditionally: an existing raw poster with no raw
+        // landscape otherwise loses the original landscape on reapply.
+        rawLandscapePosterUrl = rawLandscapePosterUrl ?: landscapePoster,
     )
 }
 
@@ -60,12 +62,20 @@ fun MetaPreview.reapplyCustomPosterUrl(pattern: String): MetaPreview {
     return restored.withCustomPosterUrl(pattern)
 }
 
-fun List<MetaPreview>.reapplyCustomPosterUrls(pattern: String): List<MetaPreview> =
-    map { it.reapplyCustomPosterUrl(pattern) }
+fun List<MetaPreview>.reapplyCustomPosterUrls(pattern: String): List<MetaPreview> {
+    // Identity short-circuit: blank pattern + no prior overlay is the
+    // default, and publishCurrentState calls this for every row on every
+    // publish — allocating a fresh list (and defeating Compose skipping)
+    // for a no-op is pure churn on low-end hardware.
+    if (pattern.isBlank() && none { it.rawPosterUrl != null }) return this
+    val mapped = map { it.reapplyCustomPosterUrl(pattern) }
+    return if (mapped.indices.all { mapped[it] === this[it] }) this else mapped
+}
 
 fun List<MetaPreview>.withCustomPosterUrls(pattern: String): List<MetaPreview> {
     if (pattern.isBlank()) return this
-    return map { it.withCustomPosterUrl(pattern) }
+    val mapped = map { it.withCustomPosterUrl(pattern) }
+    return if (mapped.indices.all { mapped[it] === this[it] }) this else mapped
 }
 
 /**

@@ -50,7 +50,12 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.nuvio.app.core.ui.NuvioDesktopImageScaling
+import com.nuvio.app.core.ui.focusedAlignment
+import com.nuvio.app.core.ui.rememberBackdropFocusState
+import com.nuvio.app.core.ui.revealAlpha
+import com.nuvio.app.features.settings.PerformanceSettingsRepository
 import com.nuvio.app.core.ui.NuvioAsyncImage as AsyncImage
 import com.nuvio.app.core.ui.desktopPageHorizontalPaddingForWidth
 import com.nuvio.app.core.ui.featherArtwork
@@ -155,8 +160,17 @@ fun DetailHero(
                     val imageUrl = meta.background ?: meta.poster
                     val backdropScale = if (isTablet) 1f else 1.08f
                     if (imageUrl != null) {
+                        val modelUrl = if (isDesktop) originalTmdbImageUrl(imageUrl) else imageUrl
+                        // Performance mode skips backdrop saliency analysis.
+                        val performanceModeEnabled by remember {
+                            PerformanceSettingsRepository.ensureLoaded()
+                            PerformanceSettingsRepository.effectiveEnabled
+                        }.collectAsStateWithLifecycle()
+                        val backdropFocus = rememberBackdropFocusState(
+                            if (performanceModeEnabled) null else modelUrl,
+                        )
                         AsyncImage(
-                            model = if (isDesktop) originalTmdbImageUrl(imageUrl) else imageUrl,
+                            model = modelUrl,
                             contentDescription = meta.name,
                             desktopAnimation = NuvioDesktopAnimation.Always,
                             modifier = Modifier
@@ -165,19 +179,24 @@ fun DetailHero(
                                 .height(heroHeight)
                                 .heroStretchZoom(stretchPx)
                                 .graphicsLayer {
+                                    alpha = backdropFocus.revealAlpha
                                     translationY = scrollOffset() * 0.5f
                                     scaleX = backdropScale
                                     scaleY = backdropScale
                                 },
-                            alignment = if (isTablet) Alignment.TopCenter else Alignment.Center,
+                            alignment = backdropFocus.focusedAlignment(
+                                if (isTablet) Alignment.TopCenter else Alignment.Center,
+                            ),
                             contentScale = ContentScale.Crop,
                             desktopImageScaling = NuvioDesktopImageScaling.Disabled,
                             onSuccess = { state ->
+                                backdropFocus.onImageLoaded(state.result.image)
                                 onBackdropLoaded(
                                     state.painter,
                                     loadedBackdropImageBitmap(state.result),
                                 )
                             },
+                            onError = { backdropFocus.onImageFailed() },
                         )
                     } else {
                         Box(

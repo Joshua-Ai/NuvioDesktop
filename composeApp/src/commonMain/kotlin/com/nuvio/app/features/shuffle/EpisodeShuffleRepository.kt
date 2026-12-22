@@ -47,7 +47,15 @@ internal object EpisodeShuffleRepository {
     fun save(contentId: String, settings: EpisodeShuffleSettings, profileId: Int): Boolean {
         if (contentId.isBlank()) return false
         val profile = if (loadedProfileId == profileId) state.value else readProfile(profileId)
-        return persist(profile.copy(shows = profile.shows + (contentId to settings)), profileId).also { saved ->
+        // Default settings (shuffle stopped, nothing remembered) prune
+        // the entry instead of leaving a permanent row per show ever
+        // shuffled, re-serialized on every save.
+        val shows = if (settings == EpisodeShuffleSettings()) {
+            profile.shows - contentId
+        } else {
+            profile.shows + (contentId to settings)
+        }
+        return persist(profile.copy(shows = shows), profileId).also { saved ->
             if (saved) ShuffleSurface.entries.forEach { shuffle.clearSelection(profileId, contentId, it) }
         }
     }
@@ -60,6 +68,24 @@ internal object EpisodeShuffleRepository {
         }
     }.isSuccess
 
+    /**
+     * Erase one profile's stored shuffle settings (profile deletion), so
+     * a recreated profile reusing the index does not inherit them. Call
+     * from ProfileRepository.removeLocalProfileData alongside the other
+     * per-profile erasures.
+     */
+    fun removeProfileData(profileId: Int) {
+        runCatching { EpisodeShuffleStorage.remove(profileId) }
+        // Sessions are keyed by profileId and may exist for a profile
+        // that is not currently loaded; clear them unconditionally or a
+        // recreated index inherits a live selection.
+        shuffle.clearProfile(profileId)
+        if (loadedProfileId == profileId) {
+            loadedProfileId = null
+            state.value = EpisodeShuffleProfile()
+        }
+    }
+
     fun clearLocalState() {
         loadedProfileId = null
         state.value = EpisodeShuffleProfile()
@@ -70,4 +96,5 @@ internal object EpisodeShuffleRepository {
 internal expect object EpisodeShuffleStorage {
     fun load(profileId: Int): String?
     fun save(profileId: Int, payload: String)
+    fun remove(profileId: Int)
 }

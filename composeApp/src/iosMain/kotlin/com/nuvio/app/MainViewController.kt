@@ -4,6 +4,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.uikit.OnFocusBehavior
 import androidx.compose.ui.window.ComposeUIViewController
+import com.nuvio.app.core.logging.LoggingConfig
 import com.nuvio.app.core.ui.LocalFold
 import com.nuvio.app.core.ui.LocalVerticalBarPadding
 import com.nuvio.app.core.ui.LocalVerticalBarWidth
@@ -18,8 +19,12 @@ import platform.UIKit.UIViewController
 private val nuvioBackgroundColor = UIColor(red = 0.051, green = 0.051, blue = 0.051, alpha = 1.0)
 
 @Suppress("unused")
-fun MainViewController(): UIViewController = nuvioComposeViewController {
-    App()
+fun MainViewController(): UIViewController {
+    // Warn floor by default; in-app debug capture lowers it live.
+    LoggingConfig.install()
+    return nuvioComposeViewController {
+        App()
+    }
 }
 
 @Suppress("unused")
@@ -31,10 +36,11 @@ fun MainViewController(
     onGoBack: () -> Unit,
     onReplace: (AppRoute) -> Unit,
     onActivate: (String) -> Unit,
-    onTabTitles: (String, String, String, String, String, String) -> Unit,
+    onTabTitles: (String, String, String, String, String, String, String) -> Unit,
     appGateController: AppGateController,
     verticalBar: VerticalBar,
 ): UIViewController {
+    LoggingConfig.install()
     val initialTab = AppScreenTab.fromName(initialTabName)
     return nuvioComposeViewController(verticalBar) {
         App(

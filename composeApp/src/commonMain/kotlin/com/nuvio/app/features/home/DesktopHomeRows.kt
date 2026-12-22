@@ -12,6 +12,18 @@ import com.nuvio.app.features.catalog.mergeCatalogItems
 internal const val DESKTOP_HOME_ROW_ITEM_LIMIT = 64
 internal const val DESKTOP_HOME_ROW_MAX_PAGES = 4
 
+// Performance mode (Surface Go 2): a row still scrolls well past a screenful
+// at 32 items, but completing it costs half the pages, parsing and poster
+// work behind first paint. Full catalog remains one View-All tap away.
+internal const val DESKTOP_HOME_ROW_ITEM_LIMIT_PERFORMANCE_MODE = 32
+internal const val DESKTOP_HOME_ROW_MAX_PAGES_PERFORMANCE_MODE = 2
+
+internal fun desktopHomeRowItemLimit(performanceMode: Boolean): Int =
+    if (performanceMode) DESKTOP_HOME_ROW_ITEM_LIMIT_PERFORMANCE_MODE else DESKTOP_HOME_ROW_ITEM_LIMIT
+
+internal fun desktopHomeRowMaxPages(performanceMode: Boolean): Int =
+    if (performanceMode) DESKTOP_HOME_ROW_MAX_PAGES_PERFORMANCE_MODE else DESKTOP_HOME_ROW_MAX_PAGES
+
 /** Where a desktop home row continues after the pages loaded so far. */
 internal data class DesktopRowContinuation(
     val nextSkip: Int,
@@ -24,9 +36,10 @@ internal fun desktopRowContinuation(
     supportsPagination: Boolean,
     firstPage: CatalogPage,
     itemCount: Int,
+    itemLimit: Int = DESKTOP_HOME_ROW_ITEM_LIMIT,
 ): DesktopRowContinuation? {
     val nextSkip = firstPage.nextSkip
-    if (!supportsPagination || nextSkip == null || itemCount >= DESKTOP_HOME_ROW_ITEM_LIMIT) return null
+    if (!supportsPagination || nextSkip == null || itemCount >= itemLimit) return null
     return DesktopRowContinuation(
         nextSkip = nextSkip,
         rawItemCount = firstPage.rawItemCount,
@@ -38,9 +51,10 @@ internal fun desktopRowContinuation(
 internal fun HomeCatalogSection.extendedWith(
     laterPages: CatalogPage,
     continuation: DesktopRowContinuation,
+    itemLimit: Int = DESKTOP_HOME_ROW_ITEM_LIMIT,
 ): HomeCatalogSection =
     copy(
-        items = mergeCatalogItems(items, laterPages.items).take(DESKTOP_HOME_ROW_ITEM_LIMIT),
+        items = mergeCatalogItems(items, laterPages.items).take(itemLimit),
         availableItemCount = continuation.rawItemCount + laterPages.rawItemCount,
         hasMore = laterPages.nextSkip != null,
     )

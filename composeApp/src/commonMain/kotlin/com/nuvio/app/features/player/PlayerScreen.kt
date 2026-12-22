@@ -1,8 +1,14 @@
 package com.nuvio.app.features.player
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.nuvio.app.features.details.MetaDetailsRepository
 import com.nuvio.app.features.party.PartyMedia
+import kotlinx.coroutines.CancellationException
 
 @Composable
 internal fun PlayerScreen(
@@ -24,6 +30,7 @@ internal fun PlayerScreen(
     onOpenInExternalPlayer: ((ExternalPlayerPlaybackRequest) -> Boolean)? = null,
     onOpenExternalUrl: ((String) -> Unit)? = null,
     onOpenPartyMedia: (PartyMedia) -> Unit = {},
+    onOpenMetaDetails: ((com.nuvio.app.features.home.MetaPreview) -> Unit)? = null,
     modifier: Modifier = Modifier,
     logo: String? = null,
     poster: String? = null,
@@ -51,6 +58,41 @@ internal fun PlayerScreen(
     sourceFromLinkCache: Boolean = false,
     sourceAutoSelected: Boolean = false,
 ) {
+    // Playback started without a logo (e.g. from Continue Watching) still gets
+    // title artwork: cached meta first, then a meta fetch (cached, and the
+    // runtime fetches the same meta for episode data). Mirrors Enhanced's
+    // fetchLightweight lookup; Desktop has no lightweight variant, so this
+    // uses fetch(), which does not touch the details UI state.
+    // Only look a logo up when it will actually be shown: fetching meta for
+    // artwork the user disabled wastes a network round-trip on low-end
+    // hardware, and private viewing must not reveal the title to addons.
+    val playerSettings by remember {
+        PlayerSettingsRepository.ensureLoaded()
+        PlayerSettingsRepository.uiState
+    }.collectAsStateWithLifecycle()
+    val logoLookupEnabled = playerSettings.showPlayerTitleLogo &&
+        !playerSettings.privateViewingEnabled
+    val resolvedLogo by produceState(
+        initialValue = logo?.takeIf { it.isNotBlank() }
+            ?: MetaDetailsRepository.peek(type = parentMetaType, id = parentMetaId)
+                ?.logo?.takeIf { it.isNotBlank() },
+        logo,
+        parentMetaType,
+        parentMetaId,
+        logoLookupEnabled,
+    ) {
+        if (!logoLookupEnabled || value != null ||
+            parentMetaType in PlayerLogoLookupSkippedTypes
+        ) return@produceState
+        value = try {
+            MetaDetailsRepository.fetch(type = parentMetaType, id = parentMetaId)
+                ?.logo?.takeIf { it.isNotBlank() }
+        } catch (error: CancellationException) {
+            throw error
+        } catch (_: Throwable) {
+            null
+        }
+    }
     PlayerScreenContent(
         PlayerScreenArgs(
             profileId = profileId,
@@ -71,7 +113,7 @@ internal fun PlayerScreen(
             onOpenInExternalPlayer = onOpenInExternalPlayer,
             onOpenExternalUrl = onOpenExternalUrl,
             modifier = modifier,
-            logo = logo,
+            logo = resolvedLogo,
             poster = poster,
             background = background,
             seasonNumber = seasonNumber,
@@ -94,9 +136,12 @@ internal fun PlayerScreen(
             launchId = launchId,
             sourceFilename = sourceFilename,
             onOpenPartyMedia = onOpenPartyMedia,
+            onOpenMetaDetails = onOpenMetaDetails,
             stream = stream,
             sourceFromLinkCache = sourceFromLinkCache,
             sourceAutoSelected = sourceAutoSelected,
         )
     )
 }
+
+private val PlayerLogoLookupSkippedTypes = setOf("tv", "channel")

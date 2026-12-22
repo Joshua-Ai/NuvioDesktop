@@ -40,6 +40,11 @@ internal fun launchExternalPlayer(
         monitor?.close()
         return null
     }
+    if (intent.request.keepTorrentEngineAlive) {
+        process.onExit().thenRun {
+            ExternalPlayerTorrentKeepAlive.release(intent.request.sourceUrl)
+        }
+    }
     if (session == null || monitor == null) {
         process.onExit().thenRun { scope.launch { onResult(null) } }
         return process

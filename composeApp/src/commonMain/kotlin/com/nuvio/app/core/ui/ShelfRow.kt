@@ -1,6 +1,7 @@
 package com.nuvio.app.core.ui
 
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.animateScrollBy
@@ -25,6 +26,7 @@ import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -35,6 +37,7 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import com.nuvio.app.controller.rememberIsControllerNavigationActive
+import com.nuvio.app.features.settings.PerformanceSettingsRepository
 import com.nuvio.app.isDesktop
 import kotlinx.coroutines.launch
 import nuvio.composeapp.generated.resources.Res
@@ -42,6 +45,7 @@ import nuvio.composeapp.generated.resources.action_next
 import nuvio.composeapp.generated.resources.action_previous
 import org.jetbrains.compose.resources.stringResource
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun ShelfRow(
     state: LazyListState,
@@ -51,12 +55,18 @@ internal fun ShelfRow(
     showScrollbar: Boolean = false,
     content: LazyListScope.() -> Unit,
 ) {
+    // Enhanced shelf cache window, halved in performance mode so fewer
+    // off-screen poster cards compose ahead of the viewport on low-end
+    // hardware (see PosterImagePrefetch.kt). Collected so toggling the
+    // setting applies live.
+    val performanceMode by PerformanceSettingsRepository.effectiveEnabled.collectAsState()
     val row: @Composable () -> Unit = {
         LazyRow(
             state = state,
             modifier = modifier.nuvioDesktopDragScroll(state),
             contentPadding = contentPadding,
             horizontalArrangement = horizontalArrangement,
+            cacheWindow = shelfRowCacheWindow(performanceMode),
             content = content,
         )
     }

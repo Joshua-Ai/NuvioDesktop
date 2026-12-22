@@ -5,6 +5,8 @@ import com.nuvio.app.features.player.AndroidPlaybackEngine
 import com.nuvio.app.features.player.PlayerSettingsRepository
 import com.nuvio.app.features.streams.StreamItem
 import com.nuvio.app.features.streams.StreamProxyHeaders
+import com.nuvio.app.features.settings.PerformanceSettingsRepository
+import com.nuvio.app.isDesktop
 import com.nuvio.app.isIos
 import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
@@ -117,6 +119,11 @@ internal object ServerPlayback {
             stop(url)
             return
         }
+        // Private viewing: never report start/progress/pause to the server.
+        if (PlayerSettingsRepository.uiState.value.privateViewingEnabled) {
+            playback.privateViewing = true
+            return
+        }
         playback.onSnapshot(positionMs, isPlaying, isLoading)
     }
 
@@ -151,10 +158,27 @@ internal object ServerPlayback {
 
     private fun List<ServerTrack>.selectedIndex(): Int? = firstOrNull { it.selected }?.index
 
-    private fun capabilities() = ServerPlayerCapabilities(
-        directPlayAll = isIos ||
-            PlayerSettingsRepository.uiState.value.androidPlaybackEngine == AndroidPlaybackEngine.Libmpv,
-    )
+    private fun capabilities(): ServerPlayerCapabilities {
+        // Desktop is mpv too: without this it fell through to the
+        // ExoPlayer/phone profile on every server, so ordinary 1080p MKVs
+        // (DTS/TrueHD audio, ts/avi containers) remuxed/transcoded
+        // server-side instead of direct-playing. In performance mode the
+        // profile is capped at 1080p hardware codecs so 4K/AV1/HDR files
+        // convert instead of software-decoding on a low-end iGPU.
+        val profile = when {
+            isDesktop && PerformanceSettingsRepository.isEnabled ->
+                ServerDirectPlayProfile.DESKTOP_MPV_CAPPED
+            isDesktop -> ServerDirectPlayProfile.DESKTOP_MPV
+            isIos ||
+                PlayerSettingsRepository.uiState.value.androidPlaybackEngine == AndroidPlaybackEngine.Libmpv ->
+                ServerDirectPlayProfile.MPV
+            else -> ServerDirectPlayProfile.EXOPLAYER
+        }
+        return ServerPlayerCapabilities(
+            directPlayAll = profile != ServerDirectPlayProfile.EXOPLAYER,
+            profile = profile,
+        )
+    }
 
     /** A queued report with its enqueue order, so stale progress reports can be skipped. */
     private class QueuedEvent(val sequence: Long, val event: ServerPlaybackEvent)
@@ -175,6 +199,7 @@ internal object ServerPlayback {
         )
         var started = false
             private set
+        var privateViewing = false
         var lastPositionMs = 0L
         private var paused = false
         private var lastReportPositionMs = 0L
@@ -240,7 +265,16 @@ internal object ServerPlayback {
         }
 
         fun stop() = synchronized(lock) {
-            send(ServerPlaybackEventType.STOP, lastPositionMs, isPaused = true)
+            // If private viewing was on at any point, or nothing was ever
+            // reported, tear down without a position: a STOP with the final
+            // position leaks it, and a STOP at 0 can clear the resume point.
+            val private = privateViewing ||
+                PlayerSettingsRepository.uiState.value.privateViewingEnabled
+            if (private || !started) {
+                send(ServerPlaybackEventType.TEARDOWN, 0L, isPaused = true)
+            } else {
+                send(ServerPlaybackEventType.STOP, lastPositionMs, isPaused = true)
+            }
             controlEvents.close()
             while (progressEvents.tryReceive().isSuccess) {
                 // Drop pending progress reports; the session is over.

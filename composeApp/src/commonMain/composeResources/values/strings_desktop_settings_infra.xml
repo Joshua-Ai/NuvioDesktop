@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Desktop-accurate copy for the settings infrastructure port. The merged
+         Enhanced strings describe mobile coverage, which is not true here. -->
+    <string name="settings_advanced_dns_note_desktop">Applies to Nuvio\'s OkHttp connections on desktop: addons, poster images, subtitle auto-sync and update downloads. It does not cover downloads, mpv playback, trailer extraction, the main API client (trackers and media servers, Ktor CIO on desktop), or account sync, which keep using the system DNS. If a lookup fails, Nuvio falls back to the system DNS and says so here, unless strict mode is on. AdGuard and Quad9 also filter known ad and malware domains, so some hosts will not resolve with them.</string>
+    <string name="settings_advanced_dns_note_android">Applies to Nuvio\'s OkHttp connections on this device: addons, metadata, images, downloads, subtitles, updates and the API client. It does not cover account sync, the libmpv engine or web sign-in pages, which keep using the system DNS. If a lookup fails, Nuvio falls back to the system DNS and says so here, unless strict mode is on. AdGuard and Quad9 also filter known ad and malware domains, so some hosts will not resolve with them.</string>
+    <string name="settings_advanced_dns_strict">Strict DNS over HTTPS</string>
+    <string name="settings_advanced_dns_strict_description">If the DNS over HTTPS provider is unreachable, fail instead of falling back to the system DNS. More private, but lookups break while the provider is down or blocked.</string>
+    <string name="settings_advanced_dns_status_fallback">%1$s unreachable — using system DNS (%2$d fallbacks)</string>
+    <string name="settings_advanced_dns_status_strict_failed">%1$s unreachable — strict mode is refusing system DNS (%2$d failures)</string>
+    <string name="settings_advanced_dns_provider_filtering">%1$s (filters ads/malware)</string>
+    <string name="updates_integrity_failed">The downloaded update did not match its published size or checksum, so it was discarded.</string>
+    <string name="updates_untrusted_url">The update download address was not a trusted GitHub address, so it was refused.</string>
+    <string name="settings_backup_export_description_desktop">Save this profile\'s settings to a JSON file. This is a settings file, not a full backup: passwords, API keys, tokens, provider sign-ins, WebDAV and media-server credentials, addon/plugin repository URLs, Live TV sources, collections, trackers and your Nuvio account are never included, and library, watch progress and history restore only through account sync — without an account they are not backed up anywhere. A few settings in the file (DNS, update channel, Discord, P2P, downloads, app language and font) apply to the whole device. Local font and background image files cannot be included</string>
+    <string name="settings_backup_import_confirm_message_desktop">Settings from this file will be applied to the current profile (settings missing from the file keep their current values), and device-wide settings in it — DNS, update channel, Discord, P2P, downloads, app language and font — will change for every profile. Your passwords, API keys, addons, plugins, Live TV sources and sign-ins stay unchanged, because they are never stored in the export file. You can undo the import afterwards from this section.</string>
+    <string name="settings_backup_import_confirm_metadata">Exported %1$s from profile %2$s (app version %3$s).</string>
+    <string name="settings_backup_import_confirm_metadata_unknown">This file does not say when or from which profile it was exported.</string>
+    <string name="settings_backup_import_partial_sections">Settings imported, but these sections couldn\'t be applied: %1$s</string>
+    <string name="settings_backup_undo_import">Undo Last Import</string>
+    <string name="settings_backup_undo_import_description">Restore the settings from before the last import. The snapshot is kept only until the app closes</string>
+    <string name="settings_backup_import_confirm_applied_to">It will be applied to %1$s.</string>
+    <string name="settings_backup_import_confirm_profile_fallback">profile %1$d</string>
+    <string name="settings_backup_import_confirm_unknown_date">unknown date</string>
+    <string name="settings_backup_import_confirm_unknown">unknown</string>
+</resources>

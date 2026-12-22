@@ -23,6 +23,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.lerp
 import coil3.compose.LocalPlatformContext
 import com.nuvio.app.core.ui.CinematicBackground
+import com.nuvio.app.core.ui.LocalDynamicArtworkBackgroundActive
 import com.nuvio.app.core.ui.HeroArtwork
 import com.nuvio.app.core.ui.dominantBackdropBlendColor
 import com.nuvio.app.core.ui.loadArtworkThumbnail
@@ -129,7 +130,11 @@ internal fun HomeBackdrop(state: HomeBackdropState, listState: LazyListState) {
         }
     }
     if (!state.cinematic) {
-        Box(Modifier.fillMaxSize().drawBehind { drawRect(state.color.value) })
+        // The dynamic artwork wash (when enabled) is the home background;
+        // don't paint the backdrop colour over it.
+        if (!LocalDynamicArtworkBackgroundActive.current) {
+            Box(Modifier.fillMaxSize().drawBehind { drawRect(state.color.value) })
+        }
         return
     }
 

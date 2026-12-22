@@ -5,6 +5,7 @@ import com.k2fsa.sherpa.onnx.OfflineModelConfig
 import com.k2fsa.sherpa.onnx.OfflineRecognizer
 import com.k2fsa.sherpa.onnx.OfflineRecognizerConfig
 import com.k2fsa.sherpa.onnx.OfflineTransducerModelConfig
+import com.nuvio.app.core.concurrent.PlaybackWorkGate
 import com.nuvio.app.features.audiosync.asr.AsrTokens
 import com.nuvio.app.features.audiosync.asr.SpeechToText
 import java.util.concurrent.Executors
@@ -73,25 +74,35 @@ internal object DesktopSharedRecognizer {
         pendingClose = null
         val current = recognizer ?: run {
             val files = DesktopAsrModel.recognizerFiles() ?: return null
-            val threads = (Runtime.getRuntime().availableProcessors() / 2).coerceIn(1, 4)
+            // Performance mode: 1 ASR thread — 2 on a Go 2 (4 logical)
+            // saturates both physical cores alongside playback decode.
+            val threads = if (PlaybackWorkGate.isPerformanceMode) {
+                1
+            } else {
+                (Runtime.getRuntime().availableProcessors() / 2).coerceIn(1, 4)
+            }
             DesktopSpeechToText(files, threads).also { recognizer = it }
         }
         users++
         current
     }
 
-    fun release() = synchronized(lock) {
-        if (users == 0) return
-        users--
-        if (users > 0) return
-        pendingClose = closer.schedule({
-            synchronized(lock) {
-                if (users == 0) {
-                    recognizer?.close()
-                    recognizer = null
+    // Block body (not expression body) so the early returns below are
+    // legal; they return from release(), exiting the synchronized block.
+    fun release() {
+        synchronized(lock) {
+            if (users == 0) return
+            users--
+            if (users > 0) return
+            pendingClose = closer.schedule({
+                synchronized(lock) {
+                    if (users == 0) {
+                        recognizer?.close()
+                        recognizer = null
+                    }
                 }
-            }
-        }, KEEP_AFTER_LAST_USE_MS, TimeUnit.MILLISECONDS)
+            }, KEEP_AFTER_LAST_USE_MS, TimeUnit.MILLISECONDS)
+        }
     }
 }
 

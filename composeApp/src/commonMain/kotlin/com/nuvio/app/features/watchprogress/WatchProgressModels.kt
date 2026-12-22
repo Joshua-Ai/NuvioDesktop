@@ -7,10 +7,13 @@ import com.nuvio.app.features.cloud.cloudLibraryProviderPosterUrl
 import com.nuvio.app.features.details.MetaVideo
 import com.nuvio.app.features.tracking.TrackingAttributedItem
 import com.nuvio.app.features.tracking.WatchProgressSource
+import com.nuvio.app.features.watching.domain.WatchedThresholdSettings
 import com.nuvio.app.features.watching.domain.WatchingContentRef
 import kotlinx.serialization.Serializable
 
-internal const val WatchProgressCompletionPercentThreshold = 90f
+/** Live watched-threshold setting (80-99, default 90); read on every use, never cached. */
+internal val WatchProgressCompletionPercentThreshold: Float
+    get() = WatchedThresholdSettings.currentPercent().toFloat()
 internal const val WatchProgressSourceLocal = "local"
 internal const val WatchProgressSourceTraktPlayback = "trakt_playback"
 internal const val WatchProgressSourceTraktHistory = "trakt_history"
@@ -103,7 +106,7 @@ data class WatchProgressEntry(
     fun normalizedCompletion(): WatchProgressEntry {
         val completed = isEffectivelyCompleted
         // Preserve the upstream position. Completion is a state derived at the
-        // 90% threshold, not evidence that playback reached the exact duration.
+        // watched threshold, not evidence that playback reached the exact duration.
         // Rewriting it to duration made a pulled 94% row oscillate between 94%
         // and 100% across reloads.
         val normalizedPositionMs = lastPositionMs.coerceAtLeast(0L)

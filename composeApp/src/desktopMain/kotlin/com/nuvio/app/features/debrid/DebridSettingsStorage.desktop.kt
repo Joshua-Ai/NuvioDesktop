@@ -29,7 +29,7 @@ internal actual object DebridSettingsStorage {
     private const val streamNameTemplateKey = "debrid_stream_name_template"
     private const val streamDescriptionTemplateKey = "debrid_stream_description_template"
     private const val pendingDeviceAuthorizationPrefix = "debrid_pending_device_authorization_"
-    private val store = DesktopStorage.store("nuvio_debrid_settings")
+    private val store = DesktopStorage.secureStore("nuvio_debrid_settings")
 
     actual fun loadEnabled(): Boolean? = loadBoolean(enabledKey)
     actual fun saveEnabled(enabled: Boolean) = saveBoolean(enabledKey, enabled)
@@ -71,6 +71,11 @@ internal actual object DebridSettingsStorage {
 
     actual fun clearPendingDeviceAuthorization(providerId: String) =
         store.remove(ProfileScopedKey.of(pendingDeviceAuthorizationKey(providerId)))
+
+    actual fun removeProfile(profileId: Int) {
+        val keys = syncKeys() + DebridProviders.all().map { pendingDeviceAuthorizationKey(it.id) }
+        store.removeAll(keys.map { ProfileScopedKey.of(it, profileId) })
+    }
 
     private fun loadBoolean(key: String): Boolean? = store.getBoolean(ProfileScopedKey.of(key))
     private fun saveBoolean(key: String, value: Boolean) = store.putBoolean(ProfileScopedKey.of(key), value)

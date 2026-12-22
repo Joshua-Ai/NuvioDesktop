@@ -2,6 +2,7 @@ package com.nuvio.app.features.membership
 
 import co.touchlab.kermit.Logger
 import com.nuvio.app.core.network.SupabaseProvider
+import com.nuvio.app.features.settings.PerformanceSettingsRepository
 import io.github.jan.supabase.postgrest.postgrest
 import io.github.jan.supabase.storage.storage
 import kotlinx.coroutines.CancellationException
@@ -16,6 +17,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.decodeFromString
@@ -66,23 +69,24 @@ object ProfileBackgroundRepository {
 
     fun loadSelectedAndPreload(id: String, portrait: Boolean) {
         ensureLoaded()
-        remoteCatalog.firstOrNull { it.id == id }?.let { item ->
-            loadCachedAndPublish(item, portrait)
-        }
+        // No synchronous cache read here: callers are on the main thread and
+        // a multi-MB file read stalls launch/profile switch. The job below
+        // reads the disk cache first (off-main); mesh covers the gap.
         assetLoadJob?.cancel()
         assetLoadJob = scope.launch {
             val initialSelected = remoteCatalog.firstOrNull { it.id == id }
-            initialSelected?.let { loadAndPublish(it, portrait) }
+            initialSelected?.let { loadAndPublish(it, portrait, exemptFromBudget = true) }
             loadJob?.join()
             val selected = remoteCatalog.firstOrNull { it.id == id } ?: return@launch
             if (selected.assetVersion != initialSelected?.assetVersion) {
-                loadAndPublish(selected, portrait)
+                loadAndPublish(selected, portrait, exemptFromBudget = true)
             }
-            coroutineScope {
-                remoteCatalog
-                    .filterNot { it.id == id }
-                    .map { item -> launch { loadAndPublish(item, portrait) } }
-                    .joinAll()
+            // Surface Go 2: in performance mode only the selected background
+            // is loaded; the rest of the catalog is fetched on demand by the
+            // picker. Otherwise preload with bounded concurrency so a large
+            // catalog cannot burst network/RAM (all bytes stay resident).
+            if (!PerformanceSettingsRepository.isEnabled) {
+                preload(remoteCatalog.filterNot { it.id == id }, portrait)
             }
         }
     }
@@ -144,30 +148,62 @@ object ProfileBackgroundRepository {
         )
     }
 
-    private fun loadCachedAndPublish(item: SupabaseProfileBackgroundCatalogItem, portrait: Boolean) {
-        val landscape = MemberAssetStorage.loadProfileBackground(
-            "${item.id}-v${item.assetVersion}",
-        )
-        val bytes = if (portrait) {
-            item.portraitStoragePath?.let {
-                MemberAssetStorage.loadProfileBackground("${item.id}-portrait-v${item.assetVersion}")
-            } ?: landscape
-        } else {
-            landscape
-        } ?: return
-        publishImage(item, portrait, bytes)
-    }
-
+    /**
+     * Preload is bounded three ways so a large catalog cannot pin RAM on a
+     * 4 GB device: at most [MAX_PRELOAD_ITEMS] items, [PRELOAD_CONCURRENCY]
+     * (1 in performance mode) at a time, and publishing stops once retained
+     * catalog bytes reach the budget — remaining items load on demand when
+     * selected/opened in the picker. The selected background is exempt.
+     */
     private suspend fun preload(items: List<SupabaseProfileBackgroundCatalogItem>, portrait: Boolean) {
+        val permits = Semaphore(
+            if (PerformanceSettingsRepository.isEnabled) 1 else PRELOAD_CONCURRENCY,
+        )
         coroutineScope {
-            items.map { item -> launch { loadAndPublish(item, portrait) } }.joinAll()
+            items.take(MAX_PRELOAD_ITEMS).map { item ->
+                launch {
+                    permits.withPermit {
+                        if (retainedBytes() < retainedBudgetBytes()) {
+                            loadAndPublish(item, portrait)
+                        }
+                    }
+                }
+            }.joinAll()
         }
     }
 
-    private suspend fun loadAndPublish(item: SupabaseProfileBackgroundCatalogItem, portrait: Boolean) {
+    private const val PRELOAD_CONCURRENCY = 2
+    private const val MAX_PRELOAD_ITEMS = 24
+
+    /** Encoded-size cap per background image; larger payloads are dropped. */
+    private const val MAX_IMAGE_BYTES = 16 * 1024 * 1024
+    private const val RETAINED_BUDGET_BYTES = 32L * 1024 * 1024
+    private const val RETAINED_BUDGET_BYTES_PERF = 12L * 1024 * 1024
+
+    private fun retainedBudgetBytes(): Long =
+        if (PerformanceSettingsRepository.isEnabled) {
+            RETAINED_BUDGET_BYTES_PERF
+        } else {
+            RETAINED_BUDGET_BYTES
+        }
+
+    private fun retainedBytes(): Long = _catalog.value.sumOf { item ->
+        (item.landscapeImageBytes?.size ?: 0).toLong() +
+            (item.portraitImageBytes?.size ?: 0).toLong()
+    }
+
+    private suspend fun loadAndPublish(
+        item: SupabaseProfileBackgroundCatalogItem,
+        portrait: Boolean,
+        exemptFromBudget: Boolean = false,
+    ) {
         try {
             val bytes = if (portrait) loadPortraitImage(item) else loadLandscapeImage(item)
-            publishImage(item, portrait, bytes)
+            if (bytes.size > MAX_IMAGE_BYTES) {
+                log.w { "Dropping oversized profile background ${item.id}: ${bytes.size} bytes" }
+                return
+            }
+            publishImage(item, portrait, bytes, exemptFromBudget)
         } catch (error: CancellationException) {
             throw error
         } catch (error: Exception) {
@@ -179,13 +215,31 @@ object ProfileBackgroundRepository {
         item: SupabaseProfileBackgroundCatalogItem,
         portrait: Boolean,
         bytes: ByteArray,
+        exemptFromBudget: Boolean = false,
     ) {
+        // Budget check inside the CAS update: checking retainedBytes()
+        // before publishing let concurrent preloaders both pass and
+        // overshoot the retained budget. Replacing an existing image
+        // only pays the size delta.
         _catalog.update { catalog ->
+            val target = catalog.firstOrNull {
+                it.id == item.id && it.assetVersion == item.assetVersion
+            } ?: return@update catalog
+            val current = if (portrait) target.portraitImageBytes else target.landscapeImageBytes
+            // Same id+version and size: same asset; skip the
+            // full-byte comparison on every publish.
+            if (current != null && current.size == bytes.size) return@update catalog
+            if (!exemptFromBudget) {
+                val retained = catalog.sumOf { entry ->
+                    (entry.landscapeImageBytes?.size ?: 0).toLong() +
+                        (entry.portraitImageBytes?.size ?: 0).toLong()
+                }
+                val delta = bytes.size.toLong() - (current?.size ?: 0)
+                if (retained + delta > retainedBudgetBytes()) return@update catalog
+            }
             catalog.map { background ->
-                val current = if (portrait) background.portraitImageBytes else background.landscapeImageBytes
                 when {
                     background.id != item.id || background.assetVersion != item.assetVersion -> background
-                    current?.contentEquals(bytes) == true -> background
                     portrait -> background.copy(portraitImageBytes = bytes)
                     else -> background.copy(landscapeImageBytes = bytes)
                 }
@@ -215,10 +269,14 @@ object ProfileBackgroundRepository {
         )
 
     private suspend fun loadImage(cacheKey: String, storagePath: String): ByteArray =
-        MemberAssetStorage.loadProfileBackground(cacheKey)
+        MemberAssetStorage.loadProfileBackground(cacheKey)?.takeIf { it.size <= MAX_IMAGE_BYTES }
             ?: SupabaseProvider.client.storage[ProfileBackgroundBucket]
                 .downloadAuthenticated(storagePath)
-                .also { MemberAssetStorage.saveProfileBackground(cacheKey, it) }
+                .also { bytes ->
+                    if (bytes.size <= MAX_IMAGE_BYTES) {
+                        MemberAssetStorage.saveProfileBackground(cacheKey, bytes)
+                    }
+                }
 }
 
 @Serializable

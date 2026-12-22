@@ -52,6 +52,7 @@ private const val IntroDbUrl = "https://introdb.app/"
 private const val NuvioRepositoryUrl = "https://github.com/NuvioMedia/NuvioMobile"
 private const val DesktopRepositoryUrl = "https://github.com/NuvioMedia/NuvioDesktop"
 private const val MpvUrl = "https://github.com/mpv-player/mpv"
+private const val Anime4kUrl = "https://github.com/bloc97/Anime4K"
 private const val MpvKitUrl = "https://github.com/mpvkit/MPVKit"
 private const val ApacheLicenseUrl = "https://www.apache.org/licenses/LICENSE-2.0"
 private const val SherpaOnnxUrl = "https://github.com/k2-fsa/sherpa-onnx"
@@ -432,6 +433,12 @@ internal fun platformLicenseItems(): List<LicenseItem> =
                 bodyRes = Res.string.settings_licenses_attributions_mpv_body,
                 licenseRes = Res.string.settings_licenses_attributions_mpv_license,
                 link = MpvUrl,
+            ),
+            LicenseItem(
+                titleRes = Res.string.settings_licenses_attributions_anime4k_title,
+                bodyRes = Res.string.settings_licenses_attributions_anime4k_body,
+                licenseRes = Res.string.settings_licenses_attributions_anime4k_license,
+                link = Anime4kUrl,
             ),
         )
         isIos -> listOf(

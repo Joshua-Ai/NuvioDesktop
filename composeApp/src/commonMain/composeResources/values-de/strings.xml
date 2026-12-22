@@ -417,12 +417,9 @@
     <string name="detail_tab_trailer">Trailer</string>
     <string name="detail_trailer_category_count">%1$s (%2$d)</string>
     <string name="detail_trailers_title">Trailer</string>
-    <string name="downloads_empty_episodes">Keine abgeschlossenen Episoden</string>
     <string name="downloads_empty_title">Noch keine Downloads</string>
-    <string name="downloads_episode_count">%1$d heruntergeladene Episode(n)</string>
     <string name="downloads_section_active">Aktiv</string>
     <string name="downloads_section_movies">Filme</string>
-    <string name="downloads_section_shows">Serien</string>
     <string name="downloads_show_downloads">Downloads anzeigen</string>
     <string name="downloads_status_completed">Abgeschlossen • %1$s</string>
     <string name="downloads_status_downloading">Wird heruntergeladen • %1$s</string>
@@ -735,7 +732,7 @@
     <string name="settings_playback_threshold_mode_percentage">Prozent</string>
     <string name="settings_playback_threshold_percentage">Schwellenwert in Prozent</string>
     <string name="settings_playback_threshold_percentage_description">Karte für nächste Episode anzeigen, wenn die Wiedergabe diesen Prozentsatz erreicht.</string>
-    <string name="settings_playback_threshold_percentage_value">%1$s%</string>
+    <string name="settings_playback_threshold_percentage_value">%1$s%%</string>
     <string name="settings_playback_timeout_instant">Sofort</string>
     <string name="settings_playback_timeout_seconds">%1$ss</string>
     <string name="settings_playback_timeout_unlimited">Unbegrenzt</string>
@@ -1035,7 +1032,7 @@
     <string name="streams_no_direct_link">Kein direkter Stream-Link verfügbar</string>
     <string name="streams_no_metadata">Keine Metadaten verfügbar</string>
     <string name="streams_refresh">Streams aktualisieren</string>
-    <string name="streams_resume_from_percent">Fortsetzen ab %1$d%</string>
+    <string name="streams_resume_from_percent">Fortsetzen ab %1$d%%</string>
     <string name="streams_resume_from_time">Fortsetzen ab %1$s</string>
     <string name="streams_size">GRÖSSE %1$s</string>
     <string name="trailer_close">Trailer schließen</string>
@@ -1045,7 +1042,7 @@
     <string name="updates_asset_line">%1$s • %2$s</string>
     <string name="updates_check_failed">Update-Prüfung fehlgeschlagen</string>
     <string name="updates_download_failed">Download fehlgeschlagen</string>
-    <string name="updates_downloading_progress">Wird heruntergeladen %1$d%</string>
+    <string name="updates_downloading_progress">Wird heruntergeladen %1$d%%</string>
     <string name="updates_install_failed">Installation kann nicht gestartet werden</string>
     <string name="updates_latest_version">Du verwendest die neueste Version.</string>
     <string name="updates_message_allow_installs">Aktiviere App-Installationen für Nuvio und komm dann zurück, um fortzufahren.</string>
@@ -1279,4 +1276,8 @@
     <string name="stream_info_player_engine">Player Engine</string>
     <string name="player_android_libmpv_output_gpu_next_desc">Moderner libmpv-Renderer mit hochwertigerer Verarbeitung.</string>
     <string name="player_android_libmpv_output_gpu_desc">Kompatibilitäts-Renderer für Geräte mit Problemen bei GPU next.</string>
+<string name="settings_nav_bar_glass_lens_affect_tab_icons">Linse beeinflusst Tab-Symbole</string>
+<string name="settings_nav_bar_glass_lens_affect_tab_icons_description">Die Tab-Symbole und Beschriftungen werden beim Bewegen der Linse mit gebrochen und vergrößert.</string>
+<string name="settings_nav_bar_glass_lens_affect_floating_bar">Linse beeinflusst die schwebende Leiste</string>
+<string name="settings_nav_bar_glass_lens_affect_floating_bar_description">Die Linse bricht das Glas der schwebenden Leiste beim Bewegen.</string>
 </resources>

@@ -197,7 +197,8 @@ class LinuxUpdateInstallTest {
         assertTrue(script.contains("kill -0 4242"))
         assertTrue(script.contains("cp -f -- '/tmp/updates/Nuvio.AppImage' '/home/user/Apps/Nuvio.AppImage'"))
         assertTrue(script.contains("exec '/home/user/Apps/Nuvio.AppImage'"))
-        assertTrue(script.contains("else xdg-open '/tmp/updates/Nuvio.AppImage'"))
+        assertTrue(script.contains("cp -f -- '/home/user/Apps/Nuvio.AppImage' '/home/user/Apps/Nuvio.AppImage.bak'"))
+        assertTrue(script.contains("xdg-open '/tmp/updates/Nuvio.AppImage'"))
     }
 
     @Test
@@ -222,6 +223,18 @@ class LinuxUpdateInstallTest {
 
         assertTrue(script.contains("'/home/user/Ar'\\''jun/Nuvio.AppImage'"))
         assertFalse(script.contains("Ar'jun"))
+    }
+
+    @Test
+    fun `app image script only restores a backup it made and removes it on success`() {
+        val script = appImageReplaceScript(
+            downloadedPath = "/tmp/updates/Nuvio.AppImage",
+            appImagePath = "/home/user/Apps/Nuvio.AppImage",
+            currentPid = 7L,
+        )
+        assertTrue(script.contains("have_backup=1"))
+        assertTrue(script.contains("[ \$have_backup -eq 1 ]"))
+        assertTrue(script.contains("rm -f -- '/tmp/updates/Nuvio.AppImage' '/home/user/Apps/Nuvio.AppImage.bak'"))
     }
 
     private fun selectFor(method: LinuxInstallMethod): AppUpdateAssetCandidate? =

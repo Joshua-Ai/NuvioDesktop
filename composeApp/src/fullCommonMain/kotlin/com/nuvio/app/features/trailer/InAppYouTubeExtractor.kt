@@ -136,15 +136,19 @@ private val CLIENTS = listOf(
 class InAppYouTubeExtractor {
     private val log = Logger.withTag(TRAILER_EXTRACTOR_TAG)
 
-    suspend fun extractPlaybackSource(youtubeUrl: String): TrailerPlaybackSource? =
-        extract(youtubeUrl, singleUrl = false)
+    suspend fun extractPlaybackSource(
+        youtubeUrl: String,
+        maxHeight: Int? = null,
+    ): TrailerPlaybackSource? =
+        extract(youtubeUrl, singleUrl = false, maxHeight = maxHeight)
 
     suspend fun extractSingleUrl(youtubeUrl: String): String? =
-        extract(youtubeUrl, singleUrl = true)?.videoUrl
+        extract(youtubeUrl, singleUrl = true, maxHeight = null)?.videoUrl
 
     private suspend fun extract(
         youtubeUrl: String,
         singleUrl: Boolean,
+        maxHeight: Int?,
     ): TrailerPlaybackSource? = withContext(Dispatchers.Default) {
         if (youtubeUrl.isBlank()) {
             TrailerExtractionPlatform.diagnostic("blocked stage=input reason=blank_url")
@@ -153,19 +157,20 @@ class InAppYouTubeExtractor {
 
         runCatching {
             withTimeout(EXTRACTOR_TIMEOUT_MS) {
-                extractPlaybackSourceInternal(youtubeUrl, singleUrl)
+                extractPlaybackSourceInternal(youtubeUrl, singleUrl, maxHeight)
             }
         }.onFailure {
             TrailerExtractionPlatform.diagnostic(
                 "blocked stage=extraction error=${it::class.simpleName} message=${it.message.orEmpty()}",
             )
-            log.w { "Trailer extractor failed for $youtubeUrl: ${it.message}" }
+            log.w { "Trailer extractor failed (${it::class.simpleName})" }
         }.getOrNull()
     }
 
     private suspend fun extractPlaybackSourceInternal(
         youtubeUrl: String,
         singleUrl: Boolean,
+        maxHeight: Int?,
     ): TrailerPlaybackSource? {
         val videoId = extractVideoId(youtubeUrl)
         if (videoId == null) {
@@ -314,6 +319,22 @@ class InAppYouTubeExtractor {
                         "message=${it.message.orEmpty()}",
                 )
             }
+            // Capped ambient trailers (hover/hero): once a client yields a
+            // usable within-cap candidate, later clients only add requests
+            // and parse work — visionos, the preferred client, runs first.
+            // Uncapped/single-url extraction keeps every client for quality.
+            if (maxHeight != null && !singleUrl && hasUsableCappedCandidate(
+                    progressive = progressive,
+                    adaptiveVideo = adaptiveVideo,
+                    adaptiveAudio = adaptiveAudio,
+                    maxHeight = maxHeight,
+                )
+            ) {
+                TrailerExtractionPlatform.diagnostic(
+                    "client=${client.key} usable capped candidate; skipping remaining clients",
+                )
+                break
+            }
         }
 
         if (manifestUrls.isEmpty() && progressive.isEmpty() && adaptiveVideo.isEmpty() && adaptiveAudio.isEmpty()) {
@@ -321,8 +342,16 @@ class InAppYouTubeExtractor {
             return null
         }
 
+        // Capped (performance-mode ambient) trailers prefer the direct
+        // streams below: desktop/iOS play the HLS master playlist, whose
+        // ABR ladder ignores the cap. Only parse manifests when capped
+        // playback has no direct candidate to fall back on; skipping the
+        // fetch+parse is itself a small invisible saving.
+        val cappedWithDirectCandidates = maxHeight != null &&
+            (progressive.isNotEmpty() || adaptiveVideo.isNotEmpty())
         var bestManifest: ManifestCandidate? = null
         for ((clientKey, priority, manifestUrl) in manifestUrls) {
+            if (cappedWithDirectCandidates) break
             runCatching {
                 val variant = parseHlsManifest(manifestUrl) ?: return@runCatching
                 val candidate = ManifestCandidate(
@@ -348,11 +377,13 @@ class InAppYouTubeExtractor {
             }
         }
 
-        val bestProgressive = sortCandidates(progressive).firstOrNull()
+        val bestProgressive = sortCandidates(progressive.cappedTo(maxHeight)).firstOrNull()
         if (singleUrl) {
             return singleUrlSource(bestManifest, bestProgressive)
         }
-        val supportedVideo = adaptiveVideo.filter(TrailerExtractionPlatform::supportsSeparateVideo)
+        val supportedVideo = adaptiveVideo
+            .filter(TrailerExtractionPlatform::supportsSeparateVideo)
+            .cappedTo(maxHeight)
         val supportedAudio = adaptiveAudio.filter(TrailerExtractionPlatform::supportsSeparateAudio)
         val bestVideo = pickBestForClient(
             supportedVideo,
@@ -438,8 +469,7 @@ class InAppYouTubeExtractor {
         )
 
         if (!response.ok) {
-            val preview = response.body.take(200)
-            throw IllegalStateException("player API ${client.key} failed (${response.status}): $preview")
+throw IllegalStateException("player API ${client.key} failed (${response.status})")
         }
 
         val parsed = JSON.parseToJsonElement(response.body)
@@ -584,6 +614,18 @@ class InAppYouTubeExtractor {
         return out
     }
 
+    private fun hasUsableCappedCandidate(
+        progressive: List<StreamCandidate>,
+        adaptiveVideo: List<StreamCandidate>,
+        adaptiveAudio: List<StreamCandidate>,
+        maxHeight: Int,
+    ): Boolean {
+        fun StreamCandidate.usableVideo(): Boolean =
+            height in 1..maxHeight && !mimeType.contains("av01", ignoreCase = true)
+        if (progressive.any { it.usableVideo() }) return true
+        return adaptiveVideo.any { it.usableVideo() } && adaptiveAudio.isNotEmpty()
+    }
+
     private fun parseResolution(raw: String): Pair<Int, Int> {
         val parts = raw.split('x')
         if (parts.size != 2) return 0 to 0
@@ -607,6 +649,40 @@ class InAppYouTubeExtractor {
 
     private fun audioScore(bitrate: Double, audioSampleRate: Double): Double {
         return bitrate * 1_000_000.0 + audioSampleRate
+    }
+
+    /**
+     * Performance-mode ambient-trailer pool: at most [maxHeight] tall,
+     * hardware-decodable on low-end iGPUs, and scored as if at most 30 fps
+     * (60 fps doubles decode/composite work for an ambient backdrop).
+     * AV1 is excluded when any alternative exists — Intel UHD 615-class
+     * GPUs have no AV1 hardware decode, so an AV1 pick software-decodes
+     * and is the actual lag source, not the trailer itself. If every
+     * candidate exceeds the cap, the lowest one wins rather than losing
+     * the trailer entirely. Unknown height (0) is a last resort only: it
+     * could be anything, so known within-cap heights always win. Likewise
+     * >30 fps candidates are dropped when a <=30 fps alternative exists
+     * (rescoring alone still let 480p60 win on bitrate and play at 60).
+     */
+    internal fun List<StreamCandidate>.cappedTo(maxHeight: Int?): List<StreamCandidate> {
+        if (maxHeight == null || isEmpty()) return this
+        val knownWithinCap = filter { it.height in 1..maxHeight }
+        val withinCap = knownWithinCap.ifEmpty { filter { it.height == 0 } }
+        val pool = withinCap.ifEmpty {
+            listOf(minByOrNull { if (it.height == 0) Int.MAX_VALUE else it.height } ?: return this)
+        }
+        val hardwareDecodable = pool.filterNot { it.mimeType.contains("av01", ignoreCase = true) }
+        val decodablePool = hardwareDecodable.ifEmpty { pool }
+        val atMost30Fps = decodablePool.filter { it.fps <= 30 }
+        return atMost30Fps.ifEmpty { decodablePool }.map { candidate ->
+            candidate.copy(
+                score = videoScore(
+                    height = candidate.height,
+                    fps = candidate.fps.coerceAtMost(30),
+                    bitrate = candidate.bitrate.toDouble(),
+                ),
+            )
+        }
     }
 
     internal fun sortCandidates(items: List<StreamCandidate>): List<StreamCandidate> {

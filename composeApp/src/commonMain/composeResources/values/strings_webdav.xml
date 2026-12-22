@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="compose_settings_page_webdav">WebDAV</string>
+    <string name="settings_integrations_webdav_description">Show files from WebDAV servers, such as debrid or NzbDAV, in the Cloud library</string>
+    <string name="webdav_section_connected">Servers</string>
+    <string name="webdav_empty">No WebDAV servers yet.</string>
+    <string name="webdav_add">Add WebDAV server</string>
+    <string name="webdav_add_description">Read-only. Videos appear in Library › Cloud.</string>
+    <string name="webdav_sheet_add_title">Add WebDAV</string>
+    <string name="webdav_sheet_edit_title">Edit WebDAV</string>
+    <string name="webdav_sheet_subtitle">Paste the full address, including the port and path. Saved on this device only.</string>
+    <string name="webdav_name">Name</string>
+    <string name="webdav_name_hint">e.g. NzbDAV</string>
+    <string name="webdav_url">Address</string>
+    <string name="webdav_url_hint">https://server:port/path</string>
+    <string name="webdav_username">Username (optional)</string>
+    <string name="webdav_password">Password (optional)</string>
+    <string name="webdav_save">Test and save</string>
+    <string name="webdav_testing">Connecting…</string>
+    <string name="webdav_remove">Remove server</string>
+    <string name="webdav_saved">%1$s connected</string>
+    <string name="webdav_error_url">Enter a valid http or https address.</string>
+    <string name="webdav_error_auth">Wrong username or password.</string>
+    <string name="webdav_error_not_found">No WebDAV folder at this address. Check the path.</string>
+    <string name="webdav_error_failed">Could not connect: %1$s</string>
+    <string name="webdav_error_save_failed">Could not save WebDAV connections</string>
+    <string name="webdav_partial_request_limit">WebDAV scan stopped after %1$d folder requests; some folders were not scanned.</string>
+    <string name="webdav_partial_folders_unreadable">Some WebDAV folders could not be read.</string>
+    <string name="webdav_partial_cross_origin">Some WebDAV entries pointed outside the configured server and were skipped for credential safety.</string>
+    <string name="webdav_partial_folder_too_large">A WebDAV folder has too many entries and was only partially read.</string>
+    <string name="webdav_partial_file_limit">WebDAV scan stopped at the %1$d file limit; some files were not listed.</string>
+    <string name="webdav_partial_item_limit">WebDAV scan stopped at the %1$d item limit; some files were not listed.</string>
+    <string name="webdav_partial_depth_limit">Some WebDAV folders are nested deeper than %1$d levels and were not scanned.</string>
+    <string name="webdav_partial_depth_limit_performance">Some WebDAV folders are nested deeper than %1$d levels and were not scanned. Performance mode lowers this limit.</string>
+</resources>

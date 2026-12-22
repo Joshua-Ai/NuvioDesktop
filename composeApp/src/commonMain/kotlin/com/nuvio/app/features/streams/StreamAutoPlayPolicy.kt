@@ -3,7 +3,17 @@ package com.nuvio.app.features.streams
 import com.nuvio.app.features.player.PlayerSettingsUiState
 
 object StreamAutoPlayPolicy {
+    /**
+     * Smart auto-play is on (lazy-load safe). Player next-episode auto-play
+     * and source fallback must treat MANUAL + smart as auto-selecting, the
+     * same way the initial stream load does; [StreamAutoPlaySelector] then
+     * returns candidates in smart-ranked order.
+     */
+    fun isSmartAutoPlayEnabled(): Boolean =
+        SmartStreamSettingsRepository.isSmartAutoPlayEnabled()
+
     fun isEffectivelyEnabled(settings: PlayerSettingsUiState): Boolean {
+        if (SmartStreamSettingsRepository.isSmartAutoPlayEnabled()) return true
         if (settings.streamReuseLastLinkEnabled) return true
         if (settings.streamAutoPlayReuseBingeGroup && settings.streamAutoPlayPreferBingeGroup) return true
 

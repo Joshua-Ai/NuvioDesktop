@@ -10,6 +10,7 @@ import com.nuvio.app.features.debrid.toastMessage
 import com.nuvio.app.features.details.MetaVideo
 import com.nuvio.app.features.downloads.DownloadItem
 import com.nuvio.app.features.downloads.DownloadsRepository
+import com.nuvio.app.features.downloads.DownloadsSettingsRepository
 import com.nuvio.app.features.player.skip.NextEpisodeInfo
 import com.nuvio.app.features.player.skip.PlayerNextEpisodeRules
 import com.nuvio.app.features.streams.StreamAutoPlayMode
@@ -32,7 +33,9 @@ internal fun PlayerScreenRuntime.isAtNextEpisodeThreshold(): Boolean {
         isShortPlaceholderDuration(playbackSnapshot.durationMs)
     ) return false
     // Preload: trigger source fetch before the button appears
-    if (playerSettingsUiState.preloadNextEpisodeSources && !nextEpisodePreloadTriggered && nextEpisodeInfo != null && !isNetworkOffline()) {
+    if (playerSettingsUiState.preloadNextEpisodeSources && !nextEpisodePreloadTriggered && nextEpisodeInfo != null && !isNetworkOffline() &&
+        !smartDownloadsAutoDownloadNext()
+    ) {
         val preloadLeadMs = maxOf(playerSettingsUiState.streamAutoPlayTimeoutSeconds.toLong() * 1_000L, 10_000L)
             .coerceAtMost(30_000L)
         val shouldPreloadByCard = PlayerNextEpisodeRules.shouldShowNextEpisodeCard(
@@ -116,11 +119,14 @@ internal fun CoroutineScope.launchPlayerNextEpisodeAutoPlay(
     onCountdownChanged(null)
 
     val type = contentType ?: parentMetaType
+    // Mirrors StreamAutoPlayPolicy.isEffectivelyEnabled: reuse-last-link also
+    // auto-selects on Play Next instead of dropping into the manual panel.
     val shouldAutoSelectInManualMode =
         settings.streamAutoPlayMode == StreamAutoPlayMode.MANUAL &&
             (
                 settings.streamAutoPlayNextEpisodeEnabled ||
-                    settings.streamAutoPlayPreferBingeGroup
+                    settings.streamAutoPlayPreferBingeGroup ||
+                    settings.streamReuseLastLinkEnabled
                 )
 
     val bingeGroupOnlyManualMode =
@@ -224,6 +230,7 @@ internal fun CoroutineScope.launchPlayerNextEpisodeAutoPlay(
                 bingeGroupOnly = bingeGroupOnlyManualMode,
                 debridEnabled = debridSettings.canResolvePlayableLinks,
                 activeResolverProviderId = debridSettings.activeResolverProviderId,
+                isEpisode = true,
             )
 
         fun tryBingeGroupOnly(streams: List<StreamItem>): StreamItem? {
@@ -241,6 +248,7 @@ internal fun CoroutineScope.launchPlayerNextEpisodeAutoPlay(
                 bingeGroupOnly = true,
                 debridEnabled = debridSettings.canResolvePlayableLinks,
                 activeResolverProviderId = debridSettings.activeResolverProviderId,
+                isEpisode = true,
             )
         }
 
@@ -306,6 +314,7 @@ internal fun CoroutineScope.launchPlayerNextEpisodeAutoPlay(
                         triedKeys = triedKeys,
                         failedAddonId = failed.addonId,
                         failedInfoHash = failed.p2pInfoHash,
+                        isEpisode = true,
                     )
                 },
             )
@@ -340,8 +349,18 @@ internal fun CoroutineScope.launchPlayerNextEpisodeAutoPlay(
     }
 }
 
+/**
+ * Smart Downloads auto-download-next already searches for the next episode's
+ * sources; preloading on top of it only doubles the fan-out near episode end.
+ */
+private fun smartDownloadsAutoDownloadNext(): Boolean {
+    DownloadsSettingsRepository.ensureLoaded()
+    return DownloadsSettingsRepository.smartDownloads.value.autoDownloadNext
+}
+
 internal fun PlayerScreenRuntime.preloadNextEpisodeSources() {
     if (nextEpisodePreloadTriggered) return
+    if (smartDownloadsAutoDownloadNext()) return
     val nextEp = nextEpisodeInfo ?: return
     if (nextEp.hasAired != true) return
     val type = contentType ?: return

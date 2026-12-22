@@ -109,6 +109,7 @@ class SettingsPagesTest {
                         onStreamsClick = { opened = "streams" },
                         onContinueWatchingClick = { opened = "continue" },
                         onPosterCustomizationClick = { opened = "posters" },
+                        onHoverPreviewClick = { opened = "hover" },
                     )
                 }
             }
@@ -212,6 +213,8 @@ class SettingsPagesTest {
                 entries = settingsSearchEntries(
                     isTablet = false,
                     pluginsEnabled = true,
+                    notificationsEnabled = true,
+                    externalPlayerSupported = true,
                     supportersContributorsPageEnabled = true,
                     accountDeletionEnabled = true,
                     personalMediaAddonCopyEnabled = true,

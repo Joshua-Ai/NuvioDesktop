@@ -23,6 +23,12 @@ internal class DesktopPlayerPipWindow(
     val videoHolderPanel = Panel(BorderLayout())
 
     var aspectRatio: Float = 16f / 9f
+        set(value) {
+            field = value
+            // Ratio-aware floor: a fixed 320x180 minimum lets a portrait PiP
+            // be resized into a wrong-ratio box.
+            minimumSize = desktopPipMinimumSize(value)
+        }
 
     override fun getInsets(): Insets = Insets(0, 0, 0, 0)
 

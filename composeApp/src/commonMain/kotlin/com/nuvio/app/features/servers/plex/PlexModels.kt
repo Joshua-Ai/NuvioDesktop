@@ -201,6 +201,9 @@ internal data class MediaWire(
     @SerialName("videoCodec") val videoCodec: String? = null,
     @SerialName("audioCodec") val audioCodec: String? = null,
     @SerialName("audioChannels") val audioChannels: Int? = null,
+    val width: Int? = null,
+    val height: Int? = null,
+    val bitrate: Int? = null,
     val container: String? = null,
     val title: String? = null,
     @SerialName("Part") val parts: List<PartWire> = emptyList()
@@ -227,6 +230,9 @@ internal data class StreamWire(
     @SerialName("extendedDisplayTitle") val extendedDisplayTitle: String? = null,
     val title: String? = null,
     val selected: Boolean = false,
+    val colorTrc: String? = null,
+    val colorPrimaries: String? = null,
+    val bitDepth: Int? = null,
     /** In a conversion decision: "copy" when the stream is passed through, "transcode" when it is converted. */
     val decision: String? = null
 )

@@ -57,6 +57,12 @@ internal class PluginScraperCodeFileStore(
         }
     }
 
+    /** Profile deletion: drop the profile's whole scraper-code directory. */
+    fun removeProfile(profileId: Int) = synchronized(lock) {
+        root.resolve(profileId.toString()).deleteRecursively()
+        Unit
+    }
+
     private fun scraperCodeFile(profileId: Int, scraperId: String): File {
         val fileName = "${pluginDigestHex("SHA256", scraperId)}.js"
         return root.resolve(profileId.toString()).resolve(fileName)

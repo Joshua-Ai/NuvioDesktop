@@ -14,13 +14,16 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PlaylistAddCheckCircle
+import androidx.compose.material.icons.filled.Replay
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.StarOutline
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -67,6 +70,11 @@ fun EpisodeWatchedActionSheet(
     showPlayManually: Boolean = false,
     onPlayManually: (() -> Unit)? = null,
     ratingMedia: TrackingMediaReference? = null,
+    userRating: Int? = null,
+    onRate: (() -> Unit)? = null,
+    isRewatched: Boolean = false,
+    isRewatchPending: Boolean = false,
+    onToggleRewatched: (() -> Unit)? = null,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val coroutineScope = rememberCoroutineScope()
@@ -150,7 +158,53 @@ fun EpisodeWatchedActionSheet(
                                 dismiss()
                             },
                         )
-                        if (ratingState.isAvailable) {
+                        if (onToggleRewatched != null) {
+                            NuvioBottomSheetActionRow(
+                                icon = Icons.Default.Replay,
+                                title = if (isRewatched) {
+                                    stringResource(Res.string.episode_mark_not_rewatched)
+                                } else {
+                                    stringResource(Res.string.episode_mark_rewatched)
+                                },
+                                selected = isRewatched,
+                                onClick = {
+                                    if (!isRewatchPending) {
+                                        onToggleRewatched()
+                                        dismiss()
+                                    }
+                                },
+                                trailingContent = if (isRewatchPending) {
+                                    {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(18.dp),
+                                            strokeWidth = 2.dp,
+                                        )
+                                    }
+                                } else {
+                                    null
+                                },
+                            )
+                        }
+                        if (onRate != null) {
+                            NuvioBottomSheetActionRow(
+                                icon = if (userRating != null) Icons.Rounded.Star else Icons.Rounded.StarOutline,
+                                title = stringResource(Res.string.user_rating_rate_episode),
+                                onClick = {
+                                    onRate()
+                                    dismiss()
+                                },
+                                trailingContent = userRating?.let { rated ->
+                                    {
+                                        Text(
+                                            text = rated.toString(),
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.nuvio.colors.accent,
+                                        )
+                                    }
+                                },
+                            )
+                        } else if (ratingState.isAvailable) {
                             val rated = ratingState.rating
                             NuvioBottomSheetActionRow(
                                 icon = if (rated != null) Icons.Rounded.Star else Icons.Rounded.StarOutline,
@@ -196,6 +250,8 @@ fun SeasonWatchedActionSheet(
     onDismiss: () -> Unit,
     onToggleSeasonWatched: () -> Unit,
     onMarkPreviousSeasonsWatched: () -> Unit,
+    userRating: Int? = null,
+    onRate: (() -> Unit)? = null,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val coroutineScope = rememberCoroutineScope()
@@ -237,6 +293,28 @@ fun SeasonWatchedActionSheet(
                     }
                 },
             )
+            if (onRate != null) {
+                NuvioBottomSheetActionRow(
+                    icon = if (userRating != null) Icons.Rounded.Star else Icons.Rounded.StarOutline,
+                    title = stringResource(Res.string.user_rating_rate_season, seasonLabel),
+                    onClick = {
+                        onRate()
+                        coroutineScope.launch {
+                            dismissNuvioBottomSheet(sheetState = sheetState, onDismiss = onDismiss)
+                        }
+                    },
+                    trailingContent = userRating?.let { rated ->
+                        {
+                            Text(
+                                text = rated.toString(),
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.nuvio.colors.accent,
+                            )
+                        }
+                    },
+                )
+            }
             if (canMarkPreviousSeasons) {
                 NuvioBottomSheetActionRow(
                     icon = Icons.Default.DoneAll,

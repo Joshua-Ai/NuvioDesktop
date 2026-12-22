@@ -16,8 +16,13 @@ internal object AutoSyncPreferencesRepository {
     val preferredSubtitleAutoSyncOnStart: StateFlow<Boolean> =
         _preferredSubtitleAutoSyncOnStart.asStateFlow()
 
-    /** Thorough search: stop only on a stronger match; the applied match is gated the same. */
-    private val _aggressiveMode = MutableStateFlow(true)
+    /**
+     * Thorough search: stop only on a stronger match; the applied match is gated the same.
+     * Default off (lean): aggressive keeps both cores of a low-end machine busy matching
+     * long after a good subtitle is found. Users who opted in keep their choice, but
+     * performance mode still forces passive search at runtime (see AutoSyncWorkBudget).
+     */
+    private val _aggressiveMode = MutableStateFlow(false)
     val aggressiveMode: StateFlow<Boolean> = _aggressiveMode.asStateFlow()
 
     /** Keep the original timing when the needed correction is at most this; 0 disables it. */
@@ -58,7 +63,7 @@ internal object AutoSyncPreferencesRepository {
         if (loadedProfileId == profileId) return
 
         _preferredSubtitleAutoSyncOnStart.value = loadPersistedValue?.invoke() ?: true
-        _aggressiveMode.value = loadAggressiveModePersistedValue?.invoke() ?: true
+        _aggressiveMode.value = loadAggressiveModePersistedValue?.invoke() ?: false
         _syncToleranceMs.value = loadSyncTolerancePersistedValue?.invoke()
             ?.takeIf { it in syncToleranceOptionsMs } ?: DEFAULT_SYNC_TOLERANCE_MS
         loadedProfileId = profileId

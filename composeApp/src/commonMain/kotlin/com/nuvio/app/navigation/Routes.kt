@@ -39,7 +39,10 @@ data class DetailRoute(
     val id: String,
     override val title: String? = null,
     val episodeFocus: DetailEpisodeFocus? = null,
-) : AppRoute
+) : AppRoute {
+    override val navigationIdentity: String
+        get() = "DetailRoute($type,$id,${episodeFocus?.videoId})"
+}
 
 @Serializable
 data class DetailEpisodeFocus(
@@ -58,6 +61,9 @@ data class PersonDetailRoute(
 ) : AppRoute {
     override val title: String
         get() = personName
+
+    override val navigationIdentity: String
+        get() = "PersonDetailRoute($personId)"
 }
 
 @Serializable
@@ -69,6 +75,9 @@ data class EntityBrowseRoute(
 ) : AppRoute {
     override val title: String
         get() = entityName
+
+    override val navigationIdentity: String
+        get() = "EntityBrowseRoute($entityKind,$entityId,$sourceType)"
 }
 
 /** A settings leaf promoted from the former in-screen page state machine. */
@@ -76,81 +85,138 @@ data class EntityBrowseRoute(
 data class SettingsPageRoute(
     val pageName: String,
     override val title: String,
-) : SettingsDestinationRoute
+) : SettingsDestinationRoute {
+    override val navigationIdentity: String
+        get() = "SettingsPageRoute($pageName)"
+}
 
 @Serializable
-data class HomescreenSettingsRoute(override val title: String = "") : SettingsDestinationRoute
+data class HomescreenSettingsRoute(override val title: String = "") : SettingsDestinationRoute {
+    override val navigationIdentity: String
+        get() = "HomescreenSettingsRoute"
+}
 
 @Serializable
-data class CatalogsSettingsRoute(override val title: String = "") : SettingsDestinationRoute
+data class CatalogsSettingsRoute(override val title: String = "") : SettingsDestinationRoute {
+    override val navigationIdentity: String
+        get() = "CatalogsSettingsRoute"
+}
 
 @Serializable
-data class MetaScreenSettingsRoute(override val title: String = "") : SettingsDestinationRoute
+data class MetaScreenSettingsRoute(override val title: String = "") : SettingsDestinationRoute {
+    override val navigationIdentity: String
+        get() = "MetaScreenSettingsRoute"
+}
 
 @Serializable
-data class ContinueWatchingSettingsRoute(override val title: String = "") : SettingsDestinationRoute
+data class ContinueWatchingSettingsRoute(override val title: String = "") : SettingsDestinationRoute {
+    override val navigationIdentity: String
+        get() = "ContinueWatchingSettingsRoute"
+}
 
 @Serializable
 data class PartyRoute(
     val code: String = "",
     override val title: String = "",
-) : SettingsDestinationRoute
+) : SettingsDestinationRoute {
+    override val navigationIdentity: String
+        get() = "PartyRoute($code)"
+}
 
 @Serializable
 data class DownloadsRoute(override val title: String = "") : AppRoute {
     override val preferredTabName: String
         get() = "Library"
+
+    override val navigationIdentity: String
+        get() = "DownloadsRoute"
 }
 
 @Serializable
 data class CalendarRoute(override val title: String = "") : AppRoute {
     override val preferredTabName: String
         get() = "Library"
+
+    override val navigationIdentity: String
+        get() = "CalendarRoute"
 }
 
 @Serializable
 data class DownloadShowRoute(
     val showId: String,
     override val title: String,
-) : AppRoute
+) : AppRoute {
+    override val preferredTabName: String
+        get() = "Library"
+
+    override val navigationIdentity: String
+        get() = "DownloadShowRoute($showId)"
+}
 
 @Serializable
-data class AddonsSettingsRoute(override val title: String = "") : SettingsDestinationRoute
+data class AddonsSettingsRoute(override val title: String = "") : SettingsDestinationRoute {
+    override val navigationIdentity: String
+        get() = "AddonsSettingsRoute"
+}
 
 @Serializable
-data class PluginsSettingsRoute(override val title: String = "") : SettingsDestinationRoute
+data class PluginsSettingsRoute(override val title: String = "") : SettingsDestinationRoute {
+    override val navigationIdentity: String
+        get() = "PluginsSettingsRoute"
+}
 
 @Serializable
-data class AccountSettingsRoute(override val title: String = "") : SettingsDestinationRoute
+data class AccountSettingsRoute(override val title: String = "") : SettingsDestinationRoute {
+    override val navigationIdentity: String
+        get() = "AccountSettingsRoute"
+}
 
 @Serializable
-data class SupportersContributorsSettingsRoute(override val title: String = "") : SettingsDestinationRoute
+data class SupportersContributorsSettingsRoute(override val title: String = "") : SettingsDestinationRoute {
+    override val navigationIdentity: String
+        get() = "SupportersContributorsSettingsRoute"
+}
 
 @Serializable
-data class LicensesAttributionsSettingsRoute(override val title: String = "") : SettingsDestinationRoute
+data class LicensesAttributionsSettingsRoute(override val title: String = "") : SettingsDestinationRoute {
+    override val navigationIdentity: String
+        get() = "LicensesAttributionsSettingsRoute"
+}
 
 @Serializable
-data class CollectionsRoute(override val title: String = "") : SettingsDestinationRoute
+data class CollectionsRoute(override val title: String = "") : SettingsDestinationRoute {
+    override val navigationIdentity: String
+        get() = "CollectionsRoute"
+}
 
 @Serializable
 data class CollectionEditorRoute(
     val collectionId: String? = null,
     override val title: String = "",
-) : AppRoute
+) : SettingsDestinationRoute {
+    override val navigationIdentity: String
+        get() = "CollectionEditorRoute($collectionId)"
+}
 
 @Serializable
 data class CollectionEditorPageRoute(
     val collectionId: String? = null,
     val pageName: String,
     override val title: String,
-) : AppRoute
+) : SettingsDestinationRoute {
+    override val navigationIdentity: String
+        get() = "CollectionEditorPageRoute($collectionId,$pageName)"
+}
 
 @Serializable
 data class FolderDetailRoute(
     val collectionId: String,
     val folderId: String,
     override val title: String = "",
-) : AppRoute
+) : AppRoute {
+    override val navigationIdentity: String
+        get() = "FolderDetailRoute($collectionId,$folderId)"
+}
 
 @Serializable
 data class StreamRoute(

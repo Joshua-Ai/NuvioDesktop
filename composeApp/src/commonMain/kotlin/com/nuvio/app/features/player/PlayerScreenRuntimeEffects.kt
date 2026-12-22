@@ -20,7 +20,21 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import com.nuvio.app.features.addons.AddonPlayerAction
+import com.nuvio.app.features.details.MetaDetails
 import com.nuvio.app.features.details.MetaDetailsRepository
+import com.nuvio.app.features.details.MoreLikeThisSource
+import com.nuvio.app.features.home.MetaPreview
+import com.nuvio.app.features.settings.PerformanceSettingsRepository
+import com.nuvio.app.features.simkl.SimklAuthRepository
+import com.nuvio.app.features.simkl.SimklRelatedRepository
+import com.nuvio.app.features.tmdb.TmdbSettingsRepository
+import com.nuvio.app.features.tracking.TrackingSettingsRepository
+import com.nuvio.app.features.trakt.MoreLikeThisSourcePreference
+import com.nuvio.app.features.trakt.TraktAuthRepository
+import com.nuvio.app.features.trakt.TraktConnectionMode
+import com.nuvio.app.features.trakt.TraktRelatedRepository
+import com.nuvio.app.features.trakt.shouldUseTraktMoreLikeThis
+import com.nuvio.app.features.downloads.SmartDownloadsManager
 import com.nuvio.app.features.p2p.P2pSettingsRepository
 import com.nuvio.app.features.p2p.P2pStreamRequest
 import com.nuvio.app.features.p2p.P2pStreamingEngine
@@ -28,6 +42,7 @@ import com.nuvio.app.features.p2p.P2pStreamingState
 import com.nuvio.app.features.player.skip.AutoSkipSegmentType
 import com.nuvio.app.features.player.skip.NextEpisodeInfo
 import com.nuvio.app.features.player.skip.PlayerNextEpisodeRules
+import com.nuvio.app.features.player.skip.SkipInterval
 import com.nuvio.app.features.player.skip.SkipIntroRepository
 import com.nuvio.app.features.player.skip.SkipIntervalLookup
 import com.nuvio.app.features.player.skip.autoSkipKey
@@ -154,12 +169,16 @@ internal fun PlayerScreenRuntime.BindPlayerRuntimeEffects() {
         isUserExplicitAudioSelection = false
         isUserExplicitSubtitleSelection = false
         hasScannedTextTracksOnce = false
+        clearAutoSubtitleState()
+        wasAutoSubtitleVolumeMuted = false
         selectedSubtitleIndex = -1
         selectedAddonSubtitleId = null
         useCustomSubtitles = false
         showSourcesPanel = false
         showEpisodesPanel = false
         showChaptersPanel = false
+        showDiscTitlesPanel = false
+        discTitlesLoadedForSourceUrl = null
         chapters = emptyList()
         chaptersLoadedForSourceUrl = null
         clearChapterSkipState()
@@ -235,7 +254,10 @@ internal fun PlayerScreenRuntime.BindPlayerRuntimeEffects() {
         }
     }
 
-    LaunchedEffect(p2pStreamingState, activeTorrentInfoHash) {
+    // Keyed on the error message only: keying on the whole state restarted
+    // this effect on every stats publish during torrent playback.
+    val p2pErrorMessage = (p2pStreamingState as? P2pStreamingState.Error)?.message
+    LaunchedEffect(p2pErrorMessage, activeTorrentInfoHash) {
         val state = p2pStreamingState
         if (activeTorrentInfoHash != null && state is P2pStreamingState.Error) {
             p2pResolvedSourceUrl = null
@@ -260,6 +282,31 @@ internal fun PlayerScreenRuntime.BindPlayerRuntimeEffects() {
     BindAudioDelayEffects()
     BindAudioAmplificationEffects()
     BindNightModeEffects()
+    BindAnimeEnhancementEffects()
+
+    val audioPassthroughEnabled = playerSettingsUiState.androidAudioPassthroughEnabled
+    LaunchedEffect(playerController, audioPassthroughEnabled) {
+        playerController?.setAudioPassthroughEnabled(audioPassthroughEnabled)
+    }
+
+    // Desktop mpv downmix (no-op on engines that downmix in their decoder).
+    val downmixEnabled = playerSettingsUiState.downmixEnabled
+    val downmixChannels = playerSettingsUiState.audioOutputChannels
+    val maintainOriginalAudioOnDownmix = playerSettingsUiState.maintainOriginalAudioOnDownmix
+    LaunchedEffect(playerController, downmixEnabled, downmixChannels, maintainOriginalAudioOnDownmix) {
+        playerController?.setAudioDownmix(
+            enabled = downmixEnabled,
+            channels = downmixChannels,
+            maintainOriginalVolume = maintainOriginalAudioOnDownmix,
+        )
+    }
+
+    // Pick up an already-muted start (remembered volume 0) for auto-show subtitles.
+    LaunchedEffect(playerController) {
+        playerController?.currentVolumeLevel()?.let { level ->
+            notifyMutedForAutoSubtitle(level <= 0.001f)
+        }
+    }
 
     LaunchedEffect(selectedAddonSubtitleId, useCustomSubtitles, activeSourceUrl) {
         subtitleAutoSyncState = SubtitleAutoSyncUiState()
@@ -267,15 +314,25 @@ internal fun PlayerScreenRuntime.BindPlayerRuntimeEffects() {
 
     val isAssActive = isAssSubtitleStyleActive
     val activeStyle = activeSubtitleStyle
+    // Lift subtitles above the controls while they are shown (bottomOffset units are
+    // 1/1000 of the height for the Compose overlay and half-units of mpv sub-pos on
+    // Desktop, so +24 raises them by roughly 12% of the player height).
+    val liftSubtitles = playerSettingsUiState.liftSubtitlesWithControls &&
+        controlsVisible && !playerControlsLocked
+    val effectiveStyle = if (liftSubtitles) {
+        activeStyle.copy(bottomOffset = (activeStyle.bottomOffset + 24).coerceAtMost(200))
+    } else {
+        activeStyle
+    }
     LaunchedEffect(
         playerController,
-        activeStyle,
+        effectiveStyle,
         isAssActive,
         selectedSubtitleIndex,
         selectedAddonSubtitleId,
         playerSettingsUiState.useLibass,
     ) {
-        playerController?.applySubtitleStyle(activeStyle, playerSettingsUiState.useLibass)
+        playerController?.applySubtitleStyle(effectiveStyle, playerSettingsUiState.useLibass)
     }
 
     val subtitlePreferenceKey = listOf(
@@ -367,6 +424,21 @@ internal fun PlayerScreenRuntime.BindPlayerRuntimeEffects() {
     }
 
     LaunchedEffect(playbackSnapshot.isLoading, playerController, playerControllerSourceUrl, activeSourceUrl) {
+        if (!playbackSnapshot.isLoading) loadChaptersIfNeeded()
+    }
+
+    LaunchedEffect(playbackSnapshot.isLoading, playerController, playerControllerSourceUrl, activeSourceUrl) {
+        if (!playbackSnapshot.isLoading && !isLiveTvPlayback) loadDiscTitlesIfNeeded()
+    }
+
+    // Chapters belong to the disc title playing; re-read them after a switch.
+    LaunchedEffect(playbackSnapshot.activeDiscTitleIndex) {
+        if (playbackSnapshot.activeDiscTitleIndex < 0 || chaptersLoadedForSourceUrl == null) {
+            return@LaunchedEffect
+        }
+        chapters = emptyList()
+        chaptersLoadedForSourceUrl = null
+        clearChapterSkipState()
         if (!playbackSnapshot.isLoading) loadChaptersIfNeeded()
     }
 
@@ -480,13 +552,23 @@ internal fun PlayerScreenRuntime.BindPlayerRuntimeEffects() {
                 activeSourceAudioUrl == effectSourceAudioUrl
             ) {
                 flushWatchProgress()
+            } else if (playbackSession.videoId != effectVideoId) {
+                SmartDownloadsManager.flushPendingWatchedDeletions()
             }
         }
     }
 
     DisposableEffect(Unit) {
+        SmartDownloadsManager.onPlayerEntered(
+            sourceUrl = activeSourceUrl,
+            parentMetaId = playbackSession.parentMetaId,
+            season = activeSeasonNumber,
+            episode = activeEpisodeNumber,
+            videoId = playbackSession.videoId,
+        )
         PlayerStreamsRepository.pauseSearchForPlayback()
         onDispose {
+            SmartDownloadsManager.scheduleExitFlush()
             args.launchId?.let { launchId ->
                 PlayerLaunchStore.update(launchId) { currentLaunch(it) }
                 // The player is gone: release the launch payload once the restore window has
@@ -495,7 +577,11 @@ internal fun PlayerScreenRuntime.BindPlayerRuntimeEffects() {
                 PlayerLaunchStore.markExited(launchId)
             }
             playerController?.clearNowPlayingInfo()
-            P2pStreamingEngine.shutdown()
+            // An external player may still be playing the torrent engine's
+            // local URL; its lease shuts the engine down on process exit.
+            if (!ExternalPlayerTorrentKeepAlive.isHeld) {
+                P2pStreamingEngine.shutdown()
+            }
             cancelNextEpisodePreload()
             PlayerStreamsRepository.clearAll()
         }
@@ -581,15 +667,19 @@ private fun PlayerScreenRuntime.BindPlayerUiVisibilityEffects() {
         snapshotSignals.isEnded,
         snapshotSignals.durationMs,
     ) {
-        ServerPlayback.onPlaybackSnapshot(
-            url = activeSourceUrl,
-            positionMs = playbackSnapshot.positionMs,
-            isPlaying = playbackSnapshot.isPlaying,
-            isLoading = playbackSnapshot.isLoading,
-            isEnded = playbackSnapshot.isEnded,
-        )
+        // Private viewing reports no progress to the media server; the ended
+        // snapshot still goes through so the server session is torn down.
+        if (shouldTrackWatchProgress || playbackSnapshot.isEnded) {
+            ServerPlayback.onPlaybackSnapshot(
+                url = activeSourceUrl,
+                positionMs = playbackSnapshot.positionMs,
+                isPlaying = playbackSnapshot.isPlaying,
+                isLoading = playbackSnapshot.isLoading,
+                isEnded = playbackSnapshot.isEnded,
+            )
+        }
         if (playbackSnapshot.isEnded) {
-            flushWatchProgress(TrackingScrobbleAction.STOP)
+            flushWatchProgress(TrackingScrobbleAction.STOP, completionPercent = 100f)
             previousIsPlaying = false
             pendingSeekScrobbleRestart = false
             return@LaunchedEffect
@@ -644,6 +734,7 @@ private fun PlayerScreenRuntime.BindPlayerMetadataAndSkipEffects() {
         parentMetaId,
         parentMetaType,
         playerSettingsUiState.showParentalGuide,
+        playerSettingsUiState.privateViewingEnabled,
         networkCondition,
     ) {
         parentalWarnings = emptyList()
@@ -652,7 +743,13 @@ private fun PlayerScreenRuntime.BindPlayerMetadataAndSkipEffects() {
         playbackStartedForParentalGuide = false
 
         // The guide is only shown when the setting is enabled, and it needs the network.
+        // Private viewing must not phone home: the lookup sends the title's
+        // IMDb ID to a third party (api.tiffara.com), so skip it entirely.
+        // Live TV has no title to warn about and numeric channel IDs would
+        // resolve to an unrelated TMDB title.
         if (!playerSettingsUiState.showParentalGuide) return@LaunchedEffect
+        if (playerSettingsUiState.privateViewingEnabled) return@LaunchedEffect
+        if (isLiveTvPlayback) return@LaunchedEffect
         if (networkCondition != NetworkCondition.Online) return@LaunchedEffect
 
         val imdbId = resolveParentalGuideImdbId() ?: return@LaunchedEffect
@@ -755,6 +852,7 @@ private fun PlayerScreenRuntime.BindPlayerMetadataAndSkipEffects() {
         playbackSnapshot.durationMs,
         playbackSnapshot.isPlaying,
         playerSettingsUiState.skipIntroEnabled,
+        playerSettingsUiState.skipIntroOffsetSeconds,
         isScrubbingTimeline,
         initialSeekApplied,
         lastManualSkipSeekPositions,
@@ -780,10 +878,17 @@ private fun PlayerScreenRuntime.BindPlayerMetadataAndSkipEffects() {
         lastManualSkipSeekPositions?.let { (fromMs, toMs) ->
             autoSkippedIntervals += skipIntervals.intervalsAtSeekPositions(fromMs, toMs)
         }
-        val current = skipIntervals.firstOrNull { interval ->
-            positionSec >= interval.startTime && positionSec < interval.endTime &&
-                interval.internalSkipAction(skipIntervals, playbackSnapshot.durationMs) != null
+        val offsetSeconds = playerSettingsUiState.skipIntroOffsetSeconds
+        val eligible = skipIntervals.mapNotNull { interval ->
+            if (!interval.isEligibleForSkipButton(positionSec, offsetSeconds)) return@mapNotNull null
+            val action = interval.internalSkipAction(skipIntervals, playbackSnapshot.durationMs)
+                ?: return@mapNotNull null
+            interval to action
         }
+        val current = (eligible.filter { (interval, _) -> positionSec >= interval.startTime }
+            .ifEmpty { eligible })
+            .maxByOrNull { (_, action) -> action.targetMs }
+            ?.first
         if (current != activeSkipInterval) {
             if (current != null) {
                 // Keep dismissed state when replacing same segment type (e.g. API recap -> chapter recap)
@@ -814,6 +919,10 @@ private fun PlayerScreenRuntime.BindPlayerMetadataAndSkipEffects() {
             val controller = playerController
             if (
                 playerControllerSourceUrl == activeSourceUrl &&
+                positionSec >= maxOf(
+                    current.startTime,
+                    current.skipButtonStartTime(playerSettingsUiState.skipIntroOffsetSeconds),
+                ) &&
                 playerSettingsUiState.skipIntroEnabled &&
                 playbackSnapshot.isPlaying &&
                 !isScrubbingTimeline && initialSeekApplied && !isPartyControlLocked &&
@@ -968,9 +1077,152 @@ private fun PlayerScreenRuntime.BindPlayerMetadataAndSkipEffects() {
         }
     }
 
+    // Movie recommendations (More Like This at the end of a movie). Outside performance
+    // mode this prefetches up front like Enhanced; in performance mode nothing is fetched
+    // while the movie is playing on low-end hardware - the load waits for a pause or the
+    // end of playback, so the card then appears from already-resolved data.
+    val movieRecommendationsPerformanceEnabled by
+        PerformanceSettingsRepository.effectiveEnabled.collectAsStateWithLifecycle()
+    LaunchedEffect(
+        isMoviePlayback,
+        playerSettingsUiState.movieRecommendationsEnabled,
+        playerSettingsUiState.privateViewingEnabled,
+        playerMeta?.id,
+        playerMeta?.moreLikeThisSource,
+        movieRecommendationsPerformanceEnabled,
+        playbackSnapshot.isPlaying,
+        playbackSnapshot.isEnded,
+    ) {
+        val meta = playerMeta
+        // Private viewing: no recommendation fetch (it reveals the title to
+        // SIMKL/Trakt/TMDB) and no card.
+        if (!isMoviePlayback || !playerSettingsUiState.movieRecommendationsEnabled ||
+            playerSettingsUiState.privateViewingEnabled ||
+            meta == null || meta.id != parentMetaId
+        ) {
+            playerMoreLikeThis = null
+            movieRecommendationsLoadedForMetaId = null
+            return@LaunchedEffect
+        }
+        if (movieRecommendationsLoadedForMetaId == meta.id) return@LaunchedEffect
+        if (movieRecommendationsPerformanceEnabled &&
+            playbackSnapshot.isPlaying && !playbackSnapshot.isEnded
+        ) {
+            return@LaunchedEffect
+        }
+        val resolved = runCatching {
+            resolveMovieRecommendations(
+                meta = meta,
+                fallbackItemId = parentMetaId,
+                fallbackItemType = parentMetaType,
+            )
+        }.onFailure { if (it is CancellationException) throw it }
+            .getOrNull()
+        // A newer meta may have replaced this one while resolving.
+        if (playerMeta?.id == meta.id) {
+            playerMoreLikeThis = resolved
+            // Only mark loaded on success so a transient failure retries on the
+            // next pause/end instead of suppressing the card for this movie.
+            if (resolved != null) {
+                movieRecommendationsLoadedForMetaId = meta.id
+            }
+        }
+    }
+
+    LaunchedEffect(
+        // Second granularity is enough for the 4-minute / 30-second stage thresholds and
+        // avoids relaunching on every 250ms snapshot tick.
+        playbackSnapshot.positionMs / 1_000L,
+        playbackSnapshot.durationMs,
+        playbackSnapshot.isEnded,
+        playerMeta?.moreLikeThis,
+        playerMoreLikeThis,
+        watchedUiState.watchedKeys,
+        movieRecommendationDismissedStage,
+        playerSettingsUiState.movieRecommendationsEnabled,
+        playerSettingsUiState.privateViewingEnabled,
+    ) {
+        if (!isMoviePlayback || !playerSettingsUiState.movieRecommendationsEnabled ||
+            playerSettingsUiState.privateViewingEnabled ||
+            movieRecommendationCandidates.isEmpty()
+        ) {
+            showMovieRecommendationCard = false
+            movieRecommendationStage = 0
+            return@LaunchedEffect
+        }
+        val stage = PlayerNextEpisodeRules.movieRecommendationStage(
+            positionMs = playbackSnapshot.positionMs,
+            durationMs = playbackSnapshot.durationMs,
+            isEnded = playbackSnapshot.isEnded,
+        )
+        if (stage == 0 && movieRecommendationDismissedStage != 0) {
+            movieRecommendationDismissedStage = 0
+        }
+        movieRecommendationStage = stage
+        showMovieRecommendationCard = stage > movieRecommendationDismissedStage
+    }
+
     LaunchedEffect(stillWatchingCountdown != null, playbackSnapshot.isPlaying) {
         onStillWatchingPlaybackChanged(playbackSnapshot.isPlaying)
     }
+}
+
+/**
+ * Resolves More Like This for the recommendation card using the same source preference
+ * as the details screen (SIMKL / Trakt / TMDB). This mirrors
+ * MetaDetailsRepository.applyMoreLikeThisSource, which is private to the details
+ * feature; if that gains a public entry point, call it instead of duplicating here.
+ */
+private suspend fun resolveMovieRecommendations(
+    meta: MetaDetails,
+    fallbackItemId: String,
+    fallbackItemType: String,
+): List<MetaPreview> {
+    if (meta.moreLikeThisSource == MoreLikeThisSource.SIMKL ||
+        meta.moreLikeThisSource == MoreLikeThisSource.TRAKT
+    ) {
+        return meta.moreLikeThis
+    }
+    TrackingSettingsRepository.ensureLoaded()
+    TraktAuthRepository.ensureLoaded()
+    TmdbSettingsRepository.ensureLoaded()
+    val sourcePreference = TrackingSettingsRepository.uiState.value.moreLikeThisSource
+
+    if (sourcePreference == MoreLikeThisSourcePreference.SIMKL) {
+        SimklAuthRepository.ensureLoaded()
+        if (SimklAuthRepository.isAuthenticated.value) {
+            return runCatching {
+                SimklRelatedRepository.getRelated(
+                    meta = meta,
+                    fallbackItemId = fallbackItemId,
+                    fallbackItemType = fallbackItemType,
+                )
+            }.onFailure { if (it is CancellationException) throw it }
+                .getOrDefault(emptyList())
+        }
+    }
+
+    val isTraktAuthenticated =
+        TraktAuthRepository.uiState.value.mode == TraktConnectionMode.CONNECTED
+    if (shouldUseTraktMoreLikeThis(
+            isAuthenticated = isTraktAuthenticated,
+            source = sourcePreference,
+        )
+    ) {
+        return runCatching {
+            TraktRelatedRepository.getRelated(
+                itemId = meta.id,
+                itemType = meta.type,
+                fallbackItemId = fallbackItemId,
+                fallbackItemType = fallbackItemType,
+            ).items
+        }.onFailure { if (it is CancellationException) throw it }
+            .getOrDefault(emptyList())
+    }
+
+    val tmdbSettings = TmdbSettingsRepository.snapshot()
+    if (!tmdbSettings.enabled || !tmdbSettings.useMoreLikeThis) return emptyList()
+    return meta.moreLikeThis
 }
 
 private fun PlayerScreenRuntime.buildNowPlayingInfo(): PlayerNowPlayingInfo {
@@ -1164,7 +1416,17 @@ internal fun findCredentialRefreshCandidate(
             if (!providerMatches) return@mapNotNull null
 
             var score = 100
-            if (!expectedInfoHash.isNullOrBlank() && stream.p2pInfoHash.equals(expectedInfoHash, ignoreCase = true)) {
+            // Compare the raw hashes too: expectedInfoHash can be the
+            // un-normalized stream.infoHash, and a candidate whose hash
+            // does not normalize (p2pInfoHash == null) is still the same
+            // torrent when the raw values match.
+            if (!expectedInfoHash.isNullOrBlank() && (
+                    stream.p2pInfoHash.equals(expectedInfoHash, ignoreCase = true) ||
+                        stream.infoHash?.trim().equals(expectedInfoHash.trim(), ignoreCase = true) ||
+                        stream.clientResolve?.infoHash?.trim()
+                            .equals(expectedInfoHash.trim(), ignoreCase = true)
+                    )
+            ) {
                 score += 60
             }
             if (stream.streamLabel == expectedStreamTitle) score += 40
@@ -1180,3 +1442,24 @@ internal fun findCredentialRefreshCandidate(
 
 private const val CREDENTIAL_REFRESH_POLL_COUNT = 30
 private const val CREDENTIAL_REFRESH_POLL_INTERVAL_MS = 500L
+
+/**
+ * The skip-intro timing offset shifts when the button appears for intro-like
+ * segments: negative shows it early, positive delays it, clamped so it never
+ * appears at/after the segment end.
+ */
+private fun SkipInterval.isEligibleForSkipButton(positionSec: Double, offsetSeconds: Int): Boolean =
+    positionSec >= skipButtonStartTime(offsetSeconds) && positionSec < endTime
+
+private fun SkipInterval.skipButtonStartTime(offsetSeconds: Int): Double =
+    if (isIntroLikeSkipInterval() && offsetSeconds != 0) {
+        (startTime + offsetSeconds).coerceIn(0.0, maxOf(startTime, endTime - 1.0))
+    } else {
+        startTime
+    }
+
+private fun SkipInterval.isIntroLikeSkipInterval(): Boolean =
+    when (type.lowercase()) {
+        "intro", "op", "mixed-op" -> true
+        else -> false
+    }

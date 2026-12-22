@@ -3,7 +3,7 @@ package com.nuvio.app.features.profiles
 import com.nuvio.app.core.storage.DesktopStorage
 
 internal actual object ProfilePinCacheStorage {
-    private val store = DesktopStorage.store("nuvio_profile_pin_cache")
+    private val store = DesktopStorage.secureStore("nuvio_profile_pin_cache")
 
     actual fun loadPayload(profileIndex: Int): String? =
         store.getString(key(profileIndex))

@@ -28,7 +28,7 @@
     <string name="calendar_day_empty">Yayın yok</string>
     <string name="calendar_empty_subtitle">Kitaplığındaki dizilerin ve izlediğin programların yeni bölümleri burada görünür</string>
     <string name="calendar_empty_title">Yaklaşan bölüm yok</string>
-    <string name="calendar_next_airing">Sıradaki: %1</string>
+    <string name="calendar_next_airing">Sıradaki: %1$s</string>
     <string name="calendar_next_month">Sonraki ay</string>
     <string name="calendar_premiere">Prömiyer</string>
     <string name="calendar_previous_month">Önceki ay</string>
@@ -41,8 +41,8 @@
     <string name="calendar_view_month">Ay</string>
     <string name="calendar_yesterday">Dün</string>
     <plurals name="calendar_episode_count">
-        <item quantity="one">%1 bölüm</item>
-        <item quantity="other">%1 bölüm</item>
+        <item quantity="one">%1$d bölüm</item>
+        <item quantity="other">%1$d bölüm</item>
     </plurals>
     <string name="addon_installing">Kuruluyor</string>
     <string name="addon_title">Eklentiler</string>
@@ -591,10 +591,8 @@
     <string name="detail_tab_trailer">Fragman</string>
     <string name="detail_trailer_category_count">%1$s (%2$d)</string>
     <string name="detail_trailers_title">Fragmanlar</string>
-    <string name="downloads_empty_episodes">Tamamlanmış bölüm yok</string>
     <string name="downloads_empty_message">Bir yayını çevrimdışı izlemek için akışa uzun basıp Dosyayı indir seçeneğini kullan.</string>
     <string name="downloads_empty_title">Henüz indirme yok</string>
-    <string name="downloads_episode_count">%1$d indirilmiş bölüm</string>
     <string name="downloads_open_directory">İndirilenler klasörünü aç</string>
     <string name="downloads_open_directory_failed">İndirilenler klasörü açılamadı</string>
     <string name="downloads_delete_message">Bu cihazdaki %1$s alanı boşaltır.</string>
@@ -613,7 +611,6 @@
     <string name="downloads_section_active">Aktif</string>
     <string name="downloads_section_downloaded">İndirilenler</string>
     <string name="downloads_section_movies">Filmler</string>
-    <string name="downloads_section_shows">Diziler</string>
     <string name="downloads_show_downloads">İndirilenleri göster</string>
     <string name="downloads_speed">%1$s/s</string>
     <string name="downloads_watched_count">%1$d izlendi</string>
@@ -1193,7 +1190,7 @@
     <string name="settings_playback_threshold_mode_percentage">Yüzde</string>
     <string name="settings_playback_threshold_percentage">Eşik yüzdesi</string>
     <string name="settings_playback_threshold_percentage_description">Oynatma bu yüzdeye ulaşınca sonraki bölüm kartını göster.</string>
-    <string name="settings_playback_threshold_percentage_value">%1$s%</string>
+    <string name="settings_playback_threshold_percentage_value">%1$s%%</string>
     <string name="settings_playback_timeout_instant">Hemen</string>
     <string name="settings_playback_timeout_seconds">%1$ssn</string>
     <string name="settings_playback_timeout_unlimited">Sınırsız</string>
@@ -1622,7 +1619,7 @@
     <string name="streams_no_direct_link">Doğrudan yayın bağlantısı yok</string>
     <string name="streams_no_metadata">Meta veri yok</string>
     <string name="streams_refresh">Yayınları yenile</string>
-    <string name="streams_resume_from_percent">%1$d% konumundan devam et</string>
+    <string name="streams_resume_from_percent">%1$d%% konumundan devam et</string>
     <string name="streams_resume_from_time">%1$s konumundan devam et</string>
     <string name="streams_size">BOYUT %1$s</string>
     <string name="streams_torrent_not_supported">Bu yayın türü desteklenmiyor</string>
@@ -1649,7 +1646,7 @@
     <string name="updates_download_failed">İndirme başarısız oldu</string>
     <string name="updates_download_empty_body">Boş indirme gövdesi</string>
     <string name="updates_download_file_missing">İndirilen güncelleme dosyası eksik.</string>
-    <string name="updates_downloading_progress">İndiriliyor %1$d%</string>
+    <string name="updates_downloading_progress">İndiriliyor %1$d%%</string>
     <string name="updates_debug_test_complete">Afiş testi tamamlandı</string>
     <string name="updates_debug_test_description">Afişi ve simüle edilmiş indirme ilerlemesini önizleyin.</string>
     <string name="updates_debug_test_title">Test güncelleme afişi</string>
@@ -2320,8 +2317,8 @@ Bu özelliği tamamen kendi sorumluluğunuzda kullanırsınız. P2P istediğiniz
     <string name="player_external_loading_subtitles">Eklentilerden altyazılar yükleniyor...</string>
     <string name="player_external_downloading_subtitles">Altyazılar indiriliyor...</string>
     <plurals name="entity_browse_title_count">
-        <item quantity="one">%d başlık</item>
-        <item quantity="other">%d başlık</item>
+        <item quantity="one">%1$d başlık</item>
+        <item quantity="other">%1$d başlık</item>
     </plurals>
     <string name="entity_browse_title_count_one">%1$d başlık</string>
     <string name="entity_browse_title_count_other">%1$d başlık</string>

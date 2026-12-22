@@ -18,14 +18,28 @@ enum class CustomPosterScreen(val key: String) {
         /** All screens enabled — the default state. */
         val ALL: Set<CustomPosterScreen> = entries.toSet()
 
-        /** Deserialize from stored key strings. Returns [ALL] if the set is null or empty. */
+        /** Stored marker for "explicitly no screens" (some stores drop empty sets). */
+        const val NONE_KEY = "__none__"
+
+        /**
+         * Deserialize from stored key strings. Null = never set = [ALL];
+         * empty / [NONE_KEY] = explicitly none (all screens disabled).
+         */
         fun fromKeys(keys: Set<String>?): Set<CustomPosterScreen> {
-            if (keys.isNullOrEmpty()) return ALL
+            if (keys == null) return ALL
             return keys.mapNotNull { key -> entries.find { it.key == key } }.toSet()
         }
 
-        /** Serialize to storable key strings. */
+        /** Serialize to storable key strings; empty becomes the [NONE_KEY] marker. */
         fun toKeys(screens: Set<CustomPosterScreen>): Set<String> =
-            screens.map { it.key }.toSet()
+            if (screens.isEmpty()) setOf(NONE_KEY) else screens.map { it.key }.toSet()
+
+        /** Normalize raw stored/synced keys so an explicit empty set survives storage. */
+        fun storedKeys(keys: Set<String>?): Set<String>? =
+            if (keys != null && keys.none { key -> entries.any { it.key == key } }) {
+                setOf(NONE_KEY)
+            } else {
+                keys
+            }
     }
 }

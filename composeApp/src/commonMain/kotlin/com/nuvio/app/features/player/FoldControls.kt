@@ -29,11 +29,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
-import androidx.compose.material.icons.rounded.Forward10
 import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
-import androidx.compose.material.icons.rounded.Replay10
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.LightMode
@@ -118,14 +116,18 @@ internal fun FoldControls(
     onTogglePlayback: () -> Unit,
     onSeekBack: () -> Unit,
     onSeekForward: () -> Unit,
+    skipBackwardSeconds: Int = PLAYER_SKIP_SECONDS_DEFAULT,
+    skipForwardSeconds: Int = PLAYER_SKIP_SECONDS_DEFAULT,
     onScrubChange: (Long) -> Unit,
     onScrubFinished: (Long) -> Unit,
     onSubtitleClick: () -> Unit,
     onAudioClick: () -> Unit,
     onSourcesClick: (() -> Unit)?,
     onEpisodesClick: (() -> Unit)?,
+    onLiveChannelsClick: (() -> Unit)? = null,
     onChaptersClick: (() -> Unit)?,
     chapters: List<PlayerChapter>,
+    onDiscTitlesClick: (() -> Unit)? = null,
     onSpeedClick: () -> Unit,
     onResizeModeClick: () -> Unit,
     onVideoSettingsClick: (() -> Unit)?,
@@ -133,12 +135,16 @@ internal fun FoldControls(
     onStreamInfoClick: () -> Unit,
     onSubmitIntroClick: (() -> Unit)?,
     onSwitchEngineClick: (() -> Unit)?,
+    onCastClick: (() -> Unit)? = null,
+    isCasting: Boolean = false,
     gestureController: PlayerGestureController?,
     dimmed: Boolean,
     onWake: () -> Unit,
     horizontalSafePadding: Dp,
     modifier: Modifier = Modifier,
 ) {
+    val seekBackDescription = stringResource(Res.string.compose_player_seek_back_seconds, skipBackwardSeconds)
+    val seekForwardDescription = stringResource(Res.string.compose_player_seek_forward_seconds, skipForwardSeconds)
     val currentOnWake by rememberUpdatedState(onWake)
     val contentAlpha by animateFloatAsState(
         targetValue = if (dimmed) DimmedAlpha else 1f,
@@ -152,6 +158,7 @@ internal fun FoldControls(
         onAudioClick = onAudioClick,
         onSourcesClick = onSourcesClick,
         onEpisodesClick = onEpisodesClick,
+        onLiveChannelsClick = onLiveChannelsClick,
         onChaptersClick = onChaptersClick,
         onNextEpisodeClick = null,
         onSpeedClick = onSpeedClick,
@@ -160,6 +167,9 @@ internal fun FoldControls(
         onOpenInExternalPlayer = onOpenInExternalPlayer,
         onStreamInfoClick = onStreamInfoClick,
         onSubmitIntroClick = onSubmitIntroClick,
+        onCastClick = onCastClick,
+        isCasting = isCasting,
+        onDiscTitlesClick = onDiscTitlesClick,
     ) + listOfNotNull(
         onSwitchEngineClick?.let {
             PlayerControlAction(
@@ -243,12 +253,9 @@ internal fun FoldControls(
                 )
             }
             Tile(onClick = interact(onSeekBack), modifier = Modifier.weight(1f).fillMaxHeight()) {
-                Icon(
-                    imageVector = Icons.Rounded.Replay10,
-                    contentDescription = stringResource(Res.string.compose_player_seek_back_10),
-                    tint = Color.White,
-                    modifier = Modifier.size(NuvioTokens.Icon.xl),
-                )
+                Box(modifier = Modifier.semantics { contentDescription = seekBackDescription }) {
+                    SkipStepIcon(seconds = skipBackwardSeconds, forward = false, size = NuvioTokens.Icon.xl)
+                }
             }
             Tile(
                 onClick = interact(onTogglePlayback),
@@ -271,12 +278,9 @@ internal fun FoldControls(
                 }
             }
             Tile(onClick = interact(onSeekForward), modifier = Modifier.weight(1f).fillMaxHeight()) {
-                Icon(
-                    imageVector = Icons.Rounded.Forward10,
-                    contentDescription = stringResource(Res.string.compose_player_seek_forward_10),
-                    tint = Color.White,
-                    modifier = Modifier.size(NuvioTokens.Icon.xl),
-                )
+                Box(modifier = Modifier.semantics { contentDescription = seekForwardDescription }) {
+                    SkipStepIcon(seconds = skipForwardSeconds, forward = true, size = NuvioTokens.Icon.xl)
+                }
             }
             if (gestureController != null) {
                 LevelTile(

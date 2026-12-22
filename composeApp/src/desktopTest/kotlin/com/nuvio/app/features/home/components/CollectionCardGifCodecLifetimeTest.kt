@@ -17,8 +17,15 @@ class CollectionCardGifCodecLifetimeTest {
         val field = owner.getDeclaredField("gifCodecCache").apply { isAccessible = true }
         @Suppress("UNCHECKED_CAST")
         val cache = field.get(null) as MutableMap<String, Any?>
+        // GifCodecHolder gained defaulted params (byteSize, repetitionCount),
+        // so it now also has a synthetic defaults constructor; pick the
+        // 9-arg primary constructor explicitly instead of .single().
         val holderConstructor = Class.forName("com.nuvio.app.features.home.components.GifCodecHolder")
-            .declaredConstructors.single().apply { isAccessible = true }
+            .declaredConstructors.single { it.parameterCount == 9 }.apply { isAccessible = true }
+        // Eviction is no longer removeEldestEntry on put: the load path
+        // inserts then calls trimGifCodecCacheLocked() (count + byte bound).
+        // Mirror that here, otherwise direct map puts never evict.
+        val trimCache = owner.getDeclaredMethod("trimGifCodecCacheLocked").apply { isAccessible = true }
         val retained = mutableListOf<Codec>()
         synchronized(cache) {
             val previous = cache.toMap()
@@ -30,8 +37,9 @@ class CollectionCardGifCodecLifetimeTest {
                     }
                     retained += codec
                     cache["codec-lifetime-fixture-$index"] = holderConstructor.newInstance(
-                        codec, listOf(200L, 200L), 2, 2, 2, 2, false,
+                        codec, listOf(200L, 200L), 2, 2, 2, 2, false, 0, 0,
                     )
+                    trimCache.invoke(null)
                 }
                 assertEquals(15, cache.size)
                 val first = retained.first()

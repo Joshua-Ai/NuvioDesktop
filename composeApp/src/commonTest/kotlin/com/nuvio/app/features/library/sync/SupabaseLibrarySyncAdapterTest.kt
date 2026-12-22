@@ -4,10 +4,12 @@ import com.nuvio.app.features.library.LibraryItem
 import com.nuvio.app.features.library.LibraryLocalState
 import com.nuvio.app.features.library.LibraryStoragePayloadCodec
 import com.nuvio.app.features.library.toMetaPreview
+import com.nuvio.app.features.tracking.TrackingListStatus
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.long
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
@@ -32,7 +34,13 @@ class SupabaseLibrarySyncAdapterTest {
         val payload = json.parseToJsonElement(json.encodeToString(item.toSyncItem())).jsonObject
 
         assertEquals(item.logo, payload.getValue("logo").jsonPrimitive.content)
-        assertEquals(item, json.decodeFromString<LibrarySyncItem>(payload.toString()).toLibraryItem())
+        // A null status is pushed as the effective status (see
+        // `items without a status push their effective status instead of
+        // null`), so the round trip carries the healed status.
+        assertEquals(
+            item.copy(status = TrackingListStatus.PLAN_TO_WATCH, statusUpdatedAt = item.savedAtEpochMs),
+            json.decodeFromString<LibrarySyncItem>(payload.toString()).toLibraryItem(),
+        )
     }
 
     @Test
@@ -90,6 +98,63 @@ class SupabaseLibrarySyncAdapterTest {
 
         assertNull(item.logo)
         assertEquals("Title", item.name)
+    }
+
+    @Test
+    fun `library push sends the status with its time`() {
+        val item = LibraryItem(
+            id = "tt123",
+            type = "series",
+            name = "Show",
+            savedAtEpochMs = 1L,
+            status = TrackingListStatus.ON_HOLD,
+            statusUpdatedAt = 42L,
+        )
+
+        val payload = json.parseToJsonElement(json.encodeToString(item.toSyncItem())).jsonObject
+
+        assertEquals("hold", payload.getValue("status").jsonPrimitive.content)
+        assertEquals(42L, payload.getValue("status_updated_at").jsonPrimitive.long)
+        assertEquals(item, json.decodeFromString<LibrarySyncItem>(payload.toString()).toLibraryItem())
+    }
+
+    @Test
+    fun `items without a status push their effective status instead of null`() {
+        // An explicit JSON null's keep-or-wipe meaning is server-side;
+        // legacy null-status items heal to PLAN_TO_WATCH on upload.
+        val item = LibraryItem(id = "tt123", type = "movie", name = "Movie", savedAtEpochMs = 7L)
+
+        val payload = json.parseToJsonElement(json.encodeToString(item.toSyncItem())).jsonObject
+
+        assertEquals(
+            TrackingListStatus.PLAN_TO_WATCH.wireValue,
+            payload.getValue("status").jsonPrimitive.content,
+        )
+        assertEquals(7L, payload.getValue("status_updated_at").jsonPrimitive.long)
+    }
+
+    @Test
+    fun `snapshot and delta rows read the status`() {
+        val snapshot = json.decodeFromString<LibrarySyncItem>(
+            """{"content_id":"tt1","content_type":"movie","status":"completed","status_updated_at":9}""",
+        ).toLibraryItem()
+        val delta = json.decodeFromString<LibraryDeltaSyncItem>(
+            """{"event_id":1,"operation":"upsert","content_id":"tt2","content_type":"series","status":"dropped","status_updated_at":11}""",
+        ).toLibraryItem()
+        val unknown = json.decodeFromString<LibrarySyncItem>(
+            """{"content_id":"tt3","content_type":"series","status":"rewatching","status_updated_at":12}""",
+        ).toLibraryItem()
+        val legacy = json.decodeFromString<LibrarySyncItem>(
+            """{"content_id":"tt4","content_type":"series"}""",
+        ).toLibraryItem()
+
+        assertEquals(TrackingListStatus.COMPLETED, snapshot.status)
+        assertEquals(9L, snapshot.statusUpdatedAt)
+        assertEquals(TrackingListStatus.DROPPED, delta.status)
+        assertEquals(11L, delta.statusUpdatedAt)
+        assertNull(unknown.status)
+        assertNull(legacy.status)
+        assertEquals(0L, legacy.statusUpdatedAt)
     }
 
     private fun loadedState(items: List<LibraryItem> = emptyList()): LibraryLocalState {

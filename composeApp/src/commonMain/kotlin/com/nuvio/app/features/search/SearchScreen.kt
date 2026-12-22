@@ -34,6 +34,8 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
@@ -62,6 +64,7 @@ import com.nuvio.app.features.addons.AddonRepository
 import com.nuvio.app.features.addons.firstEnabledManifestError
 import com.nuvio.app.features.addons.hasPendingEnabledManifests
 import com.nuvio.app.features.home.HomeCatalogSettingsRepository
+import com.nuvio.app.features.profiles.ProfileRepository
 import com.nuvio.app.features.home.MetaPreview
 import com.nuvio.app.features.home.buildAddonCatalogRefreshSignature
 import com.nuvio.app.features.home.components.HomeCatalogRowSection
@@ -71,13 +74,13 @@ import com.nuvio.app.features.home.components.HomeSkeletonRow
 import com.nuvio.app.core.ui.posterGridColumnCountForCatalogWidth
 import com.nuvio.app.features.home.components.posterGridColumnCountForWidth
 import com.nuvio.app.isDesktop
+import com.nuvio.app.features.settings.PerformanceSettingsRepository
 import com.nuvio.app.features.watched.WatchedRepository
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.filter
-import kotlinx.coroutines.flow.map
 import nuvio.composeapp.generated.resources.Res
 import nuvio.composeapp.generated.resources.action_retry
 import nuvio.composeapp.generated.resources.compose_nav_search
@@ -111,6 +114,8 @@ fun SearchScreen(
 
     ScreenActivityEffect(listState) { screenActive ->
         if (!screenActive) {
+            // Do not let search/discover loaders leak into details/playback.
+            SearchRepository.cancelInFlight()
             isSearchFocused = false
             if (!isDesktop) focusRequester.freeFocus()
             listState.stopScroll()
@@ -135,12 +140,18 @@ fun SearchScreen(
     val watchedUiState by WatchedRepository.uiState.collectAsStateWithLifecycle()
     val fullyWatchedSeriesKeys by WatchedRepository.fullyWatchedSeriesKeys.collectAsStateWithLifecycle()
     val networkStatusUiState by NetworkStatusRepository.uiState.collectAsStateWithLifecycle()
-    var query by rememberSaveable { mutableStateOf("") }
-    var lastRequestedQuery by rememberSaveable { mutableStateOf<String?>(null) }
+    val performanceMode by PerformanceSettingsRepository.effectiveEnabled.collectAsStateWithLifecycle()
+    // Keyed by profile: a typed query must not survive a profile switch
+    // and re-search under the new profile (repository state is reset on
+    // switch, the visible query previously was not).
+    val profileState by ProfileRepository.state.collectAsStateWithLifecycle()
+    val profileKey = profileState.activeProfile?.profileIndex ?: 0
+    var query by rememberSaveable(profileKey) { mutableStateOf("") }
+    var lastRequestedQuery by rememberSaveable(profileKey) { mutableStateOf<String?>(null) }
     var observedOfflineState by remember { mutableStateOf(false) }
-    val discoverInFocus by remember(query, listState) {
+    val discoverInFocus by remember(listState) {
         derivedStateOf {
-            query.isBlank() && listState.firstVisibleItemIndex > 0
+            query.trim().length < SEARCH_MIN_QUERY_LENGTH && listState.firstVisibleItemIndex > 0
         }
     }
 
@@ -161,14 +172,21 @@ fun SearchScreen(
         SearchRepository.refreshDiscover(addonsUiState.addons)
     }
 
-    ScreenActivityEffect(query, addonRefreshKey, homeCatalogSettingsUiState.hideUnreleasedContent) { screenActive ->
+    ScreenActivityEffect(
+        query,
+        addonRefreshKey,
+        homeCatalogSettingsUiState.hideUnreleasedContent,
+        performanceMode,
+    ) { screenActive ->
         if (!screenActive) return@ScreenActivityEffect
         val normalizedQuery = query.trim()
-        if (normalizedQuery.isBlank()) {
+        if (normalizedQuery.length < SEARCH_MIN_QUERY_LENGTH) {
             lastRequestedQuery = null
             SearchRepository.clear()
         } else {
-            delay(350)
+            // Longer debounce in performance mode: fewer superseded
+            // fan-outs while typing on low-end hardware.
+            delay(if (performanceMode) 500 else 350)
             lastRequestedQuery = normalizedQuery
             SearchRepository.search(
                 query = normalizedQuery,
@@ -178,13 +196,13 @@ fun SearchScreen(
     }
 
     ScreenActivityEffect(listState, query, discoverUiState.canLoadMore, discoverUiState.isLoading) { screenActive ->
-        if (!screenActive || query.isNotBlank()) return@ScreenActivityEffect
+        if (!screenActive || query.trim().length >= SEARCH_MIN_QUERY_LENGTH) return@ScreenActivityEffect
 
-        snapshotFlow { listState.layoutInfo }
-            .map { layoutInfo ->
-                val lastVisible = layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
-                lastVisible >= layoutInfo.totalItemsCount - 4
-            }
+        snapshotFlow {
+            val layoutInfo = listState.layoutInfo
+            val lastVisible = layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
+            lastVisible >= layoutInfo.totalItemsCount - 4
+        }
             .distinctUntilChanged()
             .filter { it && discoverUiState.canLoadMore && !discoverUiState.isLoading }
             .collect {
@@ -195,7 +213,7 @@ fun SearchScreen(
     ScreenActivityEffect(query, lastRequestedQuery, uiState.isLoading, uiState.sections) { screenActive ->
         if (!screenActive) return@ScreenActivityEffect
         val normalizedQuery = query.trim()
-        if (normalizedQuery.isBlank()) return@ScreenActivityEffect
+        if (normalizedQuery.length < SEARCH_MIN_QUERY_LENGTH) return@ScreenActivityEffect
         if (lastRequestedQuery != normalizedQuery) return@ScreenActivityEffect
         if (uiState.isLoading || uiState.sections.isEmpty()) return@ScreenActivityEffect
         SearchHistoryRepository.recordSearch(normalizedQuery)
@@ -215,7 +233,7 @@ fun SearchScreen(
                 observedOfflineState = false
 
                 val normalizedQuery = query.trim()
-                if (normalizedQuery.isBlank()) {
+                if (normalizedQuery.length < SEARCH_MIN_QUERY_LENGTH) {
                     SearchRepository.refreshDiscover(
                         addons = addonsUiState.addons,
                         forceRefresh = true,
@@ -253,7 +271,7 @@ fun SearchScreen(
             homeSectionHorizontalPaddingForWidth(maxWidth.value)
         }
         val headerTitle = when {
-            query.isNotBlank() -> stringResource(Res.string.compose_nav_search)
+            query.trim().length >= SEARCH_MIN_QUERY_LENGTH -> stringResource(Res.string.compose_nav_search)
             discoverInFocus -> stringResource(Res.string.compose_search_discover_title)
             else -> stringResource(Res.string.compose_nav_search)
         }
@@ -295,7 +313,7 @@ fun SearchScreen(
                             value = query,
                             onValueChange = {
                                 if (!isDesktop) focusRequester.captureFocus()
-                                query = it
+                                query = it.take(SEARCH_MAX_QUERY_LENGTH)
                             },
                             placeholder = stringResource(Res.string.compose_search_placeholder),
                             textStyle = MaterialTheme.typography.bodyLarge.copy(textDirection = TextDirection.Content),
@@ -338,7 +356,7 @@ fun SearchScreen(
             }
         }
 
-        if (query.isBlank()) {
+        if (query.trim().length < SEARCH_MIN_QUERY_LENGTH) {
             if (isSearchFocused && recentSearches.isNotEmpty()) {
                 if (!isDesktop) focusRequester.captureFocus()
                 item(key = "recent_searches") {
@@ -370,6 +388,7 @@ fun SearchScreen(
                     },
                     watchedKeys = watchedUiState.watchedKeys,
                     fullyWatchedSeriesKeys = fullyWatchedSeriesKeys,
+                    onLoadMoreRetry = SearchRepository::loadMoreDiscover,
                     onPosterClick = onPosterClick,
                     onPosterLongClick = onPosterLongClick,
                 )
@@ -378,7 +397,11 @@ fun SearchScreen(
                 val isWaitingForSearch = normalizedQuery.isNotBlank() && lastRequestedQuery != normalizedQuery
                 when {
                     isWaitingForSearch -> {
-                        items(2) {
+                        items(
+                            count = 2,
+                            key = { "search_skeleton_$it" },
+                            contentType = { "search_skeleton_row" },
+                        ) {
                             HomeSkeletonRow(
                                 horizontalPadding = homeSectionPadding,
                             )
@@ -386,7 +409,11 @@ fun SearchScreen(
                     }
 
                     (uiState.isLoading || addonManifestsLoading) && uiState.sections.isEmpty() -> {
-                        items(2) {
+                        items(
+                            count = 2,
+                            key = { "search_skeleton_$it" },
+                            contentType = { "search_skeleton_row" },
+                        ) {
                             HomeSkeletonRow(
                                 horizontalPadding = homeSectionPadding,
                             )
@@ -394,7 +421,7 @@ fun SearchScreen(
                     }
 
                     uiState.sections.isEmpty() -> {
-                        item {
+                        item(key = "search_empty", contentType = "search_empty") {
                             SearchEmptyStateCard(
                                 reason = uiState.emptyStateReason,
                                 errorMessage = uiState.errorMessage,
@@ -419,9 +446,61 @@ fun SearchScreen(
                     }
 
                     else -> {
+                        // Partial failures were computed but never shown:
+                        // some catalogs succeeding + others failing looked
+                        // identical to full success.
+                        if (uiState.failedSourceCount > 0 && !uiState.isLoading) {
+                            item(key = "search_partial_failure", contentType = "search_partial_failure") {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = homeSectionPadding, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                ) {
+                                    Text(
+                                        text = stringResource(Res.string.compose_search_empty_failed_title),
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.error,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    Text(
+                                        text = stringResource(Res.string.action_retry),
+                                        style = MaterialTheme.typography.bodyMedium.copy(
+                                            fontWeight = FontWeight.SemiBold,
+                                        ),
+                                        color = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .controllerFocusable(
+                                                id = "search_partial_failure_retry",
+                                                zone = ControllerFocusZone.Content,
+                                                groupKey = "search_results",
+                                                selectLabel = stringResource(Res.string.action_retry),
+                                                onSelect = {
+                                                    SearchRepository.search(
+                                                        query = normalizedQuery,
+                                                        addons = addonsUiState.addons,
+                                                        forceRefresh = true,
+                                                    )
+                                                },
+                                            )
+                                            .clickable(role = Role.Button) {
+                                                SearchRepository.search(
+                                                    query = normalizedQuery,
+                                                    addons = addonsUiState.addons,
+                                                    forceRefresh = true,
+                                                )
+                                            }
+                                            .padding(horizontal = 12.dp, vertical = 14.dp),
+                                    )
+                                }
+                            }
+                        }
                         items(
                             items = uiState.sections.withDuplicateSafeLazyKeys { section -> section.key },
                             key = { section -> section.lazyKey },
+                            contentType = { "search_section_row" },
                         ) { keyedSection ->
                             val section = keyedSection.value
                             HomeCatalogRowSection(
@@ -546,7 +625,7 @@ internal fun SearchRecentRow(
         modifier = modifier
             .fillMaxWidth()
             .focusProperties { canFocus = !isDesktop }
-            .clickable(onClick = onSearchPress)
+            .clickable(role = Role.Button, onClick = onSearchPress)
             .padding(vertical = 2.dp)
             .background(
                 color = MaterialTheme.colorScheme.background,

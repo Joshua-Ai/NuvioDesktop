@@ -69,6 +69,25 @@ class DesktopHomeRowsTest {
         assertFalse(completed.continuesWith(section(IntRange.EMPTY)), "empty new page")
     }
 
+    @Test
+    fun `performance mode row limit stops continuation and extension at 32`() {
+        val perfLimit = desktopHomeRowItemLimit(performanceMode = true)
+        assertNull(
+            desktopRowContinuation(
+                supportsPagination = true,
+                firstPage = page(1..32, nextSkip = 32),
+                itemCount = 32,
+                itemLimit = perfLimit,
+            ),
+        )
+        val extended = section(1..20).extendedWith(
+            page(21..100, nextSkip = 100, rawItemCount = 80),
+            DesktopRowContinuation(nextSkip = 20, rawItemCount = 20, pagesFetched = 1),
+            itemLimit = perfLimit,
+        )
+        assertEquals(32, extended.items.size)
+    }
+
     private fun ids(range: IntRange) = range.map { "tt$it" }
 
     private fun items(range: IntRange) = range.map { MetaPreview(id = "tt$it", type = "movie", name = "Movie $it") }

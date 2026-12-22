@@ -2,7 +2,8 @@ package com.nuvio.app.features.profiles
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -31,11 +32,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import coil3.compose.AsyncImage
 import coil3.compose.LocalPlatformContext
 import coil3.request.CachePolicy
 import coil3.request.ImageRequest
 import coil3.request.crossfade
+import com.nuvio.app.core.ui.NuvioAsyncImage
+import com.nuvio.app.core.ui.NuvioDesktopImageScaling
 import com.nuvio.app.core.ui.themePalette
 import com.nuvio.app.core.ui.accentBrush
 import com.nuvio.app.features.membership.ProfileBackgroundCatalogItem
@@ -86,7 +88,8 @@ internal fun ProfileBackgroundPicker(
                 onClick = { onSelectionChange(null, imageUrl) },
             ) {
                 val context = LocalPlatformContext.current
-                AsyncImage(
+                NuvioAsyncImage(
+                    desktopImageScaling = NuvioDesktopImageScaling.Card,
                     model = ImageRequest.Builder(context)
                         .data(imageUrl)
                         .memoryCacheKey("custom-profile-background-$imageUrl")
@@ -106,7 +109,8 @@ internal fun ProfileBackgroundPicker(
                 isSelected = selectedBackgroundUrl == null && selectedBackgroundId == background.id,
                 onClick = { onSelectionChange(background.id, null) },
             ) {
-                AsyncImage(
+                NuvioAsyncImage(
+                    desktopImageScaling = NuvioDesktopImageScaling.Card,
                     model = background.landscapeImageBytes,
                     contentDescription = background.displayName,
                     modifier = Modifier.fillMaxSize(),
@@ -129,7 +133,7 @@ private fun ProfileBackgroundItem(
     Column(
         modifier = Modifier
             .width(144.dp)
-            .clickable(onClick = onClick),
+            .selectable(selected = isSelected, role = Role.RadioButton, onClick = onClick),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {

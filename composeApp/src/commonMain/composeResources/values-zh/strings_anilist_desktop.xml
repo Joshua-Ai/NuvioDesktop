@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_anilist_paste_link">粘贴登录链接</string>
+    <string name="settings_anilist_paste_title">完成 AniList 登录</string>
+    <string name="settings_anilist_paste_description">在桌面端，浏览器可能不会自动将您送回 Nuvio。批准后，复制浏览器中的完整地址（以 nuvio://auth/anilist 开头并包含 access_token）并粘贴到此处。您也可以只粘贴访问令牌。</string>
+    <string name="settings_anilist_paste_label">登录链接或访问令牌</string>
+    <string name="settings_anilist_paste_action">连接</string>
+    <string name="settings_anilist_paste_invalid">这看起来不像 AniList 登录链接。请在浏览器中批准后复制完整地址并重试。</string>
+</resources>

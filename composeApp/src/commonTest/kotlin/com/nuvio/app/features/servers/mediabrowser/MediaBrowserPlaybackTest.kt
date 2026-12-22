@@ -17,6 +17,7 @@ import kotlinx.serialization.json.Json
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class MediaBrowserPlaybackTest {
@@ -61,7 +62,14 @@ class MediaBrowserPlaybackTest {
         assertEquals(ServerPlayMethod.DIRECT_PLAY, playback.playMethod)
         assertTrue(playback.url.startsWith("https://media.example.com/jellyfin/Videos/item1/stream?static=true&mediaSourceId=ms1&playSessionId=ps1"))
         assertEquals("ps1", playback.playSessionId)
-        assertEquals("https://media.example.com/jellyfin/Videos/item1/ms1/Subtitles/3/0/Stream.srt?api_key=secret", playback.subtitles.single().url)
+        // Intentional (09a96f4): direct-play and subtitle auth moved from
+        // ?api_key= in the URL (leaks via logs/history) to the Authorization
+        // header, which ServerPlayback forwards to the player. Only HLS
+        // transcode URLs keep api_key, as segments are fetched headerless.
+        assertFalse(playback.url.contains("api_key"))
+        assertTrue(playback.headers.getValue("Authorization").contains("Token=\"secret\""))
+        assertEquals("https://media.example.com/jellyfin/Videos/item1/ms1/Subtitles/3/0/Stream.srt", playback.subtitles.single().url)
+        assertTrue(playback.subtitles.single().headers!!.getValue("Authorization").contains("Token=\"secret\""))
         assertEquals("eng", playback.subtitles.single().language)
     }
 
@@ -119,8 +127,12 @@ class MediaBrowserPlaybackTest {
             deviceId = "d1",
         )
         assertTrue(playback.url.startsWith("https://media.example.com/emby/Videos/item1/stream?static=true&mediaSourceId=ms1&playSessionId=ps1"))
-        assertTrue(playback.url.endsWith("&api_key=secret"))
-        assertEquals("https://media.example.com/emby/Videos/item1/ms1/Subtitles/3/Stream.srt?api_key=secret", playback.subtitles.single().url)
+        // See directPlayUsesStaticStreamOnOwningServer: auth is in the
+        // (Emby) authorization header now, not ?api_key= in the URL.
+        assertFalse(playback.url.contains("api_key"))
+        assertTrue(playback.headers.getValue("X-Emby-Authorization").contains("Token=\"secret\""))
+        assertEquals("https://media.example.com/emby/Videos/item1/ms1/Subtitles/3/Stream.srt", playback.subtitles.single().url)
+        assertTrue(playback.subtitles.single().headers!!.getValue("X-Emby-Authorization").contains("Token=\"secret\""))
     }
 
     @Test

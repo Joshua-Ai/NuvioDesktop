@@ -130,6 +130,13 @@ internal class AndroidDownloadScheduler(val context: Context) {
         }
     }
 
+    fun clearUnfinishedTransfers() {
+        store.transfers.value.values
+            .filter { it.item.status != DownloadStatus.Completed }
+            .map { it.item.fileName }
+            .forEach(::remove)
+    }
+
     private fun cancelScheduled(transfer: AndroidDownloadTransfer) {
         if (Build.VERSION.SDK_INT >= 34) jobScheduler().cancel(transfer.jobId)
         else WorkManager.getInstance(context).cancelUniqueWork(workName(transfer))

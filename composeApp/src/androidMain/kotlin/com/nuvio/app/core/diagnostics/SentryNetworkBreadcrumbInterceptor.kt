@@ -1,5 +1,6 @@
 package com.nuvio.app.core.diagnostics
 
+import com.nuvio.app.features.player.PlayerSettingsRepository
 import io.sentry.Breadcrumb
 import io.sentry.Sentry
 import io.sentry.SentryLevel
@@ -11,7 +12,15 @@ import java.io.IOException
 class SentryNetworkBreadcrumbInterceptor : Interceptor {
     override fun intercept(chain: Interceptor.Chain): Response {
         val request = chain.request()
-        if (!Sentry.isEnabled()) return chain.proceed(request)
+        // Private viewing (sentry-final C3): no http breadcrumb trail of
+        // addon/player/subtitle hosts may be recorded, let alone ride
+        // along with a later crash report. Read the published state only;
+        // never trigger a settings load on a network thread.
+        if (!Sentry.isEnabled() ||
+            PlayerSettingsRepository.uiState.value.privateViewingEnabled
+        ) {
+            return chain.proceed(request)
+        }
 
         val startedAtNs = System.nanoTime()
         try {
@@ -52,6 +61,9 @@ class SentryNetworkBreadcrumbInterceptor : Interceptor {
         elapsedMs: Long,
         error: Throwable?,
     ) {
+        // Re-check at record time: private viewing may have been enabled
+        // while this request was in flight.
+        if (PlayerSettingsRepository.uiState.value.privateViewingEnabled) return
         val breadcrumb = if (statusCode == null) {
             Breadcrumb.http(scrubbedUrl(url), method)
         } else {
@@ -60,11 +72,18 @@ class SentryNetworkBreadcrumbInterceptor : Interceptor {
         breadcrumb.setCategory("http.client")
         breadcrumb.setLevel(levelFor(statusCode, error))
         breadcrumb.setData("host", url.host)
-        breadcrumb.setData("path", url.encodedPath)
+        // No path: addon/debrid/stream URLs carry config tokens and API keys
+        // in path segments (swarm3/sentry.md C1). Host + method + status is
+        // enough to tell which service failed.
         breadcrumb.setData("elapsed_ms", elapsedMs)
         if (error != null) {
             breadcrumb.setData("error_type", error.javaClass.name)
-            error.message?.let { breadcrumb.setData("error_message", it.take(240)) }
+            error.message?.let {
+                breadcrumb.setData(
+                    "error_message",
+                    SentryEventSanitizer.scrubText(it.take(240)).orEmpty(),
+                )
+            }
         }
         Sentry.addBreadcrumb(breadcrumb)
     }
@@ -79,12 +98,11 @@ class SentryNetworkBreadcrumbInterceptor : Interceptor {
         }
     }
 
+    // Scheme + host only. The previous version stripped query/fragment but
+    // kept userinfo (user:pass@) and the full path, which is exactly where
+    // addon config tokens and debrid keys live.
     private fun scrubbedUrl(url: HttpUrl): String =
-        url.newBuilder()
-            .query(null)
-            .fragment(null)
-            .build()
-            .toString()
+        "${url.scheme}://${url.host}/[redacted]"
 
     private fun elapsedMs(startedAtNs: Long): Long =
         (System.nanoTime() - startedAtNs) / 1_000_000L

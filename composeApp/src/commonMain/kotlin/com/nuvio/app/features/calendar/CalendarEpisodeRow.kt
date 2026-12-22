@@ -15,6 +15,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
@@ -24,7 +26,9 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import coil3.compose.AsyncImage
+import com.nuvio.app.core.ui.NuvioAsyncImage
+import com.nuvio.app.core.ui.NuvioDesktopImageScaling
+import com.nuvio.app.features.settings.PerformanceSettingsRepository
 import com.nuvio.app.core.i18n.localizedSeasonEpisodeCode
 import com.nuvio.app.core.time.EpisodeReleaseDatePlatform
 import com.nuvio.app.core.ui.nuvio
@@ -104,16 +108,28 @@ internal fun CalendarEntry.blursArtwork(url: String?, blurUnwatched: Boolean): B
 
 @Composable
 internal fun EntryArtwork(url: String?, blur: Boolean, modifier: Modifier = Modifier) {
+    val performanceMode by PerformanceSettingsRepository.effectiveEnabled.collectAsStateWithLifecycle()
     Box(modifier = modifier) {
         if (url != null) {
-            AsyncImage(
+            // Card scaling caps the decode size; a live 18dp render-effect
+            // blur per scrolling row is replaced by a scrim in performance
+            // mode (same spoiler protection, no per-frame GPU blur).
+            NuvioAsyncImage(
                 model = url,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
+                desktopImageScaling = NuvioDesktopImageScaling.Card,
                 modifier = Modifier
                     .fillMaxSize()
-                    .then(if (blur) Modifier.blur(18.dp) else Modifier),
+                    .then(if (blur && !performanceMode) Modifier.blur(18.dp) else Modifier),
             )
+            if (blur && performanceMode) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black.copy(alpha = 0.72f)),
+                )
+            }
         }
     }
 }

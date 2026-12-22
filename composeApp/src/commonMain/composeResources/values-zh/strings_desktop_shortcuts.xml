@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="desktop_shortcut_help_title">键盘快捷键</string>
+    <string name="desktop_shortcut_section_anywhere">任意位置</string>
+    <string name="desktop_shortcut_section_browsing">浏览</string>
+    <string name="desktop_shortcut_action_help">键盘快捷键（此帮助）</string>
+    <string name="desktop_shortcut_action_back_close">返回 / 关闭面板</string>
+    <string name="desktop_shortcut_action_fullscreen">切换全屏</string>
+    <string name="desktop_shortcut_action_fullscreen_macos">切换全屏（macOS 组合键，在所有操作系统上均可使用）</string>
+    <string name="desktop_shortcut_action_move_focus">移动焦点</string>
+    <string name="desktop_shortcut_action_open_focused">打开 / 激活焦点项目</string>
+    <string name="desktop_shortcut_action_search">搜索（macOS 上为 Cmd）</string>
+    <string name="desktop_shortcut_action_toggle_navigation">切换导航（macOS 上为 Cmd）</string>
+    <string name="desktop_shortcut_action_next_previous_tab">下一个 / 上一个标签页</string>
+    <string name="desktop_shortcut_action_options_focused">焦点项目的选项</string>
+    <string name="desktop_shortcut_action_play_pause">播放 / 暂停（在叠加层中按住空格可加速）</string>
+    <string name="desktop_shortcut_action_skip_intro_or_play_pause">显示提示时跳过片头/回顾，否则播放 / 暂停</string>
+    <string name="desktop_shortcut_action_seek_skip">按配置的跳过秒数快进/快退</string>
+    <string name="desktop_shortcut_action_fine_seek">精细快进/快退 1 秒</string>
+    <string name="desktop_shortcut_action_mute">静音 / 取消静音</string>
+    <string name="desktop_shortcut_action_mini_player">迷你播放器（画中画）</string>
+    <string name="desktop_shortcut_action_audio_tracks">音轨</string>
+    <string name="desktop_shortcut_action_next_audio_track">下一条音轨</string>
+    <string name="desktop_shortcut_action_toggle_subtitles">显示 / 隐藏字幕</string>
+    <string name="desktop_shortcut_action_subtitle_delay">字幕延迟提前 / 延后（100 毫秒）</string>
+    <string name="desktop_shortcut_action_subtitle_opacity_toggle">调暗 / 恢复字幕不透明度</string>
+    <string name="desktop_shortcut_action_subtitle_opacity_down">字幕不透明度降低 10%</string>
+    <string name="desktop_shortcut_action_live_channels">直播频道（Live TV 之外的来源）</string>
+    <string name="desktop_shortcut_action_quality">画质（Live TV 中的直播频道）</string>
+    <string name="desktop_shortcut_action_next_previous_channel">下一个 / 上一个直播频道</string>
+    <string name="desktop_shortcut_action_next_episode">下一集</string>
+    <string name="desktop_shortcut_action_speed_step">速度降低 / 提高</string>
+    <string name="desktop_shortcut_action_speed_reset">将速度重置为 1x</string>
+</resources>

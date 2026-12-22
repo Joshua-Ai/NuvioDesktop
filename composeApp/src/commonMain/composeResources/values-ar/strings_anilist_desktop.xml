@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_anilist_paste_link">لصق رابط تسجيل الدخول</string>
+    <string name="settings_anilist_paste_title">إكمال تسجيل الدخول إلى AniList</string>
+    <string name="settings_anilist_paste_description">على سطح المكتب، قد لا يعيدك المتصفح إلى Nuvio تلقائيًا. بعد الموافقة، انسخ العنوان الكامل من متصفحك (يبدأ بـ nuvio://auth/anilist ويحتوي على access_token) والصقه هنا. يمكنك أيضًا لصق رمز الوصول فقط.</string>
+    <string name="settings_anilist_paste_label">رابط تسجيل الدخول أو رمز الوصول</string>
+    <string name="settings_anilist_paste_action">اتصال</string>
+    <string name="settings_anilist_paste_invalid">لا يبدو هذا رابط تسجيل دخول إلى AniList. انسخ العنوان الكامل بعد الموافقة في متصفحك وحاول مرة أخرى.</string>
+</resources>

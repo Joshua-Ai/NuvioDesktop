@@ -5,10 +5,13 @@ import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -24,8 +27,12 @@ import com.nuvio.app.core.poster.CustomPosterFallbackInterceptor
 import com.nuvio.app.core.ui.CardDepthStyleRepository
 import com.nuvio.app.core.ui.LocalCardDepthStyleUiState
 import com.nuvio.app.core.ui.LocalPosterCardStyleUiState
+import com.nuvio.app.core.ui.LocalShowCatalogAccentState
 import com.nuvio.app.core.ui.NativeProfileSwitcherController
 import com.nuvio.app.core.ui.NuvioTheme
+import com.nuvio.app.core.memory.AppMemoryRelief
+import com.nuvio.app.core.ui.background.AppBackgroundHost
+import com.nuvio.app.features.settings.PerformanceSettingsRepository
 import com.nuvio.app.core.ui.PosterCardStyleRepository
 import com.nuvio.app.core.ui.nuvioTrackFocusPresence
 import com.nuvio.app.core.ui.PlatformKeyboardNavigationHost
@@ -60,7 +67,7 @@ fun App(
     onReplace: ((AppRoute) -> Unit)? = null,
     onActivate: ((AppScreenTab) -> Unit)? = null,
     onAppReady: ((Boolean) -> Unit)? = null,
-    onTabTitles: ((home: String, search: String, library: String, profile: String, switchProfile: String, addProfile: String) -> Unit)? = null,
+    onTabTitles: ((home: String, search: String, library: String, liveTv: String, profile: String, switchProfile: String, addProfile: String) -> Unit)? = null,
     nativeProfileSwitcherController: NativeProfileSwitcherController? = null,
     appGateController: AppGateController? = null,
 ) {
@@ -130,7 +137,34 @@ internal fun AppEnvironment(content: @Composable () -> Unit) {
         CardDepthStyleRepository.ensureLoaded()
         CardDepthStyleRepository.uiState
     }.collectAsState()
+    val showCatalogAccentEnabled = remember {
+        ThemeSettingsRepository.ensureLoaded()
+        ThemeSettingsRepository.showCatalogAccentEnabled
+    }.collectAsState()
     val isControllerNavigationActive by ControllerManager.isNavigationActive.collectAsState()
+    val platformContext = coil3.compose.LocalPlatformContext.current
+    LaunchedEffect(platformContext) {
+        AppMemoryRelief.registerPlatformRelease {
+            coil3.SingletonImageLoader.get(platformContext).memoryCache?.clear()
+        }
+    }
+    val performanceModeEnabled by remember {
+        PerformanceSettingsRepository.ensureLoaded()
+        PerformanceSettingsRepository.effectiveEnabled
+    }.collectAsStateWithLifecycle()
+    // Shed caches only on an actual off -> on transition while running.
+    // The first emission is the startup state (e.g. Auto already detected a
+    // low-end device): the caches were built under those caps, so clearing
+    // them there would just force a cold re-decode/re-fetch on every launch
+    // on exactly the machines performance mode exists to help.
+    var previousPerformanceModeEnabled by remember { mutableStateOf<Boolean?>(null) }
+    LaunchedEffect(performanceModeEnabled) {
+        val previous = previousPerformanceModeEnabled
+        previousPerformanceModeEnabled = performanceModeEnabled
+        if (previous == false && performanceModeEnabled) {
+            AppMemoryRelief.onPerformanceModeEnabled()
+        }
+    }
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize().nuvioTrackFocusPresence()) {
         NuvioTheme(
@@ -142,11 +176,14 @@ internal fun AppEnvironment(content: @Composable () -> Unit) {
             CompositionLocalProvider(
                 LocalPosterCardStyleUiState provides posterCardStyleUiState,
                 LocalCardDepthStyleUiState provides cardDepthStyleUiState,
+                LocalShowCatalogAccentState provides showCatalogAccentEnabled,
                 LocalIsControllerNavigationActive provides isControllerNavigationActive,
                 LocalBringIntoViewSpec provides rememberFocusBringIntoViewSpec(),
             ) {
                 PlatformKeyboardNavigationHost()
-                content()
+                AppBackgroundHost {
+                    content()
+                }
             }
         }
     }

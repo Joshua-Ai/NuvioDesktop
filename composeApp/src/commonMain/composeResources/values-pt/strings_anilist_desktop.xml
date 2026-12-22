@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_anilist_paste_link">Colar ligação de início de sessão</string>
+    <string name="settings_anilist_paste_title">Concluir o início de sessão no AniList</string>
+    <string name="settings_anilist_paste_description">No computador, o navegador pode não o devolver automaticamente ao Nuvio. Depois de aprovar, copie o endereço completo do navegador (começa por nuvio://auth/anilist e contém access_token) e cole-o aqui. Também pode colar apenas o token de acesso.</string>
+    <string name="settings_anilist_paste_label">Ligação de início de sessão ou token de acesso</string>
+    <string name="settings_anilist_paste_action">Ligar</string>
+    <string name="settings_anilist_paste_invalid">Isso não parece uma ligação de início de sessão do AniList. Copie o endereço completo depois de aprovar no navegador e tente novamente.</string>
+</resources>

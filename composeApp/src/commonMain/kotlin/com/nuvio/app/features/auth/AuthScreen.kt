@@ -99,6 +99,9 @@ import nuvio.composeapp.generated.resources.compose_auth_continue_without_accoun
 import nuvio.composeapp.generated.resources.compose_auth_create_account
 import nuvio.composeapp.generated.resources.compose_auth_dont_have_account
 import nuvio.composeapp.generated.resources.compose_auth_email
+import nuvio.composeapp.generated.resources.compose_auth_forgot_password
+import nuvio.composeapp.generated.resources.compose_auth_invalid_email
+import nuvio.composeapp.generated.resources.compose_auth_password_too_short
 import nuvio.composeapp.generated.resources.compose_auth_or_separator
 import nuvio.composeapp.generated.resources.compose_auth_password
 import nuvio.composeapp.generated.resources.compose_auth_sign_in
@@ -189,28 +192,66 @@ fun AuthScreen(
     modifier: Modifier = Modifier,
 ) {
     val authError by AuthRepository.error.collectAsStateWithLifecycle()
+    val authNotice by AuthRepository.notice.collectAsStateWithLifecycle()
     val deviceLinkAuthState by DeviceLinkAuthRepository.state.collectAsStateWithLifecycle()
     val serverConnectionState by ServerConnectionController.state.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     val focusManager = LocalFocusManager.current
     var isSignUp by rememberSaveable { mutableStateOf(false) }
     var email by rememberSaveable { mutableStateOf("") }
-    var password by rememberSaveable { mutableStateOf("") }
-    var passwordVisible by rememberSaveable { mutableStateOf(false) }
-    var isLoading by rememberSaveable { mutableStateOf(false) }
+    // Password must never enter saved state (Android bundle / restore).
+    var password by remember { mutableStateOf("") }
+    var passwordVisible by remember { mutableStateOf(false) }
+    var isLoading by remember { mutableStateOf(false) }
+    var formError by remember { mutableStateOf<String?>(null) }
+    val invalidEmailMessage = stringResource(Res.string.compose_auth_invalid_email)
+    val passwordTooShortMessage = stringResource(Res.string.compose_auth_password_too_short)
     var emailFieldBounds by remember { mutableStateOf<Rect?>(null) }
     var passwordFieldBounds by remember { mutableStateOf<Rect?>(null) }
     var showServerSheet by rememberSaveable { mutableStateOf(false) }
     var showOfficialServerDialog by rememberSaveable { mutableStateOf(false) }
 
     fun submitAuth() {
-        if (email.isBlank() || password.length < 6 || isLoading) return
+        if (isLoading) return
+        val trimmedEmail = email.trim()
+        formError = when {
+            trimmedEmail.isBlank() || '@' !in trimmedEmail -> invalidEmailMessage
+            password.length < 6 -> passwordTooShortMessage
+            else -> null
+        }
+        if (formError != null) return
+        email = trimmedEmail
         DeviceLinkAuthRepository.cancel()
         isLoading = true
         focusManager.clearFocus(force = true)
         scope.launch {
-            if (isSignUp) AuthRepository.signUpWithEmail(email, password)
-            else AuthRepository.signInWithEmail(email, password)
+            val result = if (isSignUp) {
+                AuthRepository.signUpWithEmail(trimmedEmail, password)
+            } else {
+                AuthRepository.signInWithEmail(trimmedEmail, password)
+            }
+            if (result.isSuccess) {
+                password = ""
+                passwordVisible = false
+            }
+            isLoading = false
+        }
+    }
+
+    fun requestPasswordReset() {
+        if (isLoading) return
+        val trimmedEmail = email.trim()
+        if (trimmedEmail.isBlank() || '@' !in trimmedEmail) {
+            formError = invalidEmailMessage
+            return
+        }
+        formError = null
+        email = trimmedEmail
+        DeviceLinkAuthRepository.cancel()
+        isLoading = true
+        focusManager.clearFocus(force = true)
+        scope.launch {
+            AuthRepository.requestPasswordReset(trimmedEmail)
             isLoading = false
         }
     }
@@ -218,6 +259,9 @@ fun AuthScreen(
     fun toggleAuthMode() {
         DeviceLinkAuthRepository.cancel()
         isSignUp = !isSignUp
+        password = ""
+        passwordVisible = false
+        formError = null
         AuthRepository.clearError()
     }
 
@@ -285,7 +329,8 @@ fun AuthScreen(
                         password = password,
                         passwordVisible = passwordVisible,
                         isLoading = isLoading,
-                        authError = authError,
+                        authError = authError ?: formError,
+                        authNotice = authNotice,
                         deviceLinkAuthState = deviceLinkAuthState,
                         deviceLinkEnabled = serverConnectionState.activeServer.capabilities.tvLogin,
                         formPaneWidth = if (compactLargeScreen) 460.dp else formPaneWidth,
@@ -295,14 +340,17 @@ fun AuthScreen(
                         scale = largeScale,
                         onEmailChange = {
                             email = it
+                            formError = null
                             AuthRepository.clearError()
                         },
                         onPasswordChange = {
                             password = it
+                            formError = null
                             AuthRepository.clearError()
                         },
                         onPasswordVisibilityToggle = { passwordVisible = !passwordVisible },
                         onSubmit = ::submitAuth,
+                        onForgotPassword = ::requestPasswordReset,
                         onToggleAuthMode = ::toggleAuthMode,
                         onContinueWithoutAccount = {
                             focusManager.clearFocus(force = true)
@@ -321,20 +369,24 @@ fun AuthScreen(
                         password = password,
                         passwordVisible = passwordVisible,
                         isLoading = isLoading,
-                        authError = authError,
+                        authError = authError ?: formError,
+                        authNotice = authNotice,
                         deviceLinkAuthState = deviceLinkAuthState,
                         deviceLinkEnabled = serverConnectionState.activeServer.capabilities.tvLogin,
                         statusBarTop = statusBarTop,
                         onEmailChange = {
                             email = it
+                            formError = null
                             AuthRepository.clearError()
                         },
                         onPasswordChange = {
                             password = it
+                            formError = null
                             AuthRepository.clearError()
                         },
                         onPasswordVisibilityToggle = { passwordVisible = !passwordVisible },
                         onSubmit = ::submitAuth,
+                        onForgotPassword = ::requestPasswordReset,
                         onToggleAuthMode = ::toggleAuthMode,
                         onContinueWithoutAccount = {
                             focusManager.clearFocus(force = true)
@@ -419,6 +471,7 @@ private fun AuthMobileLayout(
     passwordVisible: Boolean,
     isLoading: Boolean,
     authError: String?,
+    authNotice: String?,
     deviceLinkAuthState: DeviceLinkAuthState,
     deviceLinkEnabled: Boolean,
     statusBarTop: Dp,
@@ -426,6 +479,7 @@ private fun AuthMobileLayout(
     onPasswordChange: (String) -> Unit,
     onPasswordVisibilityToggle: () -> Unit,
     onSubmit: () -> Unit,
+    onForgotPassword: () -> Unit,
     onToggleAuthMode: () -> Unit,
     onContinueWithoutAccount: () -> Unit,
     onStartDeviceLink: () -> Unit,
@@ -480,6 +534,7 @@ private fun AuthMobileLayout(
                 passwordVisible = passwordVisible,
                 isLoading = isLoading,
                 authError = authError,
+                authNotice = authNotice,
                 deviceLinkAuthState = deviceLinkAuthState,
                 deviceLinkEnabled = deviceLinkEnabled,
                 metrics = MobileAuthFormMetrics,
@@ -487,6 +542,7 @@ private fun AuthMobileLayout(
                 onPasswordChange = onPasswordChange,
                 onPasswordVisibilityToggle = onPasswordVisibilityToggle,
                 onSubmit = onSubmit,
+                onForgotPassword = onForgotPassword,
                 onToggleAuthMode = onToggleAuthMode,
                 onContinueWithoutAccount = onContinueWithoutAccount,
                 onStartDeviceLink = onStartDeviceLink,
@@ -507,6 +563,7 @@ private fun AuthLargeLayout(
     passwordVisible: Boolean,
     isLoading: Boolean,
     authError: String?,
+    authNotice: String?,
     deviceLinkAuthState: DeviceLinkAuthState,
     deviceLinkEnabled: Boolean,
     formPaneWidth: Dp,
@@ -518,6 +575,7 @@ private fun AuthLargeLayout(
     onPasswordChange: (String) -> Unit,
     onPasswordVisibilityToggle: () -> Unit,
     onSubmit: () -> Unit,
+    onForgotPassword: () -> Unit,
     onToggleAuthMode: () -> Unit,
     onContinueWithoutAccount: () -> Unit,
     onStartDeviceLink: () -> Unit,
@@ -609,6 +667,7 @@ private fun AuthLargeLayout(
                     passwordVisible = passwordVisible,
                     isLoading = isLoading,
                     authError = authError,
+                    authNotice = authNotice,
                     deviceLinkAuthState = deviceLinkAuthState,
                     deviceLinkEnabled = deviceLinkEnabled,
                     metrics = formMetrics,
@@ -617,6 +676,7 @@ private fun AuthLargeLayout(
                     onPasswordChange = onPasswordChange,
                     onPasswordVisibilityToggle = onPasswordVisibilityToggle,
                     onSubmit = onSubmit,
+                    onForgotPassword = onForgotPassword,
                     onToggleAuthMode = onToggleAuthMode,
                     onContinueWithoutAccount = onContinueWithoutAccount,
                     onStartDeviceLink = onStartDeviceLink,
@@ -698,6 +758,7 @@ private fun AuthForm(
     passwordVisible: Boolean,
     isLoading: Boolean,
     authError: String?,
+    authNotice: String?,
     deviceLinkAuthState: DeviceLinkAuthState,
     deviceLinkEnabled: Boolean,
     metrics: AuthFormMetrics,
@@ -706,6 +767,7 @@ private fun AuthForm(
     onPasswordChange: (String) -> Unit,
     onPasswordVisibilityToggle: () -> Unit,
     onSubmit: () -> Unit,
+    onForgotPassword: () -> Unit,
     onToggleAuthMode: () -> Unit,
     onContinueWithoutAccount: () -> Unit,
     onStartDeviceLink: () -> Unit,
@@ -765,6 +827,32 @@ private fun AuthForm(
                     color = MaterialTheme.colorScheme.error,
                     fontSize = (13f * scale).sp,
                     lineHeight = (18f * scale).sp,
+                ),
+            )
+        }
+
+        authNotice?.let { noticeText ->
+            Spacer(modifier = Modifier.height(12.dp))
+            Text(
+                text = noticeText,
+                style = MaterialTheme.typography.bodyMedium.copy(
+                    color = AuthTextSecondary,
+                    fontSize = (13f * scale).sp,
+                    lineHeight = (18f * scale).sp,
+                ),
+            )
+        }
+
+        if (!isSignUp) {
+            Spacer(modifier = Modifier.height(12.dp * scale))
+            Text(
+                text = stringResource(Res.string.compose_auth_forgot_password),
+                modifier = Modifier.clickable(enabled = !isLoading, onClick = onForgotPassword),
+                style = MaterialTheme.typography.bodyMedium.copy(
+                    color = AuthTextPrimary,
+                    fontSize = (13f * scale).sp,
+                    lineHeight = (18f * scale).sp,
+                    fontWeight = FontWeight.Medium,
                 ),
             )
         }

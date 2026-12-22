@@ -185,7 +185,9 @@ class NativePlayerControllerTeardownTest {
 
         SwingUtilities.invokeLater {
             blockEdt.countDown()
-            allowEdt.await()
+            // Timed: if the test body throws before countDown, a parked
+            // EDT would hang every later UI test in this executor.
+            allowEdt.await(10, TimeUnit.SECONDS)
         }
         assertTrue(blockEdt.await(2, TimeUnit.SECONDS))
         assertTrue(createWaitCompleted.await(2, TimeUnit.SECONDS))
@@ -244,7 +246,9 @@ class NativePlayerControllerTeardownTest {
         SwingUtilities.invokeAndWait {}
         SwingUtilities.invokeLater {
             blockEdt.countDown()
-            allowEdt.await()
+            // Timed: if the test body throws before countDown, a parked
+            // EDT would hang every later UI test in this executor.
+            allowEdt.await(10, TimeUnit.SECONDS)
         }
         assertTrue(blockEdt.await(2, TimeUnit.SECONDS))
         assertTrue(createWaitCompleted.await(2, TimeUnit.SECONDS))
@@ -318,28 +322,36 @@ class NativePlayerControllerTeardownTest {
         val errors = AtomicInteger()
         SwingUtilities.invokeLater {
             edtBlocked.countDown()
-            allowEdt.await()
+            // Timed: if the test body throws before countDown, a parked
+            // EDT would hang every later UI test in this executor.
+            allowEdt.await(10, TimeUnit.SECONDS)
         }
         assertTrue(edtBlocked.await(2, TimeUnit.SECONDS))
-        val controller = NativePlayerController(
-            host = NativePlayerHost(),
-            nativeCreate = failNativeCreate,
-            nativeDispose = {},
-            isHostDisplayable = { true },
-            resolveHostView = { resolvedHosts.incrementAndGet().toLong() },
-        )
-        controller.attach(
-            sourceUrl = "https://example.invalid/queued.mp4",
-            sourceHeaders = emptyMap(),
-            playWhenReady = true,
-            initialPositionMs = 0L,
-            decoderPriority = 0,
-            nvidiaRtxSuperResolutionEnabled = false,
-            onError = { errors.incrementAndGet() },
-        )
+        try {
+            val controller = NativePlayerController(
+                host = NativePlayerHost(),
+                nativeCreate = failNativeCreate,
+                nativeDispose = {},
+                isHostDisplayable = { true },
+                resolveHostView = { resolvedHosts.incrementAndGet().toLong() },
+            )
+            controller.attach(
+                sourceUrl = "https://example.invalid/queued.mp4",
+                sourceHeaders = emptyMap(),
+                playWhenReady = true,
+                initialPositionMs = 0L,
+                decoderPriority = 0,
+                nvidiaRtxSuperResolutionEnabled = false,
+                onError = { errors.incrementAndGet() },
+            )
 
-        controller.releaseBeforeNavigation {}
-        allowEdt.countDown()
+            controller.releaseBeforeNavigation {}
+        } finally {
+            // Always unblock the EDT: if construction/attach throws, a
+            // parked EDT poisons every later UI test in this executor
+            // and hangs the whole suite instead of failing this test.
+            allowEdt.countDown()
+        }
         SwingUtilities.invokeAndWait {}
 
         assertEquals(0, resolvedHosts.get())
@@ -758,7 +770,9 @@ class NativePlayerControllerTeardownTest {
         )
         SwingUtilities.invokeLater {
             edtBlocked.countDown()
-            allowEdt.await()
+            // Timed: if the test body throws before countDown, a parked
+            // EDT would hang every later UI test in this executor.
+            allowEdt.await(10, TimeUnit.SECONDS)
         }
         assertTrue(edtBlocked.await(2, TimeUnit.SECONDS))
         val create = thread(isDaemon = true, name = "test-native-create") {
@@ -805,7 +819,9 @@ class NativePlayerControllerTeardownTest {
         )
         SwingUtilities.invokeLater {
             edtBlocked.countDown()
-            allowEdt.await()
+            // Timed: if the test body throws before countDown, a parked
+            // EDT would hang every later UI test in this executor.
+            allowEdt.await(10, TimeUnit.SECONDS)
         }
         assertTrue(edtBlocked.await(2, TimeUnit.SECONDS))
         val create = thread(isDaemon = true, name = "test-native-create") {

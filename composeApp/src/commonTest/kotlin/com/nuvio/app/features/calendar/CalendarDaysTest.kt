@@ -181,4 +181,56 @@ class CalendarDaysTest {
         fetchedAt = 0,
         nextRefreshAt = 0,
     )
+
+    @Test
+    fun restoredSelectionFollowingYesterdayMovesToToday() {
+        val yesterday = today - 1
+        val (day, month) = resolveCalendarSelection(
+            selectedDay = yesterday,
+            monthIndex = CalendarMonth.of(yesterday).index,
+            selectionAnchorDay = yesterday,
+            today = today,
+            firstMonth = CalendarMonth.of(today).plus(-1),
+            lastMonth = CalendarMonth.of(today).plus(1),
+        )
+        assertEquals(today, day)
+        assertEquals(CalendarMonth.of(today).index, month)
+    }
+
+    @Test
+    fun deliberatelyChosenDaySurvivesRolloverButOutOfRangeClamps() {
+        val chosen = today + 10
+        val kept = resolveCalendarSelection(
+            selectedDay = chosen,
+            monthIndex = CalendarMonth.of(chosen).index,
+            selectionAnchorDay = today - 1,
+            today = today,
+            firstMonth = CalendarMonth.of(today).plus(-1),
+            lastMonth = CalendarMonth.of(today).plus(1),
+        )
+        assertEquals(chosen, kept.first)
+
+        val farFuture = today + 400
+        val clamped = resolveCalendarSelection(
+            selectedDay = farFuture,
+            monthIndex = CalendarMonth.of(farFuture).index,
+            selectionAnchorDay = today - 1,
+            today = today,
+            firstMonth = CalendarMonth.of(today).plus(-1),
+            lastMonth = CalendarMonth.of(today).plus(1),
+        )
+        assertEquals(today, clamped.first)
+
+        // Before data loads the placeholder range must not clamp.
+        val unvalidated = resolveCalendarSelection(
+            selectedDay = farFuture,
+            monthIndex = CalendarMonth.of(farFuture).index,
+            selectionAnchorDay = today - 1,
+            today = today,
+            firstMonth = CalendarMonth.of(today).plus(-1),
+            lastMonth = CalendarMonth.of(today).plus(1),
+            validateRange = false,
+        )
+        assertEquals(farFuture, unvalidated.first)
+    }
 }

@@ -19,7 +19,8 @@ internal fun StreamsUiState.shouldUseLandscapeAutoPlayLoading(
     manualSelection: Boolean,
 ): Boolean =
     !manualSelection &&
-        settings.streamAutoPlayMode != StreamAutoPlayMode.MANUAL &&
+        (settings.streamAutoPlayMode != StreamAutoPlayMode.MANUAL ||
+            SmartStreamSettingsRepository.isSmartAutoPlayEnabled()) &&
         requestToken == expectedRequestToken &&
         autoPlayDecided &&
         isDirectAutoPlayFlow &&

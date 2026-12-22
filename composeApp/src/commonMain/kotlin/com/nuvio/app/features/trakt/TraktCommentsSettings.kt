@@ -1,5 +1,6 @@
 package com.nuvio.app.features.trakt
 
+import com.nuvio.app.features.profiles.ProfileRepository
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -17,6 +18,23 @@ object TraktCommentsSettings {
 
     fun onProfileChanged() {
         loadFromDisk()
+    }
+
+    /**
+     * Profile deletion: erase [profileId]'s stored flag whether or not it
+     * is active, so a recreated index does not inherit it.
+     */
+    fun removeProfileData(profileId: Int) {
+        TraktCommentsStorage.removeProfile(profileId)
+        if (ProfileRepository.activeProfileId == profileId) {
+            clearLocalState()
+        }
+    }
+
+    /** Account wipe: drop the in-memory latch/value for the next account. */
+    fun clearLocalState() {
+        hasLoaded = false
+        _enabled.value = true
     }
 
     fun setEnabled(value: Boolean) {

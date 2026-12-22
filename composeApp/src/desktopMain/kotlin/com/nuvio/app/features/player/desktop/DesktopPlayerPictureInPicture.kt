@@ -9,6 +9,8 @@ import java.awt.KeyboardFocusManager
 import java.awt.Rectangle
 import java.awt.Window
 import javax.swing.SwingUtilities
+import kotlin.math.abs
+import kotlin.math.roundToInt
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -25,8 +27,11 @@ internal object DesktopPlayerPictureInPicture {
 
     private var host: NativePlayerHost? = null
     private var controller: NativePlayerController? = null
+    @Volatile
     internal var pipWindow: DesktopPlayerPipWindow? = null
+    @Volatile
     private var windowTitle = ""
+    @Volatile
     private var lastVideoSize = IntSize.Zero
     private var transition = false
     private var lastToggleAtMs = 0L
@@ -48,30 +53,63 @@ internal object DesktopPlayerPictureInPicture {
         }
     }
 
-    fun setWindowTitle(title: String) = onEdt {
+    fun setWindowTitle(title: String) {
+        // Called from a LaunchedEffect keyed on the whole controls state;
+        // don't queue an EDT runnable when nothing changed -- including in
+        // PiP, where this previously posted (and no-opped) every time.
+        // windowTitle is updated synchronously so repeats are filtered
+        // before the EDT runs; enterOnEdt reads it for the new window.
+        if (title == windowTitle) return
         windowTitle = title
-        pipWindow?.updateWindowTitle(title)
+        onEdt { pipWindow?.updateWindowTitle(title) }
     }
 
-    fun update(isPlaying: Boolean, videoSize: IntSize) = onEdt {
+    fun update(isPlaying: Boolean, videoSize: IntSize) {
+        // SideEffect on every player recomposition (250ms snapshot cadence):
+        // skip the EDT hop entirely when the size is unchanged, in PiP too
+        // (enterOnEdt already applied the current size's aspect ratio).
+        if (videoSize == lastVideoSize) return
         lastVideoSize = videoSize
+        onEdt { updateOnEdt(videoSize) }
+    }
+
+    private fun updateOnEdt(videoSize: IntSize) {
         pipWindow?.let { window ->
             if (videoSize.width > 0 && videoSize.height > 0) {
                 val ratio = videoSize.width.toFloat() / videoSize.height.toFloat()
-                if (window.aspectRatio == ratio) return@let
+                // Epsilon, not float equality: mpv dw/dh jitter (crop
+                // changes) must not re-resize/re-clamp the window repeatedly.
+                if (abs(window.aspectRatio - ratio) < 0.001f) return@let
                 window.aspectRatio = ratio
                 runCatching {
                     val windowPointer = AwtNativeViewResolver.resolveNativeViewPointer(window)
                     NativePlayerBridge.setWindowAspectRatio(windowPointer, ratio)
                 }.onFailure { error -> log.w(error) { "failed to update PiP aspect ratio" } }
-                window.bounds = desktopPipBoundsForAspectRatio(window.bounds, ratio)
+                window.bounds = desktopPipBoundsClampedToWorkArea(
+                    desktopPipBoundsForAspectRatio(window.bounds, ratio),
+                    ratio,
+                    workAreaFor(window),
+                )
                 window.revalidate()
             }
         }
     }
 
     fun toggle() = onEdt {
-        if (!isSupportedHost()) return@onEdt
+        if (!isSupportedHost) {
+            // Linux: mpv embeds via `wid` into the host window, there is no
+            // container surface to reparent. The button/settings row are
+            // hidden there; this is the shortcut/gamepad path.
+            log.w { "PiP is not supported on this host (${DesktopHostOs.current})" }
+            return@onEdt
+        }
+        // Mini-player setting gate: entering PiP is blocked when disabled;
+        // restoring an already-open PiP window always works.
+        if (!isEnabled &&
+            !com.nuvio.app.features.player.PlayerSettingsRepository.uiState.value.miniPlayerEnabled
+        ) {
+            return@onEdt
+        }
         if (transition) return@onEdt
         val now = System.currentTimeMillis()
         if (now - lastToggleAtMs < 300L) return@onEdt
@@ -88,6 +126,27 @@ internal object DesktopPlayerPictureInPicture {
     fun release() = onEdt {
         transition = true
         val window = pipWindow
+        window?.let { DesktopWindowModeStorage.savePipBounds(it.bounds) }
+        // Hand the surface back before disposing the PiP window if we can:
+        // disposing first destroys a still-parented surface with the window.
+        val mainHost = host
+        val player = controller
+        if (window != null && mainHost != null && mainHost.isDisplayable && player != null) {
+            val restored = player.reparentSurface(mainHost)
+            if (!restored) {
+                // Player is going away, so dispose proceeds regardless --
+                // but say so loudly instead of burying it at debug.
+                log.w { "release: PiP surface reparent-back failed; disposing PiP window anyway" }
+            }
+        } else if (window != null) {
+            log.w { "release: no displayable host/player to hand the PiP surface back to" }
+        }
+        if (window != null) {
+            runCatching {
+                val windowPointer = AwtNativeViewResolver.resolveNativeViewPointer(window)
+                NativePlayerBridge.setWindowResizable(windowPointer, false)
+            }
+        }
         pipWindow = null
         isEnabled = false
         controller?.setPictureInPictureActive(false)
@@ -107,6 +166,9 @@ internal object DesktopPlayerPictureInPicture {
         transition = true
         val owner = currentWindow() ?: SwingUtilities.getWindowAncestor(mainHost)
         val window = DesktopPlayerPipWindow(
+            // Deliberately ownerless: PiP stays visible/raised independently
+            // of the main window (incl. hide-to-tray); placement is persisted
+            // instead (see computeDefaultBounds / savePipBounds).
             ownerWindow = null,
             onCloseRequested = ::clear,
             onResized = { controller?.layoutNativeSubviews() },
@@ -159,6 +221,8 @@ internal object DesktopPlayerPictureInPicture {
 
     private fun restoreOnEdt() {
         val window = pipWindow ?: return
+        // Remember where the user left PiP for the next toggle/session.
+        DesktopWindowModeStorage.savePipBounds(window.bounds)
         val mainHost = host
         val player = controller
 
@@ -166,7 +230,18 @@ internal object DesktopPlayerPictureInPicture {
         if (mainHost != null && mainHost.isDisplayable && player != null) {
             val restored = player.reparentSurface(mainHost)
             log.d { "restoring PiP native surface success=$restored" }
+            if (!restored) {
+                // The surface is still parented to the PiP window. Disposing
+                // it now would destroy the video; stay in PiP so the user
+                // can retry restore (or close the player, which releases).
+                log.w { "PiP restore failed; keeping PiP window open" }
+                transition = false
+                notifyChanged()
+                return
+            }
             mainHost.requestFocusInWindow()
+        } else {
+            log.w { "PiP restore has no displayable host/player; closing PiP window" }
         }
         player?.setPictureInPictureActive(false)
         runCatching {
@@ -181,8 +256,9 @@ internal object DesktopPlayerPictureInPicture {
         notifyChanged()
     }
 
-    private fun isSupportedHost(): Boolean =
-        DesktopHostOs.current == DesktopHostOs.WINDOWS ||
+    /** Windows/macOS only; see the Linux note in [toggle]. */
+    val isSupportedHost: Boolean
+        get() = DesktopHostOs.current == DesktopHostOs.WINDOWS ||
             DesktopHostOs.current == DesktopHostOs.MACOS
 
     private fun videoAspectRatio(): Float =
@@ -192,17 +268,56 @@ internal object DesktopPlayerPictureInPicture {
             16f / 9f
         }
 
-    private fun computeDefaultBounds(window: Window?, aspectRatio: Float): Rectangle {
+    private fun workAreaFor(window: Window?): Rectangle {
         val configuration = window?.graphicsConfiguration
             ?: GraphicsEnvironment.getLocalGraphicsEnvironment().defaultScreenDevice.defaultConfiguration
         val screen = configuration.bounds
         val insets = ToolkitInsets.get(configuration)
-        val size = desktopPipBoundsForAspectRatio(Rectangle(0, 0, 480, 180), aspectRatio)
         return Rectangle(
-            screen.x + screen.width - insets.right - size.width - 24,
-            screen.y + screen.height - insets.bottom - size.height - 24,
-            size.width,
-            size.height,
+            screen.x + insets.left,
+            screen.y + insets.top,
+            (screen.width - insets.left - insets.right).coerceAtLeast(1),
+            (screen.height - insets.top - insets.bottom).coerceAtLeast(1),
+        )
+    }
+
+    private fun computeDefaultBounds(window: Window?, aspectRatio: Float): Rectangle {
+        // Restore the user's last PiP placement, clamped into the work area
+        // of the screen it was on (or the owner's, if that screen is gone).
+        DesktopWindowModeStorage.loadPipBounds()?.let { saved ->
+            val centerX = saved.x + saved.width / 2
+            val centerY = saved.y + saved.height / 2
+            val savedWorkArea = runCatching {
+                GraphicsEnvironment.getLocalGraphicsEnvironment().screenDevices
+                    .map { it.defaultConfiguration }
+                    .firstOrNull { config ->
+                        val bounds = config.bounds
+                        centerX >= bounds.x && centerX < bounds.x + bounds.width &&
+                            centerY >= bounds.y && centerY < bounds.y + bounds.height
+                    }?.let(::desktopWorkArea)
+            }.getOrNull()
+            return desktopPipBoundsClampedToWorkArea(
+                saved,
+                aspectRatio,
+                savedWorkArea ?: workAreaFor(window),
+            )
+        }
+        val workArea = workAreaFor(window)
+        // First-run width scales with the display instead of a fixed 480px
+        // (huge on 1366x768, tiny on 4K); saved bounds take over after that.
+        val defaultWidth = (workArea.width * 0.35f).roundToInt().coerceIn(320, 640)
+        val size = desktopPipBoundsForAspectRatio(Rectangle(0, 0, defaultWidth, 180), aspectRatio)
+        // Clamp into the work area: a portrait video at 480 wide is 853 tall
+        // and would otherwise open partly off-screen on a 1366x768 laptop.
+        return desktopPipBoundsClampedToWorkArea(
+            Rectangle(
+                workArea.x + workArea.width - size.width - 24,
+                workArea.y + workArea.height - size.height - 24,
+                size.width,
+                size.height,
+            ),
+            aspectRatio,
+            workArea,
         )
     }
 

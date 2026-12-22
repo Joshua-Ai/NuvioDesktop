@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="player_quality_current">Huidige kwaliteit</string>
+    <string name="player_quality_currently_playing">Wordt nu afgespeeld</string>
+    <string name="player_quality_no_variants_stream">Deze stream biedt geen selecteerbare kwaliteitsvarianten.</string>
+    <string name="player_quality_no_variants_channel">Dit kanaal biedt geen selecteerbare kwaliteitsvarianten.</string>
+    <string name="player_quality_auto">Auto</string>
+    <string name="player_quality_auto_with_label">Auto (%1$s)</string>
+    <string name="player_quality_recommended_compatible">Aanbevolen compatibele kwaliteit</string>
+    <string name="player_quality_recommended_with_label">Aanbevolen: %1$s</string>
+    <string name="player_quality_recommended_for_device">Aanbevolen voor dit apparaat</string>
+    <string name="player_quality_selected">Geselecteerd</string>
+    <string name="player_quality_inspect_failed">Kan HLS-kwaliteitsvarianten niet inspecteren.</string>
+    <string name="player_quality_prepare_failed">Kan HLS-kwaliteitsvarianten niet voorbereiden.</string>
+</resources>

@@ -71,7 +71,41 @@ class AppUrlBridgeTest {
     }
 
     @Test
-    fun `does not treat non-host stremio link as addon install`() {
-        assertNull(parseAppDeepLink("stremio://detail/series/tt0944947"))
+    fun `parses stremio detail share link`() {
+        assertEquals(
+            AppDeepLink.Meta(type = "series", id = "tt0944947"),
+            parseAppDeepLink("stremio://detail/series/tt0944947"),
+        )
+        assertEquals(
+            AppDeepLink.Meta(type = "series", id = "tt0944947"),
+            parseAppDeepLink("stremio://detail/series/tt0944947/1/2"),
+        )
+        assertEquals(
+            AppDeepLink.Meta(type = "movie", id = "tt0111161"),
+            parseAppDeepLink("stremio://detail/movie/tt0111161"),
+        )
+    }
+
+    @Test
+    fun `rejects private and userinfo addon install links`() {
+        assertNull(parseAppDeepLink("nuvio://192.168.1.1/manifest.json"))
+        assertNull(parseAppDeepLink("nuvio://localhost:8080/manifest.json"))
+        assertNull(parseAppDeepLink("stremio://127.0.0.1/manifest.json"))
+        assertNull(parseAppDeepLink("nuvio://trusted.example@evil.example/manifest.json"))
+    }
+
+    @Test
+    fun `rejects malformed meta ids`() {
+        assertNull(parseAppDeepLink("nuvio://tmdb/tv/not-a-number"))
+        assertNull(parseAppDeepLink("nuvio://meta?type=series&tmdb=abc"))
+        assertNull(parseAppDeepLink("nuvio://series/" + "x".repeat(200)))
+    }
+
+    @Test
+    fun `normalizes scheme and host case but not query`() {
+        assertEquals(
+            "nuvio://auth/trakt?code=AbC",
+            normalizeAppUrlSchemeAndHost("NUVIO://AUTH/trakt?code=AbC"),
+        )
     }
 }

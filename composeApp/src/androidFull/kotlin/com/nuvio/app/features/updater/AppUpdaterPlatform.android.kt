@@ -21,6 +21,10 @@ actual object AppUpdaterPlatform {
             contentTypes = listOf("application/vnd.android.package-archive"),
             preferredNameFragments = AndroidAppUpdaterPlatform.getSupportedAbis(),
             fallbackNameFragments = listOf("universal", "all"),
+            excludedArchNameFragments = listOf("arm64-v8a", "armeabi-v7a", "armeabi", "x86_64", "x86")
+                .filter { abi ->
+                    AndroidAppUpdaterPlatform.getSupportedAbis().none { it.equals(abi, ignoreCase = true) }
+                },
         )
 
     actual val currentVersionName: String = AppVersionConfig.VERSION_NAME
@@ -39,6 +43,13 @@ actual object AppUpdaterPlatform {
         AndroidAppUpdaterPlatform.setUpdateChannel(channel)
     }
 
+    actual fun getLastUpdateCheckEpochMs(): Long? =
+        AndroidAppUpdaterPlatform.getLastUpdateCheckEpochMs()
+
+    actual fun setLastUpdateCheckEpochMs(epochMs: Long) {
+        AndroidAppUpdaterPlatform.setLastUpdateCheckEpochMs(epochMs)
+    }
+
     actual fun deleteDownloadedUpdate(path: String) {
         AndroidAppUpdaterPlatform.deleteDownloadedUpdate(path)
     }
@@ -46,8 +57,16 @@ actual object AppUpdaterPlatform {
     actual suspend fun downloadUpdateAsset(
         assetUrl: String,
         assetName: String,
+        expectedSizeBytes: Long?,
+        expectedDigestSha256: String?,
         onProgress: (downloadedBytes: Long, totalBytes: Long?) -> Unit,
-    ): Result<String> = AndroidAppUpdaterPlatform.downloadUpdateAsset(assetUrl, assetName, onProgress)
+    ): Result<String> = AndroidAppUpdaterPlatform.downloadUpdateAsset(
+        assetUrl,
+        assetName,
+        expectedSizeBytes,
+        expectedDigestSha256,
+        onProgress,
+    )
 
     actual fun canInstallDownloadedUpdate(): Boolean = AndroidAppUpdaterPlatform.canRequestPackageInstalls()
 

@@ -148,7 +148,7 @@ class MdbListLibraryService(
             if (intent != TrackingRefreshIntent.AUTOMATIC) throw error
             return
         }
-        refreshGate.runIfNeeded(scope.generation, { shouldRefresh(scope, intent) }) {
+        refreshGate.runIfNeeded(scope.generation, { shouldRefresh(scope, intent) }, intent = intent) {
             try {
                 sync.ensureLoaded()
                 if (!shouldRefresh(scope, intent)) return@runIfNeeded

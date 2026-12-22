@@ -1,6 +1,7 @@
 package com.nuvio.app.features.audiosync
 
 import co.touchlab.kermit.Logger
+import com.nuvio.app.core.concurrent.PlaybackWorkGate
 import com.nuvio.app.core.storage.DesktopStorage
 import com.nuvio.app.features.audiosync.asr.AsrModelFiles
 import java.io.File
@@ -68,7 +69,13 @@ internal object DesktopAsrModel {
         assets.all { asset -> File(directory, asset.name).let { it.isFile && it.length() == asset.size } }
 
     private fun provider(directory: File, format: AsrModelFiles.Format): String {
-        val settings = AsrModelFiles.providerSettings(format, lowMemory = false)
+        // Performance mode gets the low-memory ORT arena setting Android
+        // low-memory TVs already use; the arena otherwise grows to the
+        // longest segment and stays resident on a 4 GB machine.
+        val settings = AsrModelFiles.providerSettings(
+            format,
+            lowMemory = PlaybackWorkGate.isPerformanceMode,
+        )
         if (settings.isEmpty()) return "cpu"
         val config = File(directory, "cpu.conf")
         val text = settings.joinToString(separator = "\n", postfix = "\n")

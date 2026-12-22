@@ -61,8 +61,8 @@ class ProfileSelectionRoutingTest {
     }
 
     @Test
-    fun `edit mode routes only to profile editing`() {
-        val profile = NuvioProfile(profileIndex = 2, pinEnabled = true)
+    fun `edit mode routes unlocked profile only to profile editing`() {
+        val profile = NuvioProfile(profileIndex = 2, pinEnabled = false)
         var editRequests = 0
         var pinRequests = 0
         var selectionRequests = 0
@@ -80,6 +80,46 @@ class ProfileSelectionRoutingTest {
         assertEquals(1, editRequests)
         assertEquals(0, pinRequests)
         assertEquals(0, selectionRequests)
+    }
+
+    @Test
+    fun `edit mode requires PIN before editing a locked profile`() {
+        // Even for the active profile: manage mode must not bypass the PIN.
+        for (activeProfileIndex in listOf(1, 2)) {
+            val profile = NuvioProfile(profileIndex = 2, pinEnabled = true)
+            val requests = mutableListOf<String>()
+
+            routeProfileSelection(
+                profile = profile,
+                isEditMode = true,
+                activeProfileIndex = activeProfileIndex,
+                onEditProfile = { requests += "edit" },
+                onActiveProfileSelected = { requests += "toast" },
+                onPinRequired = { requests += "pin" },
+                onProfileSelected = { requests += "select" },
+                onEditPinRequired = { requests += "edit-pin" },
+            )
+
+            assertEquals(listOf("edit-pin"), requests)
+        }
+    }
+
+    @Test
+    fun `edit mode locked profile falls back to plain PIN prompt without edit handler`() {
+        val profile = NuvioProfile(profileIndex = 2, pinEnabled = true)
+        val requests = mutableListOf<String>()
+
+        routeProfileSelection(
+            profile = profile,
+            isEditMode = true,
+            activeProfileIndex = 1,
+            onEditProfile = { requests += "edit" },
+            onActiveProfileSelected = { requests += "toast" },
+            onPinRequired = { requests += "pin" },
+            onProfileSelected = { requests += "select" },
+        )
+
+        assertEquals(listOf("pin"), requests)
     }
 
     @Test

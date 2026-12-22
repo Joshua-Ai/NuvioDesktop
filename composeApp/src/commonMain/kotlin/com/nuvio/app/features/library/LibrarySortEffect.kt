@@ -29,7 +29,9 @@ internal fun rememberLibraryProviderOrders(
     ScreenActivityEffect(orders.failed) { active ->
         if (active && orders.failed) {
             val message = getString(Res.string.library_error_sort_failed)
-            LibraryDisplaySettingsRepository.setSortOption(LibrarySortOption.DEFAULT)
+            // Do not reset the persisted sort: one source's outage must not
+            // destroy the user's sort everywhere. The screen already falls
+            // back to DEFAULT for display while provider orders fail.
             NuvioToastController.show(message)
         }
     }

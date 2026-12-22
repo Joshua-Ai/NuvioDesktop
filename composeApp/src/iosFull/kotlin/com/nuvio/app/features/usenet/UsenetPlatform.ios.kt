@@ -1,5 +1,6 @@
 package com.nuvio.app.features.usenet
 
+import com.nuvio.app.features.debrid.DebridSettingsRepository
 import com.nuvio.app.features.streams.AddonStreamGroup
 import com.nuvio.app.features.streams.StreamBadgeSettingsRepository
 import com.nuvio.app.features.streams.StreamItem
@@ -48,7 +49,8 @@ internal actual object UsenetPlatform {
     private val service by lazy {
         BuiltInUsenetService(client, unplayable = unplayable, labels = ::localizedLabels, stats = sourceStats,
             catalog = AppUsenetCatalogSource,
-            sizeBadges = { withContext(Dispatchers.Main) { StreamBadgeSettingsRepository.showFileSizeBadgesSnapshot() } })
+            sizeBadges = { withContext(Dispatchers.Main) { StreamBadgeSettingsRepository.showFileSizeBadgesSnapshot() } },
+            streamTemplates = { withContext(Dispatchers.Main) { DebridSettingsRepository.snapshot() } })
     }
     private val sidecar by lazy {
         UsenetSidecar(IosUsenetEngineHost(), { UsenetRepository.engineSettings() }, unplayable, sourceStats)
@@ -72,14 +74,40 @@ internal actual object UsenetPlatform {
         sourceStats.knowProviders(value.providers)
     }
 
-    actual fun removeProfile(profileId: Int) = sourceStorage.removeProfile(profileId)
+    actual fun onSourcesChanged() {
+        sidecar.cancelPrefetch()
+        client.clearSeasonCache()
+        // Key-bearing stats maps (NZB URLs, provider server URLs) must not
+        // outlive the sources/profile that produced them (U1/U3).
+        sourceStats.forgetCredentials()
+    }
+
+    actual fun invalidateIndexers(indexers: List<UsenetIndexer>) {
+        indexers.forEach { client.invalidateIndexer(it) }
+    }
+
+    actual fun removeProfile(profileId: Int) {
+        sidecar.releaseProfile(profileId)
+        client.clearSeasonCache()
+        client.clearIndexerState()
+        sourceStats.forgetCredentials()
+        sourceStorage.removeProfile(profileId)
+    }
 
     actual fun clearAll() {
+        // Stop the engine and clear its NZB cache too, not just the stored
+        // sources: a live session would keep the wiped account's provider
+        // credentials usable (debrid-final D1).
+        sidecar.clearAllState()
+        // Cancel in-flight searches first, so none can write indexer
+        // state/stats back after the storage clears below (U2).
+        client.clearSeasonCache()
         sourceStorage.clear()
         indexerStateStorage.clear()
         unplayableStorage.clear()
         UsenetStartupReports.clear()
-        statsStorage.clearAll()
+        // Through the stats writer queue, not synchronously (U2).
+        sourceStats.wipe()
     }
 
     actual fun loadEngineSettings(): UsenetConfiguration = engineStorage.getString(ENGINE_KEY)

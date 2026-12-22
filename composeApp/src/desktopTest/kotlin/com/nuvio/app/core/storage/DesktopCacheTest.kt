@@ -50,6 +50,25 @@ class DesktopCacheTest {
         }
     }
 
+    @Test
+    fun truncated_extracted_resource_is_repaired_on_reinstall() {
+        val namespace = "test-${UUID.randomUUID()}"
+        val workDir = Files.createTempDirectory("desktop-cache-test")
+        try {
+            val bytes = byteArrayOf(1, 2, 3, 4, 5)
+            val url = jarResource(workDir.resolve("lib.jar"), bytes)
+            val directory = DesktopCache.installVersionedResources(namespace, mapOf("lib.bin" to url))
+            // Simulate a truncated extraction (disk-full / AV interference).
+            Files.write(directory.resolve("lib.bin"), byteArrayOf(1, 2))
+            val repaired = DesktopCache.installVersionedResources(namespace, mapOf("lib.bin" to url))
+            assertEquals(directory, repaired)
+            assertContentEquals(bytes, Files.readAllBytes(repaired.resolve("lib.bin")))
+        } finally {
+            deleteRecursively(DesktopStorage.cacheDir.resolve(namespace))
+            deleteRecursively(workDir)
+        }
+    }
+
     private fun jarResource(jar: Path, bytes: ByteArray): URL {
         JarOutputStream(Files.newOutputStream(jar)).use { output ->
             output.putNextEntry(JarEntry("native/lib.bin"))

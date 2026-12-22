@@ -18,8 +18,15 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
-import com.nuvio.app.core.window.DesktopSystemTrayIcon
+import com.nuvio.app.core.DesktopIdleGc
+import com.nuvio.app.core.logging.LoggingConfig
+import com.nuvio.app.core.ui.AppPresenceState
+import com.nuvio.app.core.ui.PresenceSnapshot
+import com.nuvio.app.core.ui.NuvioToastController
+import com.nuvio.app.core.ui.NuvioToastSeverity
+import com.nuvio.app.core.window.DesktopTrayOwner
 import com.nuvio.app.core.window.shouldHideWindowToTray
+import com.nuvio.app.core.window.shouldPausePlaybackOnHideToTray
 import org.jetbrains.compose.resources.painterResource
 import org.jetbrains.compose.resources.stringResource
 import androidx.compose.ui.window.WindowPlacement
@@ -28,19 +35,25 @@ import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
 import androidx.compose.ui.unit.dp
 import com.nuvio.app.core.deeplink.handleAppUrl
+import com.nuvio.app.features.addons.registerDesktopUrlProtocols
 import com.nuvio.app.core.diagnostics.SentryInitializer
 import com.nuvio.app.core.storage.DesktopJnaBootstrap
 import com.nuvio.app.core.ui.NuvioTheme
 import com.nuvio.app.core.ui.ProvideDesktopWindowInsets
 import com.nuvio.app.core.ui.platformTouchScroll
 import com.nuvio.app.features.discordrpc.DiscordPresenceManager
+import com.nuvio.app.features.home.HomeRepository
 import com.nuvio.app.features.p2p.P2pStreamingEngine
 import com.nuvio.app.features.plugins.configureDesktopQuickJsLibrary
 import com.nuvio.app.features.player.PlatformPlayerSurface
+import com.nuvio.app.features.player.PlayerCommand
+import com.nuvio.app.features.player.PlayerControllerBridge
+import com.nuvio.app.features.player.desktop.DesktopPlayerPictureInPicture
 import com.nuvio.app.features.player.desktop.DesktopAppFullscreenController
 import com.nuvio.app.features.player.desktop.DesktopHostOs
 import com.nuvio.app.features.player.desktop.DesktopWindowGeometry
 import com.nuvio.app.features.player.desktop.DesktopWindowModeStorage
+import com.nuvio.app.features.player.desktop.desktopPrimaryWorkArea
 import com.nuvio.app.features.player.desktop.NativePlayerBridge
 import com.nuvio.app.features.player.desktop.applyNativeDesktopWindowChrome
 import com.nuvio.app.features.player.desktop.configureMacosWindowBeforePeer
@@ -51,21 +64,31 @@ import com.nuvio.app.features.player.desktop.preloadNativePlayerBridgeAsync
 import com.nuvio.app.features.player.desktop.registerDesktopAppFullscreenToggle
 import com.nuvio.app.features.player.desktop.trackMaximizedBoundsForCurrentScreen
 import com.nuvio.app.features.profiles.ProfileRepository
+import com.nuvio.app.features.settings.AppIconOption
 import com.nuvio.app.features.settings.AppIconRepository
 import com.nuvio.app.features.settings.DesktopTraySettings
 import com.nuvio.app.features.settings.LocalAppIconPreview
+import com.nuvio.app.features.settings.PerformanceSettingsRepository
 import com.nuvio.app.features.settings.WindowsAppShortcutIconUpdater
 import com.nuvio.app.features.settings.applyDesktopRendererPreference
 import com.nuvio.app.features.settings.transparentPreviewResource
 import com.nuvio.app.features.settings.windowIcons
 import com.nuvio.app.features.settings.windowsIconPreview
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.awt.Desktop
+import java.awt.Dimension
 import java.awt.Image
 import java.io.IOException
 import javax.imageio.ImageIO
 import java.awt.Color as AwtColor
 import javax.swing.JComponent
+import javax.swing.SwingUtilities
 import nuvio.composeapp.generated.resources.Res
+import nuvio.composeapp.generated.resources.desktop_tray_install_failed
 import nuvio.composeapp.generated.resources.desktop_tray_open
 import nuvio.composeapp.generated.resources.desktop_tray_quit
 
@@ -75,42 +98,96 @@ private val log = Logger.withTag("DesktopMain")
 
 @OptIn(ExperimentalComposeUiApi::class)
 fun main(args: Array<String>) {
+    val smokePlayerUrl = (
+        System.getProperty("nuvio.desktop.smokePlayerUrl")
+            ?: System.getenv("NUVIO_DESKTOP_SMOKE_PLAYER_URL")
+        )
+        ?.takeIf { it.isNotBlank() }
+    // Single-instance gate first, before logging/Sentry/JNA/native/profile
+    // loads and before URL-protocol registration: a second launch (shortcut
+    // while the first instance is in the tray, or a nuvio://stremio://
+    // browser click) forwards its URLs to the running instance — which owns
+    // the pending auth state and current profile — and exits, instead of
+    // duplicating the whole process and clobbering shared stores. The
+    // bypass keeps dev runs and the smoke harness from forwarding into an
+    // installed instance. If the gate cannot be established we still start
+    // (see DesktopSingleInstance) rather than eating the user's click.
+    val gate = DesktopSingleInstance.acquire(
+        args = args,
+        allowMultipleInstances = smokePlayerUrl != null ||
+            System.getenv("NUVIO_ALLOW_MULTIPLE_INSTANCES") == "1" ||
+            System.getProperty("nuvio.allowMultipleInstances") == "true",
+    )
+    if (gate is DesktopInstanceGate.ForwardedToPrimary) {
+        System.err.println("Nuvio is already running; forwarded this launch to it.")
+        return
+    }
+    DesktopSingleInstance.setForwardedLaunchHandler { urls ->
+        surfaceMainWindow()
+        urls.forEach(::handleAppUrl)
+    }
+    // Warn floor by default so debug/info log lambdas are never evaluated
+    // (scrub/P2P hot paths included); NUVIO_DEBUG=1 or -Dnuvio.debug=true
+    // keeps Debug for terminal debugging. In-app capture lowers it live.
+    LoggingConfig.install(
+        verboseOverride = System.getenv("NUVIO_DEBUG") == "1" ||
+            System.getProperty("nuvio.debug") == "true",
+    )
+    if (gate is DesktopInstanceGate.Fallback) {
+        log.w {
+            "Single-instance gate unavailable (${gate.reason}); " +
+                "starting as an additional instance"
+        }
+    }
     // On Linux, initialize GTK BEFORE AWT/Compose/Skia to prevent GdkDisplayManager
     // type registration conflict (Skiko partially loads GDK without full GTK init).
+    // That is the one platform where the native bridge must load synchronously
+    // pre-window; on Windows/macOS it loads in the background after the window
+    // is composed (see the deferred startup effect below), so the ~110 MB
+    // libmpv payload no longer blocks first frame.
     if (System.getProperty("os.name", "").lowercase().contains("linux")) {
-        runCatching { NativePlayerBridge.initGtkEarly() }
+        runCatching {
+            NativePlayerBridge.ensureLoaded()
+            NativePlayerBridge.initGtkEarly()
+        }
     }
     applyDesktopRendererPreference()
-    SentryInitializer.start()
+    // Only the buffering crash handler goes in pre-window; the full Sentry SDK
+    // init (settings read + SDK class loading) is deferred to after the window
+    // exists, and buffered startup crashes are replayed then.
+    SentryInitializer.installEarlyCrashBuffer()
+    // Both are stamp-versioned existence checks now (jar size+CRC, no byte
+    // reads/hashes, pruning on a delayed background thread), so they stay
+    // synchronous: JNA/QuickJS system properties must be set before first use.
     DesktopJnaBootstrap.configure()
     configureDesktopQuickJsLibrary()
     configureDesktopChrome()
     configureLinuxSwingGlobalsBeforeAwt()
     installDesktopOpenUriHandler()
+    registerDesktopUrlProtocols()
     handleDesktopLaunchArgs(args)
-    preloadNativePlayerBridgeAsync()
     // Load cached profile data synchronously so the profile color is available
     // on the very first Compose frame (matching Android's SharedPreferences behavior).
     ProfileRepository.loadCachedProfiles()
     AppIconRepository.ensureLoaded()
+    // Only installs persistence lambdas (cheap, and player/settings reads must
+    // never race it), so this stays synchronous. Everything deferrable --
+    // native player preload, Sentry init, Discord presence, instant-home
+    // snapshot -- starts from the window's LaunchedEffect below.
     AutoSyncPreferencesDesktop.initialize()
-    DiscordPresenceManager.start()
 
     application {
         val appIconState by AppIconRepository.state.collectAsState()
         val closeToTrayEnabled by DesktopTraySettings.closeToTray.collectAsState()
-        val trayController = remember { mutableStateOf<DesktopSystemTrayIcon?>(null) }
+        val trayInstalled = remember { mutableStateOf(false) }
         val mainWindow = remember { mutableStateOf<ComposeWindow?>(null) }
         val trayOpenLabel = stringResource(Res.string.desktop_tray_open)
         val trayQuitLabel = stringResource(Res.string.desktop_tray_quit)
-        val smokePlayerUrl = (
-            System.getProperty("nuvio.desktop.smokePlayerUrl")
-                ?: System.getenv("NUVIO_DESKTOP_SMOKE_PLAYER_URL")
-            )
-            ?.takeIf { it.isNotBlank() }
+        val trayInstallFailedLabel = stringResource(Res.string.desktop_tray_install_failed)
         val wasFullscreenOnLastExit = remember { DesktopWindowModeStorage.loadWasFullscreen() }
         val wasMaximizedOnLastExit = remember { DesktopWindowModeStorage.loadWasMaximized() }
         val savedGeometry = remember { DesktopWindowModeStorage.loadWindowedGeometry() }
+        val primaryWorkArea = remember { desktopPrimaryWorkArea() }
         val restoresMaximizedWindowPlacement = DesktopHostOs.current != DesktopHostOs.MACOS
         val windowedPlacement = if (restoresMaximizedWindowPlacement && (wasMaximizedOnLastExit != false || savedGeometry == null)) {
             WindowPlacement.Maximized
@@ -123,8 +200,12 @@ fun main(args: Array<String>) {
             windowedPlacement
         }
         val windowState = rememberWindowState(
-            width = savedGeometry?.width?.dp ?: 1280.dp,
-            height = savedGeometry?.height?.dp ?: 820.dp,
+            // Default size clamped to the primary work area (macOS first
+            // launch on a small display opened taller than the screen).
+            width = savedGeometry?.width?.dp
+                ?: minOf(1280, primaryWorkArea?.width ?: 1280).dp,
+            height = savedGeometry?.height?.dp
+                ?: minOf(820, primaryWorkArea?.height ?: 820).dp,
             position = savedGeometry?.let { WindowPosition.Absolute(x = it.x.dp, y = it.y.dp) }
                 ?: WindowPosition.PlatformDefault,
             // Windows fullscreen is emulated natively (see DesktopAppFullscreenController)
@@ -144,10 +225,30 @@ fun main(args: Array<String>) {
                 window != null &&
                 shouldHideWindowToTray(
                     closeToTrayEnabled = closeToTrayEnabled,
-                    trayIconInstalled = trayController.value?.isInstalled == true,
+                    trayIconInstalled = trayInstalled.value && DesktopTrayOwner.isCloseToTrayInstalled,
                 )
             ) {
+                // Pause before hiding so mpv does not keep decoding and
+                // rendering invisibly in the tray. Presence is the playing
+                // signal available here; TogglePlayback only fires when it
+                // reports playing (never resumes a paused player), and PiP
+                // playback stays visible so it is left alone. The player
+                // composition stays alive while hidden, so the dispatched
+                // toggle still applies. Private viewing suppresses the
+                // presence snapshot, so it cannot be paused from here.
+                val presence = AppPresenceState.current.value as? PresenceSnapshot.Player
+                if (
+                    shouldPausePlaybackOnHideToTray(
+                        isPlaying = presence?.isPlaying == true,
+                        isInPictureInPicture = DesktopPlayerPictureInPicture.isEnabled,
+                    )
+                ) {
+                    PlayerControllerBridge.dispatch(PlayerCommand.TogglePlayback)
+                }
                 window.isVisible = false
+                // Idle in the tray: return grown heap to the OS (concurrent
+                // cycle, delayed; see DesktopIdleGc).
+                DesktopIdleGc.scheduleAfterPlaybackOrIdle("hiddenToTray")
             } else {
                 quitApplication()
             }
@@ -167,10 +268,81 @@ fun main(args: Array<String>) {
             )
             SideEffect {
                 mainWindow.value = window
+                registerMainWindowSurface {
+                    // Runs on the EDT (see surfaceMainWindow). A hidden
+                    // (tray) or minimized window is brought forward; a
+                    // visible fullscreen player is left alone -- the link
+                    // is still handled, it just must not yank playback
+                    // out of fullscreen to steal focus.
+                    val isFullscreen = windowState.placement == WindowPlacement.Fullscreen ||
+                        fullscreenController.isFullscreen(window, windowState)
+                    if (!window.isVisible || !isFullscreen) {
+                        windowState.isMinimized = false
+                        window.isVisible = true
+                        window.toFront()
+                        window.requestFocus()
+                    }
+                }
+                // Sensible floor (near the 768dp tablet breakpoint), clamped
+                // to the primary work area so small displays can still fit.
+                val minimum = Dimension(
+                    minOf(720, primaryWorkArea?.width ?: 720),
+                    minOf(480, primaryWorkArea?.height ?: 480),
+                )
+                if (window.minimumSize != minimum) window.minimumSize = minimum
                 window.background = NuvioDesktopNativeBackground
                 window.rootPane.background = NuvioDesktopNativeBackground
                 window.contentPane.background = NuvioDesktopNativeBackground
                 (window.contentPane as? JComponent)?.isOpaque = true
+            }
+            LaunchedEffect(Unit) {
+                // Deferred startup: everything here used to run synchronously
+                // before application {} (or not at all) and delay first frame
+                // on low-end hardware (Surface Go 2). Each item runs in
+                // parallel on IO / its own low-priority thread, after the
+                // window is composed; none of it is needed to paint home.
+                launch(Dispatchers.IO) {
+                    // Settings disk read in start(); presence IPC is async.
+                    DiscordPresenceManager.start()
+                }
+                launch(Dispatchers.IO) {
+                    // Full Sentry SDK init; replays crashes buffered by the
+                    // pre-window handler.
+                    SentryInitializer.start()
+                }
+                launch(Dispatchers.IO) {
+                    // Instant-home snapshot: decode the persisted home rows
+                    // now (cached active profile) so HomeRepository can apply
+                    // them synchronously at first refresh instead of racing
+                    // the network with an async restore. A profile switch
+                    // afterwards is safe: restore checks the profile key and
+                    // falls back to the async load for the new profile.
+                    runCatching { HomeRepository.preloadSnapshot() }
+                }
+                launch {
+                    // Native player bridge (~110 MB of DLLs incl. libmpv):
+                    // background load after first frames, longer delay and no
+                    // WebView2 warmup in performance mode so it does not fight
+                    // home warm-up/rendering on 2 cores. Player entry joins
+                    // the load via ensureLoaded() if the user gets there first.
+                    val performanceMode = withContext(Dispatchers.IO) {
+                        runCatching { PerformanceSettingsRepository.isEnabled }.getOrDefault(false)
+                    }
+                    delay(if (performanceMode) 600L else 150L)
+                    preloadNativePlayerBridgeAsync(warmUpWebView = !performanceMode)
+                    // Window chrome + Windows fullscreen restore call into the
+                    // bridge, so they wait for the load (off the main thread)
+                    // instead of forcing it synchronously at first composition.
+                    withContext(Dispatchers.IO) {
+                        runCatching { NativePlayerBridge.ensureLoaded() }
+                    }
+                    applyNativeDesktopWindowChrome(window)
+                    fullscreenController.applyRestoredFullscreenState(
+                        window,
+                        windowState,
+                        wasFullscreenOnLastExit,
+                    )
+                }
             }
             LaunchedEffect(window, appIconState.selected) {
                 val images = appIconState.selected.windowIcons()
@@ -179,12 +351,14 @@ fun main(args: Array<String>) {
             }
 
             LaunchedEffect(window) {
-                applyNativeDesktopWindowChrome(window)
                 installLinuxExtendedMouseButtons()
                 installWindowsTouchScroll()
-                // Windows fullscreen is emulated natively and isn't reflected by
-                // WindowPlacement, so it must be re-applied once the window peer exists.
-                fullscreenController.applyRestoredFullscreenState(window, windowState, wasFullscreenOnLastExit)
+                // Native window chrome and Windows fullscreen restore live in
+                // the deferred startup effect above: both call into the native
+                // player bridge and must wait for its background load rather
+                // than forcing the ~110 MB DLL load at first composition.
+                // (Windows fullscreen is emulated natively and isn't reflected
+                // by WindowPlacement, so it is re-applied there once loaded.)
             }
             DisposableEffect(
                 window,
@@ -192,43 +366,47 @@ fun main(args: Array<String>) {
                 closeToTrayEnabled,
                 trayOpenLabel,
                 trayQuitLabel,
+                trayInstallFailedLabel,
             ) {
                 if (!closeToTrayEnabled || !DesktopTraySettings.isSupported) {
                     onDispose {}
                 } else {
-                    val image = loadDesktopTrayImage(appIconState.selected.key)
-                    if (image == null) {
-                        DesktopTraySettings.setCloseToTray(false)
-                        onDispose {}
-                    } else {
-                        val controller = DesktopSystemTrayIcon(
-                            image = image,
-                            openLabel = trayOpenLabel,
-                            quitLabel = trayQuitLabel,
+                    // Shared with episode-release notifications: one tray
+                    // icon however many features need it. A missing icon
+                    // image (Gold ships no PNG) falls back inside
+                    // loadDesktopTrayImage; a genuine install failure keeps
+                    // the user's setting and tells them, instead of the
+                    // toggle silently flipping itself back off.
+                    val installed = DesktopTrayOwner.acquireCloseToTray(
+                        image = loadDesktopTrayImage(appIconState.selected),
+                        openLabel = trayOpenLabel,
+                        quitLabel = trayQuitLabel,
+                        onOpen = { surfaceMainWindow() },
+                        onQuit = quitApplication,
+                    )
+                    trayInstalled.value = installed
+                    if (!installed) {
+                        NuvioToastController.show(
+                            trayInstallFailedLabel,
+                            severity = NuvioToastSeverity.Error,
                         )
-                        if (
-                            controller.install(
-                                onOpen = {
-                                    windowState.isMinimized = false
-                                    window.isVisible = true
-                                    window.toFront()
-                                    window.requestFocus()
-                                },
-                                onQuit = quitApplication,
-                            )
-                        ) {
-                            trayController.value = controller
-                        } else {
-                            DesktopTraySettings.setCloseToTray(false)
-                        }
-                        onDispose {
-                            controller.remove()
-                            if (trayController.value === controller) {
-                                trayController.value = null
-                            }
-                        }
+                    }
+                    onDispose {
+                        DesktopTrayOwner.releaseCloseToTray()
+                        trayInstalled.value = false
                     }
                 }
+            }
+            LaunchedEffect(windowState) {
+                // Minimized = idle: schedule a delayed concurrent GC to hand
+                // heap back on low-RAM machines. Restoring does not cancel it;
+                // starting playback does (NativePlayerController.attach).
+                snapshotFlow { windowState.isMinimized }
+                    .collect { minimized ->
+                        if (minimized) {
+                            DesktopIdleGc.scheduleAfterPlaybackOrIdle("windowMinimized")
+                        }
+                    }
             }
             LaunchedEffect(windowState) {
                 // Covers OS-driven placement changes too (e.g. the native macOS
@@ -243,24 +421,42 @@ fun main(args: Array<String>) {
             LaunchedEffect(windowState) {
                 // Only persist geometry while windowed: fullscreen/native-Windows-fullscreen
                 // coordinates aren't a meaningful "windowed position" to restore later.
-                snapshotFlow {
-                    if (windowState.isMinimized) null else Triple(windowState.placement, windowState.position, windowState.size)
-                }.collect { geometry ->
-                    val (placement, position, size) = geometry ?: return@collect
-                    if (fullscreenController.isFullscreen(window, windowState)) return@collect
+                // Trailing-debounced via collectLatest: a drag emits dozens of
+                // intermediate geometries and each save rewrites a properties
+                // file — on the Go 2's eMMC that write storm competed with the
+                // drag itself. The finally flush covers closing the window
+                // inside the debounce window.
+                fun persistWindowState() {
+                    if (windowState.isMinimized) return
+                    if (fullscreenController.isFullscreen(window, windowState)) return
                     if (restoresMaximizedWindowPlacement) {
-                        DesktopWindowModeStorage.saveWasMaximized(placement == WindowPlacement.Maximized)
+                        DesktopWindowModeStorage.saveWasMaximized(
+                            windowState.placement == WindowPlacement.Maximized,
+                        )
                     }
-                    if (placement == WindowPlacement.Floating && position.isSpecified) {
+                    val position = windowState.position
+                    if (windowState.placement == WindowPlacement.Floating && position.isSpecified) {
                         DesktopWindowModeStorage.saveWindowedGeometry(
                             DesktopWindowGeometry(
                                 x = position.x.value,
                                 y = position.y.value,
-                                width = size.width.value,
-                                height = size.height.value,
+                                width = windowState.size.width.value,
+                                height = windowState.size.height.value,
                             ),
                         )
                     }
+                }
+                try {
+                    snapshotFlow {
+                        if (windowState.isMinimized) null
+                        else Triple(windowState.placement, windowState.position, windowState.size)
+                    }.collectLatest { geometry ->
+                        if (geometry == null) return@collectLatest
+                        delay(500L)
+                        persistWindowState()
+                    }
+                } finally {
+                    persistWindowState()
                 }
             }
             DisposableEffect(window, windowState) {
@@ -324,25 +520,32 @@ fun main(args: Array<String>) {
     }
 }
 
-private fun loadDesktopTrayImage(iconKey: String): Image? {
-    val path = "icons/app-icon-$iconKey-transparent.png"
-    val stream = Thread.currentThread().contextClassLoader.getResourceAsStream(path)
-    if (stream == null) {
-        log.e { "Missing tray icon resource: $path" }
-        return null
+/**
+ * Tray image for the selected app icon. Goes through [windowIcons] (the
+ * Windows .ico decoder) rather than a PNG path: Gold ships only an .ico, so
+ * the old PNG load returned null for exactly those users and close-to-tray
+ * silently disabled itself. Falls back to the original icon rather than
+ * failing; the generated placeholder is a last resort so this never returns
+ * null and never takes the user's setting down with it.
+ */
+private fun loadDesktopTrayImage(icon: AppIconOption): Image {
+    fun pick(images: List<java.awt.image.BufferedImage>): Image? =
+        images.filter { it.width > 0 && it.height > 0 }
+            .minByOrNull { kotlin.math.abs(it.width - 32) }
+    pick(icon.windowIcons())?.let { return it }
+    if (icon != AppIconOption.ORIGINAL) {
+        log.w { "No tray image for app icon ${icon.key}; falling back to the original icon" }
+        pick(AppIconOption.ORIGINAL.windowIcons())?.let { return it }
     }
-
-    return try {
-        val image = stream.use(ImageIO::read)
-        if (image == null || image.width <= 0 || image.height <= 0) {
-            log.e { "Invalid tray icon image: $path" }
-            null
-        } else {
-            image
+    log.e { "No tray icon resource for ${icon.key} or the original icon; using a placeholder" }
+    return java.awt.image.BufferedImage(32, 32, java.awt.image.BufferedImage.TYPE_INT_ARGB).apply {
+        val graphics = createGraphics()
+        try {
+            graphics.color = java.awt.Color(0x2B, 0x2B, 0x2B)
+            graphics.fillOval(2, 2, 28, 28)
+        } finally {
+            graphics.dispose()
         }
-    } catch (error: IOException) {
-        log.e(error) { "Failed to read tray icon resource: $path" }
-        null
     }
 }
 
@@ -383,7 +586,10 @@ private fun installDesktopOpenUriHandler() {
                 ?.toString()
                 ?.trim()
                 ?.takeIf(::isDesktopAppUrl)
-                ?.let(::handleAppUrl)
+                ?.let { url ->
+                    surfaceMainWindow()
+                    handleAppUrl(url)
+                }
         }
     }
 }
@@ -395,6 +601,31 @@ private fun handleDesktopLaunchArgs(args: Array<String>) {
         .forEach(::handleAppUrl)
 }
 
-private fun isDesktopAppUrl(value: String): Boolean =
-    value.startsWith("nuvio://", ignoreCase = true) ||
-        value.startsWith("stremio://", ignoreCase = true)
+// --- Main-window surfacing -------------------------------------------------
+// Registered once the window exists; forwarded launches, tray-open and the
+// macOS open-URI handler all surface through here so a link clicked while
+// Nuvio is tray-hidden or minimized is not navigated to invisibly.
+@Volatile
+private var surfaceMainWindowAction: (() -> Unit)? = null
+
+@Volatile
+private var surfaceRequestedBeforeWindow = false
+
+private fun surfaceMainWindow() {
+    val action = surfaceMainWindowAction
+    if (action == null) {
+        // Cold start (window not composed yet): it will be visible anyway,
+        // but remember the request so registration brings it to front.
+        surfaceRequestedBeforeWindow = true
+        return
+    }
+    SwingUtilities.invokeLater(action)
+}
+
+private fun registerMainWindowSurface(action: () -> Unit) {
+    surfaceMainWindowAction = action
+    if (surfaceRequestedBeforeWindow) {
+        surfaceRequestedBeforeWindow = false
+        SwingUtilities.invokeLater(action)
+    }
+}

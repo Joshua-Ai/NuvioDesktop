@@ -9,6 +9,16 @@ import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class ControllerForegroundGateTest {
+    @Test
+    fun triggerHysteresisDoesNotChatterNearThreshold() {
+        // Press needs >= 0.55; once held, release only at <= 0.40.
+        assertFalse(DesktopControllerInput.triggerPressed(0.54f, wasHeld = false))
+        assertTrue(DesktopControllerInput.triggerPressed(0.55f, wasHeld = false))
+        assertTrue(DesktopControllerInput.triggerPressed(0.45f, wasHeld = true))
+        assertFalse(DesktopControllerInput.triggerPressed(0.40f, wasHeld = true))
+        assertFalse(DesktopControllerInput.triggerPressed(0.45f, wasHeld = false))
+    }
+
     private val events = mutableListOf<ControllerEvent>()
     private val pad = PadState(dispatch = events::add)
     private val analog = AnalogScrollState(dispatch = events::add)
@@ -379,6 +389,87 @@ class ControllerForegroundGateTest {
                 inputFocusXid = null,
                 activeWindowXid = null,
             ),
+        )
+    }
+
+    @Test
+    fun heldDirectionRepeatsAfterFirstDelayThenAtRepeatInterval() {
+        pad.update(setOf(ControllerDirection.Left), emptySet(), 1_000L)
+        pad.update(setOf(ControllerDirection.Left), emptySet(), 1_319L)
+        assertEquals(
+            listOf<ControllerEvent>(ControllerEvent.Navigate(ControllerDirection.Left, isRepeat = false)),
+            events,
+        )
+        pad.update(setOf(ControllerDirection.Left), emptySet(), 1_320L)
+        pad.update(setOf(ControllerDirection.Left), emptySet(), 1_424L)
+        pad.update(setOf(ControllerDirection.Left), emptySet(), 1_425L)
+        assertEquals(
+            listOf<ControllerEvent>(
+                ControllerEvent.Navigate(ControllerDirection.Left, isRepeat = false),
+                ControllerEvent.Navigate(ControllerDirection.Left, isRepeat = true),
+                ControllerEvent.Navigate(ControllerDirection.Left, isRepeat = true),
+            ),
+            events,
+        )
+        // Release and re-press is a fresh press, not a repeat.
+        pad.update(emptySet(), emptySet(), 1_500L)
+        pad.update(setOf(ControllerDirection.Left), emptySet(), 1_510L)
+        assertEquals(
+            ControllerEvent.Navigate(ControllerDirection.Left, isRepeat = false),
+            events.last(),
+        )
+    }
+
+    @Test
+    fun analogScrollSendsOnChangeRefreshesAndCentersOnce() {
+        analog.update(0f, 0.8f, 1_000L)
+        // Unchanged deflection inside the refresh window is not re-sent.
+        analog.update(0f, 0.8f, 1_010L)
+        analog.update(0f, 0.81f, 1_020L)
+        // Refresh after 50 ms, meaningful change immediately, zero once.
+        analog.update(0f, 0.81f, 1_050L)
+        analog.update(0f, 0.5f, 1_060L)
+        analog.update(0f, 0f, 1_070L)
+        analog.update(0f, 0f, 1_080L)
+        assertEquals(
+            listOf<ControllerEvent>(
+                ControllerEvent.AnalogScroll(0f, 0.8f),
+                ControllerEvent.AnalogScroll(0f, 0.81f),
+                ControllerEvent.AnalogScroll(0f, 0.5f),
+                ControllerEvent.AnalogScroll(0f, 0f),
+            ),
+            events,
+        )
+    }
+
+    @Test
+    fun pollIntervalTiersBackOffWhileIdleAndBackgrounded() {
+        assertEquals(8L, DesktopControllerInput.pollIntervalMs(now = 1_999L, lastActiveAt = 1_000L, appInForeground = true))
+        assertEquals(33L, DesktopControllerInput.pollIntervalMs(now = 2_000L, lastActiveAt = 1_000L, appInForeground = true))
+        assertEquals(33L, DesktopControllerInput.pollIntervalMs(now = 5_999L, lastActiveAt = 1_000L, appInForeground = true))
+        assertEquals(66L, DesktopControllerInput.pollIntervalMs(now = 6_000L, lastActiveAt = 1_000L, appInForeground = true))
+        assertEquals(100L, DesktopControllerInput.pollIntervalMs(now = 1_000L, lastActiveAt = 1_000L, appInForeground = false))
+    }
+
+    @Test
+    fun stickDirectionUsesEnterAndExitDeadzoneHysteresis() {
+        // Below the 0.50 enter threshold nothing fires from rest...
+        assertTrue(DesktopControllerInput.directionsFromAxes(0.49f, 0f).isEmpty())
+        assertEquals(
+            setOf(ControllerDirection.Right),
+            DesktopControllerInput.directionsFromAxes(0.50f, 0f),
+        )
+        // ...but once held, the direction survives down to the 0.32 exit.
+        assertEquals(
+            setOf(ControllerDirection.Right),
+            DesktopControllerInput.directionsFromAxes(0.40f, 0f, active = setOf(ControllerDirection.Right)),
+        )
+        assertTrue(
+            DesktopControllerInput.directionsFromAxes(0.31f, 0f, active = setOf(ControllerDirection.Right)).isEmpty(),
+        )
+        assertEquals(
+            setOf(ControllerDirection.Up),
+            DesktopControllerInput.directionsFromAxes(0f, -0.9f),
         )
     }
 }

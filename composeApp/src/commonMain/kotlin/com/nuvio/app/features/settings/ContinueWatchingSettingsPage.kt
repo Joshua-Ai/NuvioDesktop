@@ -19,6 +19,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -32,6 +34,7 @@ import androidx.compose.ui.unit.dp
 import com.nuvio.app.core.ui.DialogOption
 import com.nuvio.app.core.ui.DialogSurface
 import com.nuvio.app.features.home.components.ContinueWatchingStylePreview
+import com.nuvio.app.features.watchprogress.ContinueWatchingCardDisplayRepository
 import com.nuvio.app.features.watchprogress.ContinueWatchingClickAction
 import com.nuvio.app.features.watchprogress.ContinueWatchingPreferencesRepository
 import com.nuvio.app.features.watchprogress.ContinueWatchingSectionStyle
@@ -47,6 +50,10 @@ import nuvio.composeapp.generated.resources.settings_continue_watching_click_act
 import nuvio.composeapp.generated.resources.settings_continue_watching_click_action_title
 import nuvio.composeapp.generated.resources.settings_continue_watching_resume_prompt_description
 import nuvio.composeapp.generated.resources.settings_continue_watching_resume_prompt_title
+import nuvio.composeapp.generated.resources.settings_continue_watching_card_show_badge_description
+import nuvio.composeapp.generated.resources.settings_continue_watching_card_show_badge_title
+import nuvio.composeapp.generated.resources.settings_continue_watching_card_show_title_description
+import nuvio.composeapp.generated.resources.settings_continue_watching_card_show_title_title
 import nuvio.composeapp.generated.resources.settings_continue_watching_blur_calendar_title
 import nuvio.composeapp.generated.resources.settings_continue_watching_blur_next_up_description
 import nuvio.composeapp.generated.resources.settings_continue_watching_calendar_only_description
@@ -122,6 +129,29 @@ internal fun LazyListScope.continueWatchingSettingsContent(
                 selectedStyle = style,
                 onStyleSelected = ContinueWatchingPreferencesRepository::setStyle,
             )
+            if (style != ContinueWatchingSectionStyle.Wide) {
+                val cardDisplay by ContinueWatchingCardDisplayRepository.uiState.collectAsState()
+                LaunchedEffect(Unit) { ContinueWatchingCardDisplayRepository.ensureLoaded() }
+                SettingsGroup(isTablet = isTablet) {
+                    if (style == ContinueWatchingSectionStyle.Card) {
+                        SettingsSwitchRow(
+                            title = stringResource(Res.string.settings_continue_watching_card_show_title_title),
+                            description = stringResource(Res.string.settings_continue_watching_card_show_title_description),
+                            checked = cardDisplay.showTitle,
+                            isTablet = isTablet,
+                            onCheckedChange = ContinueWatchingCardDisplayRepository::setShowTitle,
+                        )
+                        SettingsGroupDivider(isTablet = isTablet)
+                    }
+                    SettingsSwitchRow(
+                        title = stringResource(Res.string.settings_continue_watching_card_show_badge_title),
+                        description = stringResource(Res.string.settings_continue_watching_card_show_badge_description),
+                        checked = cardDisplay.showStatusBadge,
+                        isTablet = isTablet,
+                        onCheckedChange = ContinueWatchingCardDisplayRepository::setShowStatusBadge,
+                    )
+                }
+            }
         }
     }
     item {

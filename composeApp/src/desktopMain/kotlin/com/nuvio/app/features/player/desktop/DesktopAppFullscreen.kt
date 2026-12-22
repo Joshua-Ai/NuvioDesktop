@@ -265,8 +265,24 @@ internal fun applyMacosComposeFullscreenExit(
 }
 
 internal fun installDesktopAppFullscreenShortcuts(window: Window): () -> Unit {
+    // Held F11 repeats at the OS rate and would flicker fullscreen; AWT has
+    // no repeat flag, so track the press until release (timestamp recovers
+    // from a missed release after a focus change).
+    var fullscreenKeyPressedAtMs: Long? = null
     val dispatcher = KeyEventDispatcher { event ->
+        if (event.id == KeyEvent.KEY_RELEASED && event.keyCode == KeyEvent.VK_F) {
+            fullscreenKeyPressedAtMs = null
+            return@KeyEventDispatcher false
+        }
+        if (event.id == KeyEvent.KEY_RELEASED && event.keyCode == KeyEvent.VK_F11) {
+            fullscreenKeyPressedAtMs = null
+            return@KeyEventDispatcher false
+        }
         if (!event.isDesktopAppFullscreenShortcut()) return@KeyEventDispatcher false
+        val nowMs = System.currentTimeMillis()
+        val previousMs = fullscreenKeyPressedAtMs
+        fullscreenKeyPressedAtMs = nowMs
+        if (previousMs != null && nowMs - previousMs < 1_000L) return@KeyEventDispatcher true
         toggleDesktopAppFullscreen(window)
         true
     }

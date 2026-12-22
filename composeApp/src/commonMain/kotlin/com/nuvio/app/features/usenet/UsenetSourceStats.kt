@@ -21,6 +21,8 @@ internal interface UsenetStatsStorage {
     fun save(value: String)
     /** Removes the saved counts at once; the chosen period and content stay. */
     fun clear()
+    /** Account reset: counts and chosen filters go. */
+    fun clearAll() { clear() }
     fun loadPreference(name: String): String?
     fun savePreference(name: String, value: String)
     /** Changes when the stored counts are cleared from outside, so a loaded copy is dropped. */
@@ -318,6 +320,40 @@ internal class UsenetSourceStats(
         if (contentState.value == content) return
         contentState.value = content
         storage.savePreference(CONTENT, content.name)
+        changes.value += 1
+    }
+
+    /**
+     * Drops the memory-only credential-bearing maps (key-bearing NZB URLs,
+     * provider server URLs/accounts) without touching counts. Called on
+     * profile deletion; [wipe] covers account reset.
+     */
+    fun forgetCredentials(): Unit = synchronized(lock) {
+        attributions.clear()
+        providerIds.clear()
+        accountIds.clear()
+    }
+
+    /**
+     * Account wipe: counts, filters and the credential-bearing maps go, with
+     * the storage clear queued on the writer after any save already queued,
+     * so a pre-wipe snapshot cannot land afterwards and resurrect the stats
+     * (debrid-final2 U1/U2). Clearing storage synchronously here would race
+     * that queue.
+     */
+    fun wipe(): Unit = synchronized(lock) {
+        // Keep the (now empty) records loaded, pinned to the pre-clear
+        // generation: nulling them would let a read landing before the
+        // queued clear reload the pre-wipe counts from storage and a
+        // later save resurrect them (U2). When the clear runs it bumps
+        // the generation and the next read reloads the empty store.
+        loaded = Records(mutableMapOf(), mutableMapOf())
+        loadedGeneration = storage.generation
+        dirty = false
+        attributions.clear()
+        providerIds.clear()
+        accountIds.clear()
+        background { storage.clearAll() }
         changes.value += 1
     }
 

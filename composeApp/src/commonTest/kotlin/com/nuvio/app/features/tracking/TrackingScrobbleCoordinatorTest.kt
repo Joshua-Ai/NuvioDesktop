@@ -55,9 +55,54 @@ class TrackingScrobbleCoordinatorTest {
         assertEquals(0, simkl.callCount)
     }
 
+    @Test
+    fun `sessionless scrobble reaches only providers that accept it`() = runBlocking {
+        val trakt = FakeScrobbler(TrackingProviderId.TRAKT)
+        val simkl = FakeScrobbler(
+            providerId = TrackingProviderId.SIMKL,
+            acceptsSessionlessScrobbles = true,
+        )
+        val media = TrackingMediaReference(
+            kind = TrackingMediaKind.MOVIE,
+            ids = TrackingExternalIds(imdb = "tt0111161"),
+        )
+
+        dispatchTrackingScrobble(
+            scrobblers = listOf(trakt, simkl),
+            profileId = 2,
+            action = TrackingScrobbleAction.STOP,
+            event = TrackingScrobbleEvent(
+                media = media,
+                progressPercent = 92.0,
+                sessionless = true,
+                hasPlaybackSession = false,
+                startProgressPercent = 85.0,
+                playbackId = 7L,
+            ),
+        )
+        assertEquals(0, trakt.callCount)
+        assertEquals(1, simkl.callCount)
+
+        // The same stop with a session behind it reaches everyone.
+        dispatchTrackingScrobble(
+            scrobblers = listOf(trakt, simkl),
+            profileId = 2,
+            action = TrackingScrobbleAction.STOP,
+            event = TrackingScrobbleEvent(
+                media = media,
+                progressPercent = 92.0,
+                hasPlaybackSession = true,
+                playbackId = 7L,
+            ),
+        )
+        assertEquals(1, trakt.callCount)
+        assertEquals(2, simkl.callCount)
+    }
+
     private class FakeScrobbler(
         override val providerId: TrackingProviderId,
         override val seekScrobblePolicy: TrackingSeekScrobblePolicy = TrackingSeekScrobblePolicy.NONE,
+        override val acceptsSessionlessScrobbles: Boolean = false,
         private val failure: Throwable? = null,
     ) : TrackingScrobbler {
         var callCount: Int = 0

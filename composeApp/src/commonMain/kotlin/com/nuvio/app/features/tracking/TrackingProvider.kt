@@ -19,7 +19,10 @@ enum class TrackingProviderId(
 ) {
     TRAKT("trakt", "Trakt"),
     SIMKL("simkl", "Simkl"),
-    MDBLIST("mdblist", "MDBList");
+    MDBLIST("mdblist", "MDBList"),
+    ANILIST("anilist", "AniList"),
+    WETRAKR("wetrakr", "WeTrakr"),
+    PUBLICMETADB("publicmetadb", "PublicMetaDB");
 
     companion object {
         fun fromStorage(value: String?): TrackingProviderId? =
@@ -200,6 +203,9 @@ object TrackingProviderRegistry {
     fun ratingProviders(): List<TrackingRatingProvider> = synchronized(lock) {
         ratingProviders.values.toList()
     }
+
+    fun connectedRatingProviders(): List<TrackingRatingProvider> =
+        connectedPorts(ratingProviders, TrackingCapability.RATINGS)
 
     fun connectedListWriters(): List<TrackingListWriter> =
         connectedPorts(listWriters, TrackingCapability.LIBRARY_WRITE)

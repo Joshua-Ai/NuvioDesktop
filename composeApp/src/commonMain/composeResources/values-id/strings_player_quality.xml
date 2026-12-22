@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="player_quality_current">Kualitas saat ini</string>
+    <string name="player_quality_currently_playing">Sedang diputar</string>
+    <string name="player_quality_no_variants_stream">Stream ini tidak menyediakan varian kualitas yang dapat dipilih.</string>
+    <string name="player_quality_no_variants_channel">Saluran ini tidak menyediakan varian kualitas yang dapat dipilih.</string>
+    <string name="player_quality_auto">Otomatis</string>
+    <string name="player_quality_auto_with_label">Otomatis (%1$s)</string>
+    <string name="player_quality_recommended_compatible">Kualitas kompatibel yang disarankan</string>
+    <string name="player_quality_recommended_with_label">Disarankan: %1$s</string>
+    <string name="player_quality_recommended_for_device">Disarankan untuk perangkat ini</string>
+    <string name="player_quality_selected">Dipilih</string>
+    <string name="player_quality_inspect_failed">Tidak dapat memeriksa varian kualitas HLS.</string>
+    <string name="player_quality_prepare_failed">Tidak dapat menyiapkan varian kualitas HLS.</string>
+</resources>

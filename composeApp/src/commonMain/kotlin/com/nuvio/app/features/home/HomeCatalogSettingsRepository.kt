@@ -44,6 +44,9 @@ data class HomeCatalogSettingsItem(
 
 data class HomeCatalogSettingsUiState(
     val heroEnabled: Boolean = true,
+    val heroStyle: HomeHeroStyle = HomeHeroStyle.FULL_BLEED,
+    val heroTrailerStartDelaySeconds: Int = HomeCatalogSettingsRepository.DEFAULT_HERO_TRAILER_START_DELAY_SECONDS,
+    val heroTrailerStartUnmuted: Boolean = false,
     val showCatalogType: Boolean = true,
     val hideUnreleasedContent: Boolean = false,
     val followAddonsOrder: Boolean = false,
@@ -52,6 +55,12 @@ data class HomeCatalogSettingsUiState(
     val signature: String
         get() = buildString {
             append(heroEnabled)
+            append('|')
+            append(heroStyle.storageValue)
+            append('|')
+            append(heroTrailerStartDelaySeconds)
+            append('|')
+            append(heroTrailerStartUnmuted)
             append('|')
             append(showCatalogType)
             append('|')
@@ -67,6 +76,23 @@ data class HomeCatalogSettingsUiState(
         }
 }
 
+/**
+ * Full-bleed keeps the original edge-to-edge hero. Card renders the artwork
+ * inside a rounded card inset from the screen edges (Enhanced).
+ */
+enum class HomeHeroStyle(
+    val storageValue: String,
+) {
+    FULL_BLEED("full_bleed"),
+    CARD("card"),
+    ;
+
+    companion object {
+        fun fromStorageValue(value: String?): HomeHeroStyle =
+            entries.firstOrNull { it.storageValue == value } ?: FULL_BLEED
+    }
+}
+
 internal data class HomeCatalogPreference(
     val customTitle: String,
     val enabled: Boolean,
@@ -76,6 +102,7 @@ internal data class HomeCatalogPreference(
 
 internal data class HomeCatalogSettingsSnapshot(
     val heroEnabled: Boolean,
+    val heroStyle: HomeHeroStyle = HomeHeroStyle.FULL_BLEED,
     val showCatalogType: Boolean,
     val hideUnreleasedContent: Boolean,
     val preferences: Map<String, HomeCatalogPreference>,
@@ -93,6 +120,9 @@ private data class StoredHomeCatalogPreference(
 @Serializable
 private data class StoredHomeCatalogSettingsPayload(
     val heroEnabled: Boolean = true,
+    val heroStyle: String = HomeHeroStyle.FULL_BLEED.storageValue,
+    val heroTrailerStartDelaySeconds: Int = HomeCatalogSettingsRepository.DEFAULT_HERO_TRAILER_START_DELAY_SECONDS,
+    val heroTrailerStartUnmuted: Boolean = false,
     val showCatalogType: Boolean = true,
     val hideUnreleasedContent: Boolean = false,
     val followAddonsOrder: Boolean = false,
@@ -101,6 +131,13 @@ private data class StoredHomeCatalogSettingsPayload(
 
 object HomeCatalogSettingsRepository {
     const val HERO_SOURCE_SELECTION_LIMIT = 2
+
+    /** Bounds for the "start hero trailer after N seconds" preference. */
+    const val MIN_HERO_TRAILER_START_DELAY_SECONDS = 0
+    const val MAX_HERO_TRAILER_START_DELAY_SECONDS = 10
+
+    /** Enhanced default: instant (0). Users can still set a delay up to the max. */
+    const val DEFAULT_HERO_TRAILER_START_DELAY_SECONDS = 0
 
     private val json = Json {
         ignoreUnknownKeys = true
@@ -112,6 +149,7 @@ object HomeCatalogSettingsRepository {
 
     private val emptySnapshot = HomeCatalogSettingsSnapshot(
         heroEnabled = true,
+        heroStyle = HomeHeroStyle.FULL_BLEED,
         showCatalogType = true,
         hideUnreleasedContent = false,
         preferences = emptyMap(),
@@ -131,6 +169,9 @@ object HomeCatalogSettingsRepository {
             preferencesRef.value = value
         }
     private var heroEnabled = true
+    private var heroStyle = HomeHeroStyle.FULL_BLEED
+    private var heroTrailerStartDelaySeconds = DEFAULT_HERO_TRAILER_START_DELAY_SECONDS
+    private var heroTrailerStartUnmuted = false
     private var showCatalogType = true
     private var hideUnreleasedContent = false
     private var followAddonsOrder = false
@@ -139,6 +180,9 @@ object HomeCatalogSettingsRepository {
         hasLoaded = false
         preferences = emptyMap()
         heroEnabled = true
+        heroStyle = HomeHeroStyle.FULL_BLEED
+        heroTrailerStartDelaySeconds = DEFAULT_HERO_TRAILER_START_DELAY_SECONDS
+        heroTrailerStartUnmuted = false
         showCatalogType = true
         hideUnreleasedContent = false
         followAddonsOrder = false
@@ -159,6 +203,9 @@ object HomeCatalogSettingsRepository {
         lastCollectionSync = null
         preferences = emptyMap()
         heroEnabled = true
+        heroStyle = HomeHeroStyle.FULL_BLEED
+        heroTrailerStartDelaySeconds = DEFAULT_HERO_TRAILER_START_DELAY_SECONDS
+        heroTrailerStartUnmuted = false
         showCatalogType = true
         hideUnreleasedContent = false
         followAddonsOrder = false
@@ -243,6 +290,40 @@ object HomeCatalogSettingsRepository {
         HomeRepository.applyCurrentSettings()
     }
 
+    internal fun setHeroStyle(style: HomeHeroStyle) {
+        ensureLoaded()
+        if (heroStyle == style) return
+        heroStyle = style
+        publish()
+        persist()
+        HomeRepository.applyCurrentSettings()
+        HomeCatalogSettingsSyncService.triggerPush()
+    }
+
+    fun setHeroTrailerStartUnmuted(enabled: Boolean) {
+        ensureLoaded()
+        if (heroTrailerStartUnmuted == enabled) return
+        heroTrailerStartUnmuted = enabled
+        publish()
+        persist()
+    }
+
+    /**
+     * How long the hero waits, after an item becomes the active page, before its trailer starts.
+     * Clamped to [MIN_HERO_TRAILER_START_DELAY_SECONDS]..[MAX_HERO_TRAILER_START_DELAY_SECONDS].
+     */
+    fun setHeroTrailerStartDelaySeconds(seconds: Int) {
+        ensureLoaded()
+        val clamped = seconds.coerceIn(
+            MIN_HERO_TRAILER_START_DELAY_SECONDS,
+            MAX_HERO_TRAILER_START_DELAY_SECONDS,
+        )
+        if (heroTrailerStartDelaySeconds == clamped) return
+        heroTrailerStartDelaySeconds = clamped
+        publish()
+        persist()
+    }
+
     fun setShowCatalogType(enabled: Boolean) {
         ensureLoaded()
         if (showCatalogType == enabled) return
@@ -299,6 +380,9 @@ object HomeCatalogSettingsRepository {
     fun resetToDefaults() {
         ensureLoaded()
         heroEnabled = true
+        heroStyle = HomeHeroStyle.FULL_BLEED
+        heroTrailerStartDelaySeconds = DEFAULT_HERO_TRAILER_START_DELAY_SECONDS
+        heroTrailerStartUnmuted = false
         showCatalogType = true
         hideUnreleasedContent = false
         followAddonsOrder = false
@@ -374,6 +458,12 @@ object HomeCatalogSettingsRepository {
         if (parsedPayload != null) {
             lastPersistedPayload = payload
             heroEnabled = parsedPayload.heroEnabled
+            heroStyle = HomeHeroStyle.fromStorageValue(parsedPayload.heroStyle)
+            heroTrailerStartDelaySeconds = parsedPayload.heroTrailerStartDelaySeconds.coerceIn(
+                MIN_HERO_TRAILER_START_DELAY_SECONDS,
+                MAX_HERO_TRAILER_START_DELAY_SECONDS,
+            )
+            heroTrailerStartUnmuted = parsedPayload.heroTrailerStartUnmuted
             showCatalogType = parsedPayload.showCatalogType
             hideUnreleasedContent = parsedPayload.hideUnreleasedContent
             followAddonsOrder = parsedPayload.followAddonsOrder
@@ -442,6 +532,7 @@ object HomeCatalogSettingsRepository {
         val effectiveOrder = effectiveOrderIndex()
         snapshotRef.value = HomeCatalogSettingsSnapshot(
             heroEnabled = heroEnabled,
+            heroStyle = heroStyle,
             showCatalogType = showCatalogType,
             hideUnreleasedContent = hideUnreleasedContent,
             preferences = preferences.mapValues { (key, value) ->
@@ -490,6 +581,9 @@ object HomeCatalogSettingsRepository {
 
         val nextState = HomeCatalogSettingsUiState(
             heroEnabled = heroEnabled,
+            heroStyle = heroStyle,
+            heroTrailerStartDelaySeconds = heroTrailerStartDelaySeconds,
+            heroTrailerStartUnmuted = heroTrailerStartUnmuted,
             showCatalogType = showCatalogType,
             hideUnreleasedContent = hideUnreleasedContent,
             followAddonsOrder = followAddonsOrder,
@@ -502,6 +596,9 @@ object HomeCatalogSettingsRepository {
         val payload = json.encodeToString(
             StoredHomeCatalogSettingsPayload(
                 heroEnabled = heroEnabled,
+                heroStyle = heroStyle.storageValue,
+                heroTrailerStartDelaySeconds = heroTrailerStartDelaySeconds,
+                heroTrailerStartUnmuted = heroTrailerStartUnmuted,
                 showCatalogType = showCatalogType,
                 hideUnreleasedContent = hideUnreleasedContent,
                 followAddonsOrder = followAddonsOrder,
@@ -606,6 +703,7 @@ object HomeCatalogSettingsRepository {
             }
         }
         return SyncHomeCatalogPayload(
+            heroStyle = heroStyle.storageValue,
             showCatalogType = showCatalogType,
             hideUnreleasedContent = hideUnreleasedContent,
             items = items,
@@ -614,6 +712,7 @@ object HomeCatalogSettingsRepository {
 
     fun applyFromRemote(payload: SyncHomeCatalogPayload) {
         ensureLoaded()
+        heroStyle = HomeHeroStyle.fromStorageValue(payload.heroStyle)
         showCatalogType = payload.showCatalogType
         hideUnreleasedContent = payload.hideUnreleasedContent
         if (payload.items.isNotEmpty()) {

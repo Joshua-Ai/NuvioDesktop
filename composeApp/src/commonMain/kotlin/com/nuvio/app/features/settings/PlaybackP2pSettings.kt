@@ -11,6 +11,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.nuvio.app.isDesktop
 import com.nuvio.app.features.p2p.P2pConsentDialog
 import com.nuvio.app.features.p2p.P2pCacheClearResult
 import com.nuvio.app.features.p2p.P2pCacheSize
@@ -56,6 +57,25 @@ internal fun PlaybackP2pSettings(
                             P2pSettingsRepository.setP2pEnabled(enabled)
                         }
                     },
+                )
+                SettingsGroupDivider(isTablet = isTablet)
+                // Surfaces the long-existing enableUpload preference, which
+                // previously had no UI: upload was forced on (and, on
+                // desktop, unlimited). Desktop copy states the cap that
+                // DesktopEngineConfig enforces; mobile engines do not cap
+                // yet, so they get the generic wording.
+                SettingsSwitchRow(
+                    title = stringResource(Res.string.settings_p2p_upload_title),
+                    description = stringResource(
+                        if (isDesktop) {
+                            Res.string.settings_p2p_upload_subtitle_desktop
+                        } else {
+                            Res.string.settings_p2p_upload_subtitle
+                        },
+                    ),
+                    checked = p2pSettings.enableUpload,
+                    isTablet = isTablet,
+                    onCheckedChange = P2pSettingsRepository::setEnableUpload,
                 )
                 SettingsGroupDivider(isTablet = isTablet)
                 SettingsSwitchRow(

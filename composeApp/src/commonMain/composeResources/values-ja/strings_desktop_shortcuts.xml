@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="desktop_shortcut_help_title">キーボードショートカット</string>
+    <string name="desktop_shortcut_section_anywhere">どこでも</string>
+    <string name="desktop_shortcut_section_browsing">ブラウジング</string>
+    <string name="desktop_shortcut_action_help">キーボードショートカット（このヘルプ）</string>
+    <string name="desktop_shortcut_action_back_close">戻る / パネルを閉じる</string>
+    <string name="desktop_shortcut_action_fullscreen">フルスクリーンの切り替え</string>
+    <string name="desktop_shortcut_action_fullscreen_macos">フルスクリーンの切り替え（macOSの組み合わせ、すべてのOSで動作）</string>
+    <string name="desktop_shortcut_action_move_focus">フォーカスを移動</string>
+    <string name="desktop_shortcut_action_open_focused">フォーカス項目を開く / 有効化</string>
+    <string name="desktop_shortcut_action_search">検索（macOSではCmd）</string>
+    <string name="desktop_shortcut_action_toggle_navigation">ナビゲーションの切り替え（macOSではCmd）</string>
+    <string name="desktop_shortcut_action_next_previous_tab">次の / 前のタブ</string>
+    <string name="desktop_shortcut_action_options_focused">フォーカス項目のオプション</string>
+    <string name="desktop_shortcut_action_play_pause">再生 / 一時停止（オーバーレイでSpaceを長押しすると速度ブースト）</string>
+    <string name="desktop_shortcut_action_skip_intro_or_play_pause">プロンプトが表示されているときはイントロ/あらすじをスキップ、それ以外は再生 / 一時停止</string>
+    <string name="desktop_shortcut_action_seek_skip">設定したスキップ秒数だけシーク</string>
+    <string name="desktop_shortcut_action_fine_seek">1秒の細かいシーク</string>
+    <string name="desktop_shortcut_action_mute">ミュート / ミュート解除</string>
+    <string name="desktop_shortcut_action_mini_player">ミニプレーヤー（ピクチャーインピクチャー）</string>
+    <string name="desktop_shortcut_action_audio_tracks">オーディオトラック</string>
+    <string name="desktop_shortcut_action_next_audio_track">次のオーディオトラック</string>
+    <string name="desktop_shortcut_action_toggle_subtitles">字幕の表示 / 非表示</string>
+    <string name="desktop_shortcut_action_subtitle_delay">字幕の遅延を早める / 遅らせる（100 ms）</string>
+    <string name="desktop_shortcut_action_subtitle_opacity_toggle">字幕の不透明度を下げる / 戻す</string>
+    <string name="desktop_shortcut_action_subtitle_opacity_down">字幕の不透明度を10%下げる</string>
+    <string name="desktop_shortcut_action_live_channels">ライブチャンネル（Live TV以外のソース）</string>
+    <string name="desktop_shortcut_action_quality">画質（Live TVのライブチャンネル）</string>
+    <string name="desktop_shortcut_action_next_previous_channel">次の / 前のライブチャンネル</string>
+    <string name="desktop_shortcut_action_next_episode">次のエピソード</string>
+    <string name="desktop_shortcut_action_speed_step">速度を下げる / 上げる</string>
+    <string name="desktop_shortcut_action_speed_reset">速度を1xにリセット</string>
+</resources>

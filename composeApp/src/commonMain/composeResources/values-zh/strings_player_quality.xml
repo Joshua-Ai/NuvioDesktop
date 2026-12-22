@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="player_quality_current">当前画质</string>
+    <string name="player_quality_currently_playing">正在播放</string>
+    <string name="player_quality_no_variants_stream">此流不提供可选的画质变体。</string>
+    <string name="player_quality_no_variants_channel">此频道不提供可选的画质变体。</string>
+    <string name="player_quality_auto">自动</string>
+    <string name="player_quality_auto_with_label">自动（%1$s）</string>
+    <string name="player_quality_recommended_compatible">推荐的兼容画质</string>
+    <string name="player_quality_recommended_with_label">推荐：%1$s</string>
+    <string name="player_quality_recommended_for_device">为此设备推荐</string>
+    <string name="player_quality_selected">已选择</string>
+    <string name="player_quality_inspect_failed">无法检查 HLS 画质变体。</string>
+    <string name="player_quality_prepare_failed">无法准备 HLS 画质变体。</string>
+</resources>

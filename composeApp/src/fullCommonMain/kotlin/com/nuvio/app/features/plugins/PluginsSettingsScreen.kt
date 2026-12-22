@@ -1,12 +1,15 @@
 package com.nuvio.app.features.plugins
 
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Delete
@@ -34,12 +37,14 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.nuvio.app.core.ui.Chip
 import com.nuvio.app.core.ui.NuvioIconActionButton
 import com.nuvio.app.core.ui.NuvioInfoBadge
 import com.nuvio.app.core.ui.NuvioInputField
 import com.nuvio.app.core.ui.NuvioPrimaryButton
 import com.nuvio.app.core.ui.NuvioSectionLabel
 import com.nuvio.app.core.ui.NuvioSurfaceCard
+import com.nuvio.app.core.ui.PlatformBackHandler
 import com.nuvio.app.features.plugins.runtime.PluginRuntime
 import kotlinx.coroutines.launch
 import nuvio.composeapp.generated.resources.Res
@@ -53,6 +58,7 @@ import nuvio.composeapp.generated.resources.plugins_button_installing
 import nuvio.composeapp.generated.resources.plugins_button_test_provider
 import nuvio.composeapp.generated.resources.plugins_button_testing
 import nuvio.composeapp.generated.resources.plugins_cd_delete_repo
+import nuvio.composeapp.generated.resources.plugins_cd_provider_settings
 import nuvio.composeapp.generated.resources.plugins_cd_refresh_repo
 import nuvio.composeapp.generated.resources.plugins_empty_providers
 import nuvio.composeapp.generated.resources.plugins_empty_repos_subtitle
@@ -63,6 +69,9 @@ import nuvio.composeapp.generated.resources.plugins_error_enter_repo_url
 import nuvio.composeapp.generated.resources.plugins_group_by_repo_desc
 import nuvio.composeapp.generated.resources.plugins_group_by_repo_title
 import nuvio.composeapp.generated.resources.plugins_input_manifest_placeholder
+import nuvio.composeapp.generated.resources.plugins_scraper_concurrency_desc
+import nuvio.composeapp.generated.resources.plugins_scraper_concurrency_title
+import nuvio.composeapp.generated.resources.plugins_scraper_concurrency_unlimited
 import nuvio.composeapp.generated.resources.plugins_message_installed
 import nuvio.composeapp.generated.resources.plugins_provider_disabled_by_repo
 import nuvio.composeapp.generated.resources.plugins_provider_no_description
@@ -72,6 +81,8 @@ import nuvio.composeapp.generated.resources.plugins_repo_version
 import nuvio.composeapp.generated.resources.plugins_section_add_repo
 import nuvio.composeapp.generated.resources.plugins_section_installed_repos
 import nuvio.composeapp.generated.resources.plugins_section_overview
+import nuvio.composeapp.generated.resources.plugin_test_open_desc
+import nuvio.composeapp.generated.resources.plugin_test_title
 import nuvio.composeapp.generated.resources.plugins_section_providers
 import nuvio.composeapp.generated.resources.plugins_test_error_title
 import nuvio.composeapp.generated.resources.plugins_test_failed
@@ -87,6 +98,8 @@ fun PluginsSettingsPageContent(
     }
 
     val uiState by PluginRepository.uiState.collectAsStateWithLifecycle()
+    val scraperConcurrency by PluginScrapingSettings.concurrencyState.collectAsStateWithLifecycle()
+    val unlimitedLabel = stringResource(Res.string.plugins_scraper_concurrency_unlimited)
     val coroutineScope = rememberCoroutineScope()
 
     var repositoryUrl by rememberSaveable { mutableStateOf("") }
@@ -95,6 +108,9 @@ fun PluginsSettingsPageContent(
 
     var testingScraperId by remember { mutableStateOf<String?>(null) }
     val testResults = remember { mutableStateMapOf<String, List<PluginRuntimeResult>>() }
+
+    var showProviderTest by rememberSaveable { mutableStateOf(false) }
+    var providerTestScraperId by rememberSaveable { mutableStateOf<String?>(null) }
 
     var configuringScraper by remember { mutableStateOf<PluginScraper?>(null) }
     var configuringLayout by remember { mutableStateOf<String?>(null) }
@@ -119,6 +135,23 @@ fun PluginsSettingsPageContent(
     val testErrorTitle = stringResource(Res.string.plugins_test_error_title)
     val installedTemplate = stringResource(Res.string.plugins_message_installed)
     val enterRepoUrlError = stringResource(Res.string.plugins_error_enter_repo_url)
+
+    // Esc / controller-B must return to the plugins list, not fall
+    // through to the Settings/global back handler (swarm3 nav C2).
+    PlatformBackHandler(enabled = showProviderTest) { showProviderTest = false }
+
+    if (showProviderTest) {
+        // Desktop adaptation of Enhanced's separate route: the test page
+        // replaces the settings list in place (bounded height so its own
+        // list scrolls inside the settings column), Back returns here.
+        Box(modifier = modifier.fillMaxWidth().height(760.dp)) {
+            PluginProviderTestPage(
+                onBack = { showProviderTest = false },
+                initialScraperId = providerTestScraperId,
+            )
+        }
+        return
+    }
 
     Column(
         modifier = modifier,
@@ -193,6 +226,39 @@ fun PluginsSettingsPageContent(
                     checked = uiState.groupStreamsByRepository,
                     onCheckedChange = { PluginRepository.setGroupStreamsByRepository(it) },
                 )
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            Spacer(modifier = Modifier.height(12.dp))
+
+            Text(
+                text = stringResource(Res.string.plugins_scraper_concurrency_title),
+                style = MaterialTheme.typography.bodyLarge,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            Spacer(modifier = Modifier.height(2.dp))
+            Text(
+                text = stringResource(Res.string.plugins_scraper_concurrency_desc),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(modifier = Modifier.height(10.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                PluginScrapingSettings.concurrencyOptions.forEach { option ->
+                    Chip(
+                        label = if (option == PluginScrapingSettings.UNLIMITED) {
+                            unlimitedLabel
+                        } else {
+                            option.toString()
+                        },
+                        selected = scraperConcurrency == option,
+                        onClick = { PluginScrapingSettings.setConcurrency(option) },
+                    )
+                }
             }
         }
 
@@ -332,6 +398,23 @@ fun PluginsSettingsPageContent(
         }
 
         NuvioSectionLabel(stringResource(Res.string.plugins_section_providers))
+        if (sortedScrapers.isNotEmpty()) {
+            NuvioSurfaceCard {
+                Text(
+                    text = stringResource(Res.string.plugin_test_open_desc),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(modifier = Modifier.height(12.dp))
+                NuvioPrimaryButton(
+                    text = stringResource(Res.string.plugin_test_title),
+                    onClick = {
+                        providerTestScraperId = null
+                        showProviderTest = true
+                    },
+                )
+            }
+        }
         if (sortedScrapers.isEmpty()) {
             NuvioSurfaceCard {
                 Text(
@@ -403,7 +486,7 @@ fun PluginsSettingsPageContent(
                                 }) {
                                     Icon(
                                         imageVector = Icons.Rounded.Settings,
-                                        contentDescription = "Provider settings",
+                                        contentDescription = stringResource(Res.string.plugins_cd_provider_settings),
                                         tint = MaterialTheme.colorScheme.primary,
                                     )
                                 }

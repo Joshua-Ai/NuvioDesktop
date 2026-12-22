@@ -432,6 +432,9 @@ fun SidebarProfileSwitcherStack(
                     verifyPin = { pin ->
                         ProfileRepository.verifyPin(profile.profileIndex, pin)
                     },
+                    onRecoverWithPassword = { password ->
+                        ProfileRepository.clearPinWithPassword(profile.profileIndex, password)
+                    },
                 )
             }
         }
@@ -557,8 +560,10 @@ private fun SidebarCompactPinEntry(
     onVerified: () -> Unit,
     onCancel: () -> Unit,
     verifyPin: suspend (String) -> PinVerifyResult,
+    onRecoverWithPassword: (suspend (String) -> PinVerifyResult)? = null,
 ) {
     val tokens = MaterialTheme.nuvio
+    var showRecovery by remember(profileName) { mutableStateOf(false) }
     var pin by remember(profileName) { mutableStateOf("") }
     var error by remember(profileName) { mutableStateOf<String?>(null) }
     var isVerifying by remember(profileName) { mutableStateOf(false) }
@@ -601,6 +606,16 @@ private fun SidebarCompactPinEntry(
 
     LaunchedEffect(profileName) {
         focusRequester.requestFocus()
+    }
+
+    if (showRecovery && onRecoverWithPassword != null) {
+        ForgotPinPasswordForm(
+            profileName = profileName,
+            onRecover = onRecoverWithPassword,
+            onRecovered = onVerified,
+            onCancel = { showRecovery = false },
+        )
+        return
     }
 
     Column(
@@ -708,6 +723,20 @@ private fun SidebarCompactPinEntry(
             onDigit = ::submitDigit,
             onBackspace = ::deleteDigit,
         )
+
+        if (onRecoverWithPassword != null) {
+            Spacer(modifier = Modifier.height(8.dp))
+            Text(
+                text = stringResource(Res.string.pin_forgot),
+                style = MaterialTheme.typography.labelMedium,
+                color = tokens.colors.accent,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier
+                    .clip(tokens.shapes.compactCard)
+                    .clickable(enabled = !isVerifying) { showRecovery = true }
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
+            )
+        }
     }
 }
 
@@ -973,6 +1002,9 @@ fun NativeProfileSwitcherPopup(
                                         onCancel = { pinProfile = null },
                                         verifyPin = { pin ->
                                             ProfileRepository.verifyPin(profile.profileIndex, pin)
+                                        },
+                                        onRecoverWithPassword = { password ->
+                                            ProfileRepository.clearPinWithPassword(profile.profileIndex, password)
                                         },
                                     )
                                 }

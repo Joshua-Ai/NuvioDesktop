@@ -63,25 +63,26 @@ internal fun PlaybackAudioSettings(
                     onClick = { showSecondaryAudioDialog = true },
                 )
                 if (!isIos) {
-                    if (!isDesktop) {
-                        SettingsGroupDivider(isTablet = isTablet)
-                        // The night mode processor sits in ExoPlayer's audio sink.
-                        SettingsNavigationRow(
-                            title = stringResource(Res.string.settings_playback_night_mode),
-                            description = stringResource(Res.string.settings_playback_night_mode_description),
-                            enabled = !settings.externalPlayerEnabled &&
-                                settings.androidPlaybackEngine != AndroidPlaybackEngine.Libmpv,
-                            isTablet = isTablet,
-                            trailingContent = {
-                                Text(
-                                    text = nightModeLabel(settings.nightMode),
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.nuvio.colors.textSecondary,
-                                )
-                            },
-                            onClick = { showNightModeDialog = true },
-                        )
-                    }
+                    SettingsGroupDivider(isTablet = isTablet)
+                    // Android: ExoPlayer audio sink. Desktop: mpv `af`
+                    // chain (NativePlayerController.supportsNightMode).
+                    // Android libmpv has neither.
+                    SettingsNavigationRow(
+                        title = stringResource(Res.string.settings_playback_night_mode),
+                        description = stringResource(Res.string.settings_playback_night_mode_description),
+                        enabled = !settings.externalPlayerEnabled &&
+                            (isDesktop ||
+                                settings.androidPlaybackEngine != AndroidPlaybackEngine.Libmpv),
+                        isTablet = isTablet,
+                        trailingContent = {
+                            Text(
+                                text = nightModeLabel(settings.nightMode),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.nuvio.colors.textSecondary,
+                            )
+                        },
+                        onClick = { showNightModeDialog = true },
+                    )
                     SettingsGroupDivider(isTablet = isTablet)
                     SettingsSwitchRow(
                         title = stringResource(Res.string.settings_playback_remember_audio_delay),
@@ -91,15 +92,30 @@ internal fun PlaybackAudioSettings(
                         isTablet = isTablet,
                         onCheckedChange = PlayerSettingsRepository::setRememberAudioDelayPerDevice,
                     )
+                    SettingsGroupDivider(isTablet = isTablet)
+                    SettingsSwitchRow(
+                        title = stringResource(Res.string.settings_playback_audio_passthrough),
+                        description = stringResource(Res.string.settings_playback_audio_passthrough_description),
+                        checked = settings.androidAudioPassthroughEnabled,
+                        // Desktop mpv (audio-spdif) and Android ExoPlayer support it; libmpv Android does not.
+                        enabled = !settings.externalPlayerEnabled &&
+                            (isDesktop || settings.androidPlaybackEngine != AndroidPlaybackEngine.Libmpv),
+                        isTablet = isTablet,
+                        onCheckedChange = PlayerSettingsRepository::setAndroidAudioPassthroughEnabled,
+                    )
                 }
             }
         }
 
         if (!isIos) {
-            // The downmix runs in the app's FFmpeg decoder, which ExoPlayer only prefers with that decoder priority.
+            // Android: the downmix runs in the app's FFmpeg decoder, which
+            // ExoPlayer only prefers with that decoder priority. Desktop
+            // mpv downmixes itself, with no decoder gate (that priority
+            // value would disable hardware video decode there).
             val downmixAvailable = !settings.externalPlayerEnabled &&
-                settings.androidPlaybackEngine != AndroidPlaybackEngine.Libmpv &&
-                settings.decoderPriority == 2
+                (isDesktop ||
+                    (settings.androidPlaybackEngine != AndroidPlaybackEngine.Libmpv &&
+                        settings.decoderPriority == 2))
             SettingsSection(
                 title = stringResource(Res.string.settings_playback_downmix_section),
                 isTablet = isTablet,
@@ -107,7 +123,13 @@ internal fun PlaybackAudioSettings(
                 SettingsGroup(isTablet = isTablet) {
                     SettingsSwitchRow(
                         title = stringResource(Res.string.settings_playback_downmix),
-                        description = stringResource(Res.string.settings_playback_downmix_description),
+                        description = stringResource(
+                            if (isDesktop) {
+                                Res.string.settings_playback_downmix_description_desktop
+                            } else {
+                                Res.string.settings_playback_downmix_description
+                            },
+                        ),
                         checked = settings.effectiveDownmixEnabled,
                         enabled = downmixAvailable,
                         isTablet = isTablet,

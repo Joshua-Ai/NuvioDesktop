@@ -6,7 +6,7 @@ import com.nuvio.app.features.profiles.MAX_PROFILES
 
 internal actual object PlatformMdbListAuthPersistence : MdbListAuthPersistence {
     private const val payloadKey = "mdblist_auth_payload"
-    private val store = DesktopStorage.store("nuvio_mdblist_auth")
+    private val store = DesktopStorage.secureStore("nuvio_mdblist_auth")
 
     actual override fun read(profileId: Int): String? =
         store.getString(ProfileScopedKey.of(payloadKey, profileId))

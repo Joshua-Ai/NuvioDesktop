@@ -11,4 +11,8 @@ actual object LibraryStorage {
     actual fun savePayload(profileId: Int, payload: String) {
         NSUserDefaults.standardUserDefaults.setObject(payload, forKey = payloadKey(profileId))
     }
+
+    actual fun removePayload(profileId: Int) {
+        NSUserDefaults.standardUserDefaults.removeObjectForKey(payloadKey(profileId))
+    }
 }

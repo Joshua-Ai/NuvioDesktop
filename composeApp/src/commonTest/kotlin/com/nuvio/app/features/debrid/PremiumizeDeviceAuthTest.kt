@@ -7,13 +7,13 @@ import kotlin.test.assertTrue
 
 class PremiumizeDeviceAuthTest {
     @Test
-    fun `maps pending and slow down oauth states to pending`() {
+    fun `maps pending to pending and slow down to slow down`() {
         assertEquals(
             DebridDeviceAuthorizationTokenResult.Pending,
             premiumizeDeviceAuthorizationTokenResult(tokenError("authorization_pending")),
         )
         assertEquals(
-            DebridDeviceAuthorizationTokenResult.Pending,
+            DebridDeviceAuthorizationTokenResult.SlowDown,
             premiumizeDeviceAuthorizationTokenResult(tokenError("slow_down")),
         )
     }

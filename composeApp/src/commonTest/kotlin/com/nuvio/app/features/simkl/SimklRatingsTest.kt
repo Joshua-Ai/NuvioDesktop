@@ -58,6 +58,14 @@ class SimklRatingsTest {
     fun `episodes are left to other trackers`() {
         assertFalse(SimklRatings.supports(movie().copy(episode = TrackingEpisode(season = 1, number = 1))))
         assertTrue(SimklRatings.supports(movie()))
+        // Declared scopes must not advertise EPISODE/SEASON SIMKL cannot serve.
+        assertEquals(
+            setOf(
+                com.nuvio.app.features.tracking.TrackingRatingScope.MOVIE,
+                com.nuvio.app.features.tracking.TrackingRatingScope.SHOW,
+            ),
+            SimklRatings.supportedRatingScopes,
+        )
     }
 
     @Test
@@ -65,7 +73,27 @@ class SimklRatingsTest {
         assertEquals(0, simklNotFoundCount("""{"added":{"movies":1},"not_found":{"movies":[],"shows":[]}}"""))
         assertEquals(1, simklNotFoundCount("""{"added":{"movies":0},"not_found":{"movies":[{"rating":11}]}}"""))
         assertEquals(0, simklNotFoundCount(""))
+        // A non-blank unparseable body is a failure, not a silent success.
+        assertEquals(1, simklNotFoundCount("<html>gateway error</html>"))
     }
+
+    @Test
+    fun `season and episode targets are rejected instead of rating the show`() =
+        kotlinx.coroutines.test.runTest {
+            val season = com.nuvio.app.features.tracking.TrackingRatingTarget(
+                scope = com.nuvio.app.features.tracking.TrackingRatingScope.SEASON,
+                kind = TrackingMediaKind.SHOW,
+                ids = TrackingExternalIds(imdb = "tt1"),
+                season = 2,
+            )
+            val result = SimklRatings.rateTarget(profileId = 1, target = season, rating = 8)
+            assertEquals(1, result.notFoundCount)
+            val episode = season.copy(
+                scope = com.nuvio.app.features.tracking.TrackingRatingScope.EPISODE,
+                episode = 3,
+            )
+            assertEquals(1, SimklRatings.rateTarget(profileId = 1, target = episode, rating = 8).notFoundCount)
+        }
 
     private fun body(value: String) = Json.parseToJsonElement(value).jsonObject
 

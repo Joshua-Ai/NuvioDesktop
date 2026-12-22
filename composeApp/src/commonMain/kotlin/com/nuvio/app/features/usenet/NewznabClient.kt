@@ -15,6 +15,7 @@ import kotlin.time.TimeSource
 import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
@@ -59,17 +60,79 @@ internal class NewznabClient(
     /** Least recently used first. */
     private val seasons = LinkedHashMap<String, Pair<Long, List<UsenetRelease>>>()
 
+    /**
+     * Bumped whenever the credential-bearing state is invalidated (wipe,
+     * profile delete/switch, source edit/disable). Requests capture it at
+     * start and refuse to write indexer state/stats or cache releases
+     * after it changes, so an in-flight search built on old credentials
+     * cannot resurrect cleared state (debrid-final2 U2/U3).
+     */
+    @Volatile
+    private var epoch = 0
+
+    private val activeLock = SynchronizedObject()
+    /** Refcounted: capabilities() nests inside search() on the same job. */
+    private val activeJobs = mutableMapOf<Job, Int>()
+
+    /**
+     * Account wipe/profile deletion/switch/source change: cached releases
+     * carry indexer API keys in their NZB URLs, and in-flight searches
+     * would publish streams embedding the old credentials, so they are
+     * cancelled rather than left to finish.
+     */
+    fun clearSeasonCache() {
+        epoch += 1
+        synchronized(seasonsLock) { seasons.clear() }
+        val jobs = synchronized(activeLock) { activeJobs.keys.toList() }
+        jobs.forEach { it.cancel() }
+    }
+
+    /** An edited/removed indexer: drop its caps/cooldown entry (U3). */
+    fun invalidateIndexer(indexer: UsenetIndexer) {
+        states.remove(indexer)
+    }
+
+    /** Profile deletion: every indexer's caps/cooldown entry goes. */
+    fun clearIndexerState() {
+        states.clear()
+    }
+
+    private fun checkEpoch(startEpoch: Int) {
+        if (epoch != startEpoch) throw CancellationException("Usenet sources changed")
+    }
+
+    /** Registers the calling job so [clearSeasonCache] can cancel it; unregisters on exit. */
+    private suspend fun <T> tracked(block: suspend () -> T): T {
+        val job = currentCoroutineContext()[Job]
+        if (job != null) synchronized(activeLock) { activeJobs[job] = (activeJobs[job] ?: 0) + 1 }
+        try {
+            return block()
+        } finally {
+            if (job != null) synchronized(activeLock) {
+                val remaining = (activeJobs[job] ?: 1) - 1
+                if (remaining <= 0) activeJobs.remove(job) else activeJobs[job] = remaining
+            }
+        }
+    }
+
     /** Caps cost an API hit on most indexers and rarely change; [live] skips the cache and any cooldown. */
-    suspend fun capabilities(indexer: UsenetIndexer, live: Boolean = false): NewznabCapabilities {
+    suspend fun capabilities(indexer: UsenetIndexer, live: Boolean = false): NewznabCapabilities = tracked {
+        capabilitiesTracked(indexer, live)
+    }
+
+    private suspend fun capabilitiesTracked(indexer: UsenetIndexer, live: Boolean): NewznabCapabilities {
+        val startEpoch = epoch
         val cached = states.get(indexer)?.takeIf { it.caps != null }
         if (!live && cached != null && now() - cached.capsFetchedAt < CAPS_TTL_MS) return cached.caps!!
         val caps = try {
             request(indexer, NewznabProtocol.apiUrl(indexer, "caps").build(), live, parse = NewznabProtocol::capabilities)
         } catch (e: CancellationException) { throw e }
         catch (e: Exception) {
+            checkEpoch(startEpoch)
             // An expired copy still describes the indexer better than failing the search.
             if (!live && cached != null) return cached.caps!! else throw e
         }
+        checkEpoch(startEpoch)
         states.update(indexer) { it.copy(caps = caps, capsFetchedAt = now()) }
         return caps
     }
@@ -82,7 +145,12 @@ internal class NewznabClient(
      * It runs alongside the episode's, which its pages would otherwise hold up.
      */
     suspend fun search(indexer: UsenetIndexer, request: UsenetSearchRequest, caps: NewznabCapabilities,
-        results: Int = UsenetSourceConfiguration.DEFAULT_INDEXER_RESULTS): List<UsenetRelease> = coroutineScope {
+        results: Int = UsenetSourceConfiguration.DEFAULT_INDEXER_RESULTS): List<UsenetRelease> = tracked {
+        searchTracked(indexer, request, caps, results)
+    }
+
+    private suspend fun searchTracked(indexer: UsenetIndexer, request: UsenetSearchRequest, caps: NewznabCapabilities,
+        results: Int): List<UsenetRelease> = coroutineScope {
         val season = async {
             try {
                 Result.success(seasonReleases(indexer, request, caps, results).orEmpty()
@@ -105,7 +173,7 @@ internal class NewznabClient(
      * Checks the endpoint and the API key with live requests. Caps alone prove nothing about
      * the key, since many indexers serve them publicly; a one-result search uses it.
      */
-    suspend fun verify(indexer: UsenetIndexer) {
+    suspend fun verify(indexer: UsenetIndexer) = tracked {
         capabilities(indexer, live = true)
         val latest = NewznabProtocol.apiUrl(indexer, "search").setQueryParameter("limit", "1").build()
         // A search refused for its parameters still means the key was accepted; a page that is
@@ -128,12 +196,14 @@ internal class NewznabClient(
         synchronized(seasonsLock) { seasons.remove(key)?.also { seasons[key] = it } }?.takeIf { now() - it.first < SEASON_TTL_MS }?.let { cached ->
             return cached.second.map { it.copy(indexerId = indexer.id, indexerName = indexer.name) }
         }
+        val startEpoch = epoch
         val releases = try {
             pages(indexer, url, request, caps, results, wholeSeason = true)
         } catch (e: CancellationException) { throw e }
         // Some indexers reject season-only searches; remember it so each episode does not retry.
         // Any other failure may pass, so it is not remembered: the next episode asks again.
         catch (e: Exception) { if (isSearchRejection(e)) emptyList() else throw e }
+        checkEpoch(startEpoch)
         synchronized(seasonsLock) {
             seasons.remove(key)
             seasons[key] = now() to releases
@@ -192,14 +262,20 @@ internal class NewznabClient(
      */
     private suspend fun <T> request(indexer: UsenetIndexer, url: Url, ignoreCooldown: Boolean = false,
         kind: ContentKind? = null, parse: (String) -> T): T {
+        val startEpoch = epoch
         val blockedUntil = states.get(indexer)?.blockedUntil ?: 0
         if (!ignoreCooldown && blockedUntil > now()) throw IndexerCooldownException(blockedUntil)
-        fun count(outcome: RequestOutcome, elapsedMs: Long = 0) = stats?.indexerRequest(indexer.id, kind, outcome, elapsedMs)
+        fun count(outcome: RequestOutcome, elapsedMs: Long = 0) {
+            // After a wipe/source change this request's counts belong to
+            // the old account; writing them would resurrect cleared stats.
+            if (epoch == startEpoch) stats?.indexerRequest(indexer.id, kind, outcome, elapsedMs)
+        }
         val started = TimeSource.Monotonic.markNow()
         val response = try { get(url) }
             catch (e: CancellationException) { throw e }
-            catch (e: IOException) { count(RequestOutcome.FAILED); note(indexer, UsenetIndexerProblem.UNREACHABLE); throw e }
-            catch (e: Exception) { count(RequestOutcome.FAILED); note(indexer, UsenetIndexerProblem.RESPONSE); throw e }
+            catch (e: IOException) { checkEpoch(startEpoch); count(RequestOutcome.FAILED); note(indexer, UsenetIndexerProblem.UNREACHABLE); throw e }
+            catch (e: Exception) { checkEpoch(startEpoch); count(RequestOutcome.FAILED); note(indexer, UsenetIndexerProblem.RESPONSE); throw e }
+        checkEpoch(startEpoch)
         val elapsedMs = started.elapsedNow().inWholeMilliseconds
         val retryAfter = retryAfterMs(response.headers["Retry-After"])
         if (response.code == 429) {
@@ -223,12 +299,15 @@ internal class NewznabClient(
                 count(RequestOutcome.ANSWERED, elapsedMs)
             }
         } catch (_: NewznabQuotaException) {
+            checkEpoch(startEpoch)
             count(RequestOutcome.LIMITED)
-            throw cooldown(indexer, retryAfter ?: QUOTA_MS)
+            throw cooldown(indexer, retryAfter?.coerceAtMost(MAX_QUOTA_MS) ?: QUOTA_MS)
         } catch (e: NewznabAuthException) {
+            checkEpoch(startEpoch)
             count(RequestOutcome.FAILED)
             note(indexer, UsenetIndexerProblem.AUTH); throw e
         } catch (e: Exception) {
+            checkEpoch(startEpoch)
             count(RequestOutcome.FAILED)
             note(indexer, UsenetIndexerProblem.RESPONSE); throw e
         }
@@ -260,8 +339,10 @@ internal class NewznabClient(
 
     private fun retryAfterMs(value: String?): Long? {
         val text = value?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-        text.toLongOrNull()?.let { return if (it > 0) it * 1000 else null }
-        return NewznabDates.rfc1123(text)?.minus(now())?.takeIf { it > 0 }
+        // Capped before multiplying: a huge value must neither overflow nor
+        // block the indexer effectively forever (persisted cooldown).
+        text.toLongOrNull()?.let { return if (it > 0) it.coerceAtMost(MAX_QUOTA_MS / 1000) * 1000 else null }
+        return NewznabDates.rfc1123(text)?.minus(now())?.takeIf { it > 0 }?.coerceAtMost(MAX_QUOTA_MS)
     }
 
     private fun now() = epochMs()
@@ -297,6 +378,8 @@ internal class NewznabClient(
         const val THROTTLE_MS = 60_000L
         const val MAX_THROTTLE_MS = 15 * 60_000L
         const val QUOTA_MS = 30 * 60_000L
+        /** A spent daily quota resets within a day; never trust longer. */
+        const val MAX_QUOTA_MS = 24L * 3600 * 1000
         const val EXHAUSTED_MS = 15 * 60_000L
         const val SEASON_TTL_MS = 2 * 3600_000L
         const val MAX_SEASONS = 50

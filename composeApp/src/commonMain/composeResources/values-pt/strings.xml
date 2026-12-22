@@ -68,8 +68,6 @@
     <string name="addons_modal_failure_title">Falha na instalação</string>
     <string name="addons_modal_success_message">%1$s foi validado e adicionado com sucesso.</string>
     <string name="addons_modal_success_title">Extensão instalada</string>
-    <string name="addons_move_down">Mover extensão para baixo</string>
-    <string name="addons_move_up">Mover extensão para cima</string>
     <string name="addons_overview_active">Ativo</string>
     <string name="addons_overview_addons">Extensões</string>
     <string name="addons_overview_catalogs">Catálogos</string>
@@ -635,14 +633,11 @@
     <string name="detail_tab_trailer">Trailer</string>
     <string name="detail_trailer_category_count">%1$s (%2$d)</string>
     <string name="detail_trailers_title">Trailers</string>
-    <string name="downloads_empty_episodes">Nenhum episódio concluído</string>
     <string name="downloads_empty_title">Ainda sem transferências</string>
-    <string name="downloads_episode_count">%1$d episódio(s) transferido(s)</string>
     <string name="downloads_open_directory">Abrir pasta de transferências</string>
     <string name="downloads_open_directory_failed">Não foi possível abrir a pasta de transferências</string>
     <string name="downloads_section_active">Ativo</string>
     <string name="downloads_section_movies">Filmes</string>
-    <string name="downloads_section_shows">Séries</string>
     <string name="downloads_show_downloads">Mostrar transferências</string>
     <string name="downloads_status_completed">Concluído • %1$s</string>
     <string name="downloads_status_downloading">A transferir • %1$s</string>
@@ -1258,7 +1253,7 @@
     <string name="settings_playback_threshold_mode_percentage">Percentagem</string>
     <string name="settings_playback_threshold_percentage">Percentagem limiar</string>
     <string name="settings_playback_threshold_percentage_description">Alternativa quando não existe carimbo de data/hora de fim.</string>
-    <string name="settings_playback_threshold_percentage_value">%1$s%</string>
+    <string name="settings_playback_threshold_percentage_value">%1$s%%</string>
     <string name="settings_playback_timeout_instant">Instantâneo</string>
     <string name="settings_playback_timeout_seconds">%1$ss</string>
     <string name="settings_playback_timeout_unlimited">Ilimitado</string>
@@ -2448,8 +2443,8 @@
     <string name="player_external_loading_subtitles">A carregar legendas das extensões…</string>
     <string name="player_external_downloading_subtitles">A transferir legendas...</string>
     <plurals name="entity_browse_title_count">
-        <item quantity="one">%d título</item>
-        <item quantity="other">%d títulos</item>
+        <item quantity="one">%1$d título</item>
+        <item quantity="other">%1$d títulos</item>
     </plurals>
     <string name="settings_playback_auto_skip_segments">Salto automático</string>
     <string name="settings_playback_auto_skip_none">Nenhum</string>

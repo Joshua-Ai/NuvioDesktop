@@ -37,6 +37,13 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # Packaging is gated on the merged CI workflow (compile + desktop/common
+  # tests + player-ui). Runs in dry-run too, so validating a release
+  # actually compiles and tests the tree.
+  tests:
+    name: CI tests
+    uses: ./.github/workflows/ci.yml
+
   metadata:
     name: ${{ inputs.mode }} ${{ inputs.target }} desktop release
     runs-on: ubuntu-latest
@@ -144,7 +151,7 @@ jobs:
   macos:
     name: macOS ${{ matrix.arch }}
     if: inputs.mode != 'dry-run' && (inputs.target == 'all' || inputs.target == 'macos')
-    needs: metadata
+    needs: [metadata, tests]
     runs-on: ${{ matrix.runner }}
     environment: desktop-release
     strategy:
@@ -374,7 +381,7 @@ jobs:
   windows:
     name: Windows x64
     if: inputs.mode != 'dry-run' && (inputs.target == 'all' || inputs.target == 'windows')
-    needs: metadata
+    needs: [metadata, tests]
     runs-on: windows-2022
     environment: desktop-release
     env:
@@ -382,6 +389,14 @@ jobs:
       SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
       SENTRY_DESKTOP_DSN: ${{ secrets.SENTRY_DESKTOP_DSN }}
       WEBVIEW2_VERSION: 1.0.4078.44
+      # Optional: set both secrets to sign the MSI; when set, the Verify MSI
+      # step fails unless the signature is Valid. Unset = unsigned MSI with
+      # the documented SmartScreen warning (inner exe/DLLs are not signed
+      # either way yet; that needs signing the jpackage app image pre-MSI).
+      # Boolean only: the cert/password secrets are scoped to the
+      # Sign step below, never job-wide (the Gradle build executes
+      # build scripts/plugins and must not inherit a signing identity).
+      WINDOWS_SIGNING_CONFIGURED: ${{ secrets.WINDOWS_CERTIFICATE_PFX_BASE64 != '' }}
 
     steps:
       - name: Check out release source
@@ -476,6 +491,29 @@ jobs:
             --no-daemon `
             --stacktrace
 
+      - name: Sign MSI
+        if: env.WINDOWS_SIGNING_CONFIGURED == 'true'
+        shell: pwsh
+        env:
+          RELEASE_VERSION: ${{ needs.metadata.outputs.version }}
+          WINDOWS_CERTIFICATE_PFX_BASE64: ${{ secrets.WINDOWS_CERTIFICATE_PFX_BASE64 }}
+          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+        run: |
+          $msiPath = (Resolve-Path "composeApp\build\compose\release-msis\Nuvio-Windows-x64-$env:RELEASE_VERSION.msi").Path
+          $pfxPath = Join-Path $env:RUNNER_TEMP "nuvio-windows-signing.pfx"
+          try {
+            [IO.File]::WriteAllBytes($pfxPath, [Convert]::FromBase64String($env:WINDOWS_CERTIFICATE_PFX_BASE64))
+            $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin" -Recurse -Filter signtool.exe |
+              Where-Object { $_.FullName -match '\\x64\\signtool\.exe$' } |
+              Sort-Object FullName -Descending | Select-Object -First 1
+            if ($null -eq $signtool) { throw "signtool.exe was not found in the Windows SDK." }
+            & $signtool.FullName sign /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 `
+              /f $pfxPath /p $env:WINDOWS_CERTIFICATE_PASSWORD $msiPath
+            if ($LASTEXITCODE -ne 0) { throw "signtool failed with exit code $LASTEXITCODE." }
+          } finally {
+            Remove-Item $pfxPath -Force -ErrorAction SilentlyContinue
+          }
+
       - name: Verify MSI
         shell: pwsh
         env:
@@ -552,7 +590,11 @@ jobs:
           $manifest = [Collections.Generic.List[string]]::new()
           $manifest.Add("MSI=Nuvio-Windows-x64-$env:RELEASE_VERSION.msi")
           $manifest.Add("MSI_SHA256=$((Get-FileHash $msiPath -Algorithm SHA256).Hash.ToLowerInvariant())")
-          $manifest.Add("MSI_SIGNATURE_STATUS=$((Get-AuthenticodeSignature $msiPath).Status)")
+          $signatureStatus = (Get-AuthenticodeSignature $msiPath).Status
+          if ($env:WINDOWS_SIGNING_CONFIGURED -eq 'true' -and $signatureStatus -ne 'Valid') {
+            throw "A Windows signing certificate is configured but the MSI signature status is $signatureStatus, not Valid."
+          }
+          $manifest.Add("MSI_SIGNATURE_STATUS=$signatureStatus")
           $manifest.Add("EXTRACTED_FILE_COUNT=$($extractedFiles.Count)")
           $manifest.Add("APP_JAR=$([IO.Path]::GetRelativePath($extractDir, $appJar.FullName).Replace('\', '/'))")
           $manifest.Add("JAVA_RUNTIME_JVM=$([IO.Path]::GetRelativePath($extractDir, $javaRuntimeJvm.FullName).Replace('\', '/'))")
@@ -572,6 +614,53 @@ jobs:
           Get-Item $msiPath | Format-List Name, Length, LastWriteTime
           $manifest | Select-Object -First (9 + $nativeEntries.Count)
 
+      # Contents verification never proved the packaged app starts (jlink
+      # module gaps only bite in the installed app). Silent per-user install,
+      # launch, assert the process stays up, then uninstall.
+      - name: Smoke test installed MSI
+        shell: pwsh
+        env:
+          RELEASE_VERSION: ${{ needs.metadata.outputs.version }}
+        run: |
+          $msiPath = (Resolve-Path "composeApp\build\compose\release-msis\Nuvio-Windows-x64-$env:RELEASE_VERSION.msi").Path
+          $install = Start-Process msiexec.exe -ArgumentList @('/i', "`"$msiPath`"", '/qn', '/norestart') -Wait -PassThru
+          if ($install.ExitCode -ne 0) { throw "MSI install failed with exit code $($install.ExitCode)." }
+          $app = $null
+          try {
+            # Per-user jpackage install lands at %LOCALAPPDATA%\Nuvio\Nuvio.exe.
+            # Recursing all of LOCALAPPDATA was slow and could launch a stale
+            # other install instead of the one just installed.
+            $exePath = Join-Path $env:LOCALAPPDATA "Nuvio\Nuvio.exe"
+            if (-not (Test-Path $exePath)) { throw "Installed Nuvio.exe was not found at $exePath." }
+            $app = Start-Process $exePath -PassThru
+            # Poll for a visible main window (a hung startup, error dialog,
+            # or tray-only zombie must not pass as "process alive").
+            $deadline = (Get-Date).AddSeconds(60)
+            $windowSeen = $false
+            while ((Get-Date) -lt $deadline) {
+              if ($app.HasExited) {
+                throw "Installed Nuvio exited during smoke test with code $($app.ExitCode)."
+              }
+              $app.Refresh()
+              if ($app.MainWindowHandle -ne 0) { $windowSeen = $true; break }
+              Start-Sleep -Seconds 2
+            }
+            if (-not $windowSeen) { throw "Installed Nuvio showed no main window within 60s." }
+            Start-Sleep -Seconds 10
+            if ($app.HasExited) {
+              throw "Installed Nuvio exited during smoke test with code $($app.ExitCode)."
+            }
+          } finally {
+            if ($null -ne $app -and -not $app.HasExited) {
+              # Whole tree: WebView2/tray children must not hold files open
+              # and make the uninstall silently fail.
+              & taskkill.exe /PID $app.Id /T /F | Out-Null
+              Start-Sleep -Seconds 3
+            }
+            $uninstall = Start-Process msiexec.exe -ArgumentList @('/x', "`"$msiPath`"", '/qn', '/norestart') -Wait -PassThru
+            if ($uninstall.ExitCode -ne 0) { throw "MSI uninstall failed with exit code $($uninstall.ExitCode)." }
+          }
+
       - name: Upload MSI
         uses: actions/upload-artifact@v7
         with:
@@ -579,13 +668,14 @@ jobs:
           path: |
             composeApp/build/compose/release-msis/Nuvio-Windows-x64-${{ needs.metadata.outputs.version }}.msi
             composeApp/build/compose/release-msis/Nuvio-Windows-x64-${{ needs.metadata.outputs.version }}-contents.txt
+            composeApp/build/native/windows/player_bridge.pdb
           if-no-files-found: error
           retention-days: 14
 
   linux_flatpak:
     name: Linux x64 - Flatpak
     if: inputs.mode != 'dry-run' && (inputs.target == 'all' || inputs.target == 'linux')
-    needs: metadata
+    needs: [metadata, tests]
     runs-on: ubuntu-latest
     environment: desktop-release
     env:
@@ -720,6 +810,7 @@ jobs:
     if: inputs.mode != 'dry-run' && (inputs.target == 'all' || inputs.target == 'linux')
     needs:
       - metadata
+      - tests
     runs-on: ubuntu-latest
     environment: desktop-release
     env:
@@ -803,6 +894,7 @@ jobs:
     if: inputs.mode != 'dry-run' && (inputs.target == 'all' || inputs.target == 'linux')
     needs:
       - metadata
+      - tests
     runs-on: ubuntu-latest
     environment: desktop-release
     env:
@@ -886,6 +978,7 @@ jobs:
     if: inputs.mode != 'dry-run' && (inputs.target == 'all' || inputs.target == 'linux')
     needs:
       - metadata
+      - tests
     runs-on: ubuntu-latest
     environment: desktop-release
     env:

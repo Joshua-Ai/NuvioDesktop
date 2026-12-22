@@ -81,11 +81,16 @@ internal fun EpisodeShuffleSheet(
         updated.inheritHistoryFrom(value)
         value = updated
     }
-    var includeWatched by remember { mutableStateOf(settings.includeWatched) }
+    var includeWatched by remember(meta.id, settings.includeWatched) {
+        mutableStateOf(settings.includeWatched)
+    }
     var selected by remember { mutableStateOf<MetaVideo?>(null) }
     var starting by remember { mutableStateOf(false) }
     val readyPicker = picker
-    val preview = selected?.let { readyPicker?.find(it.id, includeWatched) }
+    // Keep the previewed episode even if a watched/progress change while
+    // the sheet is open moves it out of the pool; collapsing back to the
+    // pool chooser mid-flow loses the user's pick.
+    val preview = selected?.let { readyPicker?.find(it.id, includeWatched) ?: it }
     val allCount = readyPicker?.count(true) ?: 0
     val unwatchedCount = readyPicker?.count(false) ?: 0
 
@@ -106,6 +111,9 @@ internal fun EpisodeShuffleSheet(
         onDismissRequest = { if (!starting) dismiss() },
         sheetState = sheetState,
         fullHeight = true,
+        // The Column below owns scrolling; state it explicitly so a
+        // future fullHeight change cannot silently double-scroll.
+        scrollContent = false,
     ) {
         Column(
             modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState())

@@ -1,5 +1,6 @@
 package com.nuvio.app.features.calendar
 
+import com.nuvio.app.core.concurrent.PlaybackWorkGate
 import com.nuvio.app.features.details.MetaDetails
 import com.nuvio.app.features.details.MetaDetailsRepository
 import com.nuvio.app.features.details.MetaVideo
@@ -7,6 +8,12 @@ import com.nuvio.app.features.notifications.normalizeSeriesType
 import kotlinx.coroutines.CancellationException
 
 internal suspend fun fetchEpisodeSchedule(target: CalendarTarget): EpisodeScheduleResult {
+    // Enhanced awaited playback idle here; the desktop gate equivalent
+    // defers nonessential metadata fetches during playback in performance
+    // mode (and CalendarRepository caps concurrency otherwise), so a
+    // calendar/home-premieres refresh cannot compete with video on
+    // low-end hardware. Resumes automatically when playback ends.
+    PlaybackWorkGate.awaitNonessentialWorkAllowed()
     val meta = try {
         MetaDetailsRepository.fetch(
             type = normalizeSeriesType(target.contentType),

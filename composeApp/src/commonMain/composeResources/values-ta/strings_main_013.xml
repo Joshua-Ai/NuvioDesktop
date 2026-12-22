@@ -37,7 +37,7 @@
     <string name="settings_playback_threshold_mode_percentage">சதவீதம்</string>
     <string name="settings_playback_threshold_percentage">வரம்பு சதவீதம்</string>
     <string name="settings_playback_threshold_percentage_description">Outro நேரக் குறியீடு இல்லாதபோது பயன்படுத்தப்படும் மாற்று.</string>
-    <string name="settings_playback_threshold_percentage_value">%1$s%</string>
+    <string name="settings_playback_threshold_percentage_value">%1$s%%</string>
     <string name="settings_playback_timeout_instant">உடனடி</string>
     <string name="settings_playback_timeout_seconds">%1$ss</string>
     <string name="settings_playback_timeout_unlimited">வரம்பற்றது</string>

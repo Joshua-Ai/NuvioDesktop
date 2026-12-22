@@ -18,6 +18,8 @@ import coil3.ImageLoader
 import coil3.PlatformContext
 import coil3.request.ImageRequest
 import coil3.request.SuccessResult
+import com.nuvio.app.features.settings.PerformanceMode
+import com.nuvio.app.features.settings.PerformanceSettingsRepository
 import com.sun.net.httpserver.HttpServer
 import java.net.InetSocketAddress
 import java.util.Base64
@@ -32,11 +34,33 @@ import org.jetbrains.skia.Bitmap
 import org.jetbrains.skia.EncodedImageFormat
 import org.jetbrains.skia.ImageInfo
 import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Before
 import org.junit.Rule
 
 class AnimatedImagePlaybackTest {
     @get:Rule
     val compose = createComposeRule()
+
+    private var originalPerformanceMode: PerformanceMode? = null
+
+    // Performance mode intentionally freezes animated artwork to its first
+    // frame (AsyncImage.desktop), and Auto mode enables it on low-end
+    // machines -- including small CI/test VMs (<=8.5 GiB RAM). These tests
+    // verify playback itself, so pin performance mode off and restore the
+    // previous mode afterwards instead of depending on the host hardware.
+    @Before
+    fun disablePerformanceMode() {
+        PerformanceSettingsRepository.ensureLoaded()
+        originalPerformanceMode = PerformanceSettingsRepository.mode.value
+        PerformanceSettingsRepository.setMode(PerformanceMode.Off)
+    }
+
+    @After
+    fun restorePerformanceMode() {
+        originalPerformanceMode?.let { PerformanceSettingsRepository.setMode(it) }
+        originalPerformanceMode = null
+    }
 
     // region Always
 
@@ -192,6 +216,19 @@ class AnimatedImagePlaybackTest {
 
     @Test
     fun animationsBeyondTheCapStartWhenASlotFrees() {
+        // The player cap and wait queue are process-global: players from an
+        // earlier test keep their slots until they go stale (400 ms after
+        // their last draw) and stale waiters are handed freed slots first.
+        // Wait for that leftover work to drain -- condition-based, not a
+        // fixed sleep -- so the counts below measure only this test.
+        val quiesceDeadline = System.currentTimeMillis() + 10_000
+        while (animatedPlayerCounts() != (0 to 0)) {
+            assertTrue(
+                System.currentTimeMillis() < quiesceDeadline,
+                "Leftover animated players never drained: ${animatedPlayerCounts()}",
+            )
+            Thread.sleep(25)
+        }
         val count = MAX_PLAYERS + 2
         val assets = (0 until count).map { Asset("/g$it.gif", "image/gif", distinctGif(it)) }.toTypedArray()
         withServer(*assets) { server ->
@@ -225,10 +262,33 @@ class AnimatedImagePlaybackTest {
                 return moved
             }
 
-            // Everything loads red; exactly MAX_PLAYERS of them start playing.
-            compose.waitUntil(timeoutMillis = 8_000) { (0 until count).all { isRed(it) } }
+            // Everything loads on its red first frame; exactly MAX_PLAYERS
+            // of them start playing. Do not wait for all of them to be red
+            // at the same instant: once playing, each cycles red/green/blue
+            // every 600 ms with a phase set by when its load finished, so
+            // on a loaded machine the phases are staggered and a
+            // simultaneous-red instant may never occur (the old waitUntil
+            // timed out there). Each index being observed red at some
+            // point proves it loaded; playing ones revisit red every cycle
+            // and waiting ones never leave it.
+            val seenRed = HashSet<Int>()
+            val loadDeadline = System.currentTimeMillis() + 8_000
+            while (seenRed.size < count) {
+                (0 until count).forEach { if (isRed(it)) seenRed += it }
+                if (seenRed.size == count) break
+                assertTrue(
+                    System.currentTimeMillis() < loadDeadline,
+                    "Images never loaded (seen red: $seenRed of $count)",
+                )
+                compose.waitForIdle()
+                Thread.sleep(20)
+            }
             val playing = everNotRed((0 until count).toList(), 2_000)
-            assertEquals(MAX_PLAYERS, playing.size, "Only $MAX_PLAYERS animations may play at once")
+            assertEquals(
+                MAX_PLAYERS,
+                playing.size,
+                "Only $MAX_PLAYERS animations may play at once (playing: $playing)",
+            )
 
             // Two playing ones leave the screen; the two that were waiting must take their slots.
             val waiting = (0 until count).filter { it !in playing }

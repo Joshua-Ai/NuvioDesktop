@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_anilist_paste_link">貼上登入連結</string>
+    <string name="settings_anilist_paste_title">完成 AniList 登入</string>
+    <string name="settings_anilist_paste_description">在桌面版，瀏覽器可能不會自動將您送回 Nuvio。核准後，複製瀏覽器中的完整地址（以 nuvio://auth/anilist 開頭並包含 access_token）並貼到此處。您也可以只貼上存取權杖。</string>
+    <string name="settings_anilist_paste_label">登入連結或存取權杖</string>
+    <string name="settings_anilist_paste_action">連接</string>
+    <string name="settings_anilist_paste_invalid">這看起來不像 AniList 登入連結。請在瀏覽器中核准後複製完整地址並重試。</string>
+</resources>

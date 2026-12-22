@@ -55,6 +55,13 @@ internal fun SubtitleAppearanceSettings(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         SettingsGroup(isTablet) {
+            SettingsSwitchRow(
+                title = stringResource(Res.string.subtitle_customize_ass),
+                description = stringResource(Res.string.subtitle_customize_ass_description),
+                checked = style.appearance.customizeAss, enabled = enabled, isTablet = isTablet,
+                onCheckedChange = { onStyleChanged(style.copy(appearance = style.appearance.copy(customizeAss = it))) },
+            )
+            SettingsGroupDivider(isTablet)
             SettingsNavigationRow(
                 title = stringResource(Res.string.subtitle_font),
                 description = subtitleFontLabel(style.appearance.fontId),
@@ -105,6 +112,13 @@ internal fun SubtitleAppearanceSettings(
                 valueRange = 0..24, step = 2, isTablet = isTablet, enabled = enabled && style.backgroundColor.alpha > 0,
                 onValueChange = { onStyleChanged(style.copy(appearance = style.appearance.copy(backgroundRadius = it))) },
             )
+            SettingsSwitchRow(
+                title = stringResource(Res.string.subtitle_background_per_line),
+                description = stringResource(Res.string.subtitle_background_per_line_description),
+                checked = style.appearance.backgroundPerLine,
+                enabled = enabled && style.backgroundColor.alpha > 0, isTablet = isTablet,
+                onCheckedChange = { onStyleChanged(style.copy(appearance = style.appearance.copy(backgroundPerLine = it))) },
+            )
         }
         SettingsGroup(isTablet) {
             SettingsSwitchRow(
@@ -123,6 +137,13 @@ internal fun SubtitleAppearanceSettings(
                     value = style.outlineWidth, valueText = { it.toString() },
                     valueRange = subtitleOutlineWidthRange, step = 1, isTablet = isTablet, enabled = enabled,
                     onValueChange = { onStyleChanged(style.copy(outlineWidth = it)) },
+                )
+                SettingsSliderRow(
+                    title = stringResource(Res.string.subtitle_outline_blur),
+                    value = style.appearance.outlineBlur, valueText = { it.toString() },
+                    valueRange = SUBTITLE_OUTLINE_BLUR_MIN..SUBTITLE_OUTLINE_BLUR_MAX, step = 1,
+                    isTablet = isTablet, enabled = enabled,
+                    onValueChange = { onStyleChanged(style.copy(appearance = style.appearance.copy(outlineBlur = it))) },
                 )
             }
             SettingsGroupDivider(isTablet)

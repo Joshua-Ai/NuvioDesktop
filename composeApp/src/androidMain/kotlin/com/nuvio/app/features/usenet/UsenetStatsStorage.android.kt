@@ -14,7 +14,7 @@ internal class SharedPreferencesUsenetStatsStorage(context: Context) : UsenetSta
         private set
 
     /** An account reset: the counts and the chosen filters go. They hold no credential and are shared by profiles. */
-    fun clearAll() {
+    override fun clearAll() {
         preferences.edit().clear().commit()
         generation += 1
     }

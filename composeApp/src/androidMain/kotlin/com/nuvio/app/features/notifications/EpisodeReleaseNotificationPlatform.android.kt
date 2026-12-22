@@ -22,6 +22,7 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.Operation
 import androidx.work.WorkManager
 import com.nuvio.app.core.network.NetworkErrorInterceptor
+import com.nuvio.app.core.network.NuvioDns
 import com.nuvio.app.core.storage.ProfileScopedKey
 import com.nuvio.app.features.settings.AppIconPlatform
 import io.ktor.client.HttpClient
@@ -63,10 +64,15 @@ internal actual object EpisodeReleaseNotificationPlatform {
                 socketTimeoutMillis = 15_000
             }
             engine {
+                // Cover backdrop fetches with DoH when enabled, like the
+                // other Android OkHttp clients (was system DNS only).
+                config { dns(NuvioDns) }
                 addInterceptor(NetworkErrorInterceptor())
             }
         }
     }
+
+    actual val isSupported: Boolean = true
 
     fun initialize(context: Context) {
         appContext = context.applicationContext
@@ -193,6 +199,13 @@ internal actual object EpisodeReleaseNotificationPlatform {
                 .remove(scopedScheduledIdsKey())
                 .apply()
         }
+    }
+
+    actual suspend fun showTestNotification(request: EpisodeReleaseNotificationRequest) {
+        val context = appContext ?: return
+        ensureNotificationChannel()
+        NotificationManagerCompat.from(context)
+            .notify(kotlin.math.abs(request.requestId.hashCode()), buildNotification(context, request))
     }
 
     internal suspend fun buildNotification(

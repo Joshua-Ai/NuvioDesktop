@@ -626,14 +626,11 @@
     <string name="detail_tab_trailer">الإعلان</string>
     <string name="detail_trailer_category_count">%1$s (%2$d)</string>
     <string name="detail_trailers_title">الإعلانات</string>
-    <string name="downloads_empty_episodes">لا توجد حلقات مكتملة التنزيل</string>
     <string name="downloads_empty_title">لا توجد تنزيلات بعد</string>
-    <string name="downloads_episode_count">%1$d حلقة منزّلة</string>
     <string name="downloads_open_directory">فتح مجلد التنزيلات</string>
     <string name="downloads_open_directory_failed">تعذر فتح مجلد التنزيلات</string>
     <string name="downloads_section_active">نشط</string>
     <string name="downloads_section_movies">أفلام</string>
-    <string name="downloads_section_shows">مسلسلات</string>
     <string name="downloads_show_downloads">إظهار التنزيلات</string>
     <string name="downloads_status_completed">مكتمل • %1$s</string>
     <string name="downloads_status_downloading">جارٍ التنزيل • %1$s</string>
@@ -1232,7 +1229,7 @@
     <string name="settings_playback_threshold_mode_percentage">بالنسبة المئوية</string>
     <string name="settings_playback_threshold_percentage">النسبة</string>
     <string name="settings_playback_threshold_percentage_description">يُستخدم كبديل عند عدم توفر توقيت نهاية الحلقة.</string>
-    <string name="settings_playback_threshold_percentage_value">%1$s%</string>
+    <string name="settings_playback_threshold_percentage_value">%1$s%%</string>
     <string name="settings_playback_timeout_instant">فوري</string>
     <string name="settings_playback_timeout_seconds">%1$s ث</string>
     <string name="settings_playback_timeout_unlimited">غير محدود</string>
@@ -1714,7 +1711,7 @@
     <string name="streams_no_direct_link">لا يتوفر رابط بث مباشر</string>
     <string name="streams_no_metadata">لا تتوفر بيانات وصفية</string>
     <string name="streams_refresh">تحديث مصادر البث</string>
-    <string name="streams_resume_from_percent">الاستئناف من %1$d%</string>
+    <string name="streams_resume_from_percent">الاستئناف من %1$d%%</string>
     <string name="streams_resume_from_time">الاستئناف من %1$s</string>
     <string name="streams_size">حجم %1$s</string>
     <string name="streams_torrent_not_supported">هذا النوع من البث غير مدعوم</string>
@@ -1741,7 +1738,7 @@
     <string name="updates_download_failed">فشل التحميل</string>
     <string name="updates_download_empty_body">محتوى التنزيل فارغ</string>
     <string name="updates_download_file_missing">ملف التحديث الذي تم تنزيله مفقود.</string>
-    <string name="updates_downloading_progress">جارٍ التنزيل %1$d%</string>
+    <string name="updates_downloading_progress">جارٍ التنزيل %1$d%%</string>
     <string name="updates_debug_test_complete">اكتمل اختبار الشريط</string>
     <string name="updates_debug_test_description">معاينة شريط التحديث ومحاكاة تقدم التنزيل.</string>
     <string name="updates_debug_test_title">اختبار شريط التحديث</string>
@@ -2375,11 +2372,11 @@
     <string name="player_external_downloading_subtitles">جارٍ تنزيل الترجمات...</string>
     <plurals name="entity_browse_title_count">
         <item quantity="zero">لا توجد عناوين</item>
-        <item quantity="one">%d عنوان</item>
+        <item quantity="one">%1$d عنوان</item>
         <item quantity="two">عنوانان</item>
-        <item quantity="few">%d عناوين</item>
-        <item quantity="many">%d عنوانًا</item>
-        <item quantity="other">%d عنوان</item>
+        <item quantity="few">%1$d عناوين</item>
+        <item quantity="many">%1$d عنوانًا</item>
+        <item quantity="other">%1$d عنوان</item>
     </plurals>
     <string name="entity_browse_title_count_one">%1$d عنوان</string>
     <string name="entity_browse_title_count_other">%1$d عنوان</string>

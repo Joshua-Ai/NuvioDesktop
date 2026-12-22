@@ -107,9 +107,18 @@ internal fun DeviceLinkAuthSection(
                     height = height,
                     scale = scale,
                     onClick = {
-                        openFailed = runCatching {
-                            uriHandler.openUri(state.verificationUrl)
-                        }.isFailure
+                        // Repository already pins this to the configured
+                        // link origin; never hand other schemes to the OS.
+                        openFailed = if (
+                            state.verificationUrl.startsWith("https://", ignoreCase = true) ||
+                            state.verificationUrl.startsWith("http://", ignoreCase = true)
+                        ) {
+                            runCatching {
+                                uriHandler.openUri(state.verificationUrl)
+                            }.isFailure
+                        } else {
+                            true
+                        }
                     },
                 )
 

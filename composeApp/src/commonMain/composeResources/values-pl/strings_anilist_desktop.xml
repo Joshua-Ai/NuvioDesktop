@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_anilist_paste_link">Wklej link logowania</string>
+    <string name="settings_anilist_paste_title">Dokończ logowanie do AniList</string>
+    <string name="settings_anilist_paste_description">Na komputerze przeglądarka może nie odesłać Cię automatycznie do Nuvio. Po zatwierdzeniu skopiuj pełny adres z przeglądarki (zaczyna się od nuvio://auth/anilist i zawiera access_token) i wklej go tutaj. Możesz też wkleić sam token dostępu.</string>
+    <string name="settings_anilist_paste_label">Link logowania lub token dostępu</string>
+    <string name="settings_anilist_paste_action">Połącz</string>
+    <string name="settings_anilist_paste_invalid">To nie wygląda na link logowania AniList. Skopiuj pełny adres po zatwierdzeniu w przeglądarce i spróbuj ponownie.</string>
+</resources>

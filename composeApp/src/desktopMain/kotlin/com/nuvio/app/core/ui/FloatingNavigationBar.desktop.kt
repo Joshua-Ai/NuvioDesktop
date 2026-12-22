@@ -3,6 +3,7 @@ package com.nuvio.app.core.ui
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import com.nuvio.app.features.settings.NavBarStyle
 import dev.chrisbanes.haze.HazeState
 
@@ -17,6 +18,7 @@ internal actual fun FloatingNavigationBar(
     contentPadding: PaddingValues,
     compactSize: Boolean,
     glowEnabled: Boolean,
+    defaultIconColorOverride: Color?,
 ) {
     DesktopNavigationBar(
         items = items,
@@ -26,5 +28,6 @@ internal actual fun FloatingNavigationBar(
         contentPadding = contentPadding,
         navBarStyle = if (compactSize || scrollState?.labelVisibility == 0f) NavBarStyle.COMPACT else NavBarStyle.EXPANDED,
         glowEnabled = glowEnabled,
+        defaultIconColorOverride = defaultIconColorOverride,
     )
 }

@@ -525,14 +525,11 @@
     <string name="detail_tab_trailer">Trailer</string>
     <string name="detail_trailer_category_count">%1$s (%2$d)</string>
     <string name="detail_trailers_title">Trailere</string>
-    <string name="downloads_empty_episodes">Niciun episod finalizat</string>
     <string name="downloads_empty_title">Nicio descărcare încă</string>
-    <string name="downloads_episode_count">%1$d episod(e) descărcat(e)</string>
     <string name="downloads_open_directory">Deschide dosarul de descărcări</string>
     <string name="downloads_open_directory_failed">Nu s-a putut deschide dosarul de descărcări</string>
     <string name="downloads_section_active">Active</string>
     <string name="downloads_section_movies">Filme</string>
-    <string name="downloads_section_shows">Seriale</string>
     <string name="downloads_show_downloads">Afișează descărcările</string>
     <string name="downloads_status_completed">Finalizat • %1$s</string>
     <string name="downloads_status_downloading">Se descarcă • %1$s</string>
@@ -1922,8 +1919,8 @@
     <string name="player_external_loading_subtitles">Se încarcă subtitrările din extensii...</string>
     <string name="player_external_downloading_subtitles">Se descarcă subtitrările...</string>
     <plurals name="entity_browse_title_count">
-        <item quantity="one">%d titlu</item>
-        <item quantity="other">%d titluri</item>
+        <item quantity="one">%1$d titlu</item>
+        <item quantity="other">%1$d titluri</item>
     </plurals>
     <string name="entity_browse_title_count_one">%1$d titlu</string>
     <string name="entity_browse_title_count_other">%1$d titluri</string>

@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_advanced_dns_strict">Суворий DNS over HTTPS</string>
+    <string name="settings_advanced_dns_strict_description">Якщо постачальник DNS over HTTPS недоступний, запит завершується помилкою замість повернення до системного DNS. Це приватніше, але запити завершуватимуться помилкою, доки постачальник недоступний або заблокований.</string>
+    <string name="settings_advanced_dns_status_fallback">%1$s недоступний — використовується системний DNS (%2$d повернень)</string>
+    <string name="settings_advanced_dns_status_strict_failed">%1$s недоступний — суворий режим відхиляє системний DNS (%2$d помилок)</string>
+    <string name="settings_advanced_dns_provider_filtering">%1$s (фільтрує рекламу/шкідливі домени)</string>
+    <string name="updates_integrity_failed">Завантажене оновлення не відповідало опублікованому розміру чи контрольній сумі, тому було видалено.</string>
+    <string name="updates_untrusted_url">Адреса завантаження оновлення не була довіреною адресою GitHub, тому була відхилена.</string>
+    <string name="settings_backup_import_confirm_metadata">Експортовано %1$s із профілю %2$s (версія застосунку %3$s).</string>
+    <string name="settings_backup_import_confirm_metadata_unknown">Цей файл не вказує, коли та з якого профілю його було експортовано.</string>
+    <string name="settings_backup_import_partial_sections">Налаштування імпортовано, але ці розділи не вдалося застосувати: %1$s</string>
+    <string name="settings_backup_undo_import">Скасувати останній імпорт</string>
+    <string name="settings_backup_undo_import_description">Відновити налаштування, що діяли до останнього імпорту. Знімок зберігається лише до закриття застосунку</string>
+    <string name="settings_backup_import_confirm_applied_to">Буде застосовано до %1$s.</string>
+    <string name="settings_backup_import_confirm_profile_fallback">профіль %1$d</string>
+    <string name="settings_backup_import_confirm_unknown_date">невідома дата</string>
+    <string name="settings_backup_import_confirm_unknown">невідомо</string>
+</resources>

@@ -2,7 +2,9 @@ package com.nuvio.app.features.player
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 class AutoPlaybackEngineResolverTest {
 
@@ -227,6 +229,19 @@ class AutoPlaybackEngineResolverTest {
     fun noSignalsAtAllFallThroughToExoPlayer() {
         assertEquals(AndroidPlaybackEngine.ExoPlayer, resolve())
         assertEquals(AndroidPlaybackEngine.ExoPlayer, resolve(videoId = "", title = ""))
+    }
+
+    @Test
+    fun isAnimeContentMatchesEnhancedDetection() {
+        assertTrue(isAnimeContent("kitsu:1", emptyList(), null))
+        assertTrue(isAnimeContent("mal:1:3", emptyList(), null))
+        assertTrue(isAnimeContent("anilist:1", emptyList(), null))
+        assertTrue(isAnimeContent("tt1", listOf("Anime"), "US"))
+        assertTrue(isAnimeContent("tt1", listOf("Animation"), "Japan"))
+        assertTrue(isAnimeContent("tt1", listOf("Animation"), "US, JP"))
+        assertFalse(isAnimeContent("tt1", listOf("Animation"), "US"))
+        assertFalse(isAnimeContent("tt1", listOf("Drama"), "Japan"))
+        assertFalse(isAnimeContent(null, emptyList(), null))
     }
 
     private fun resolve(

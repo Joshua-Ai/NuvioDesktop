@@ -188,3 +188,36 @@ internal fun buildMonthGrid(
 
 internal fun nextCalendarDayWithEpisodes(daysByDate: Map<Long, CalendarDay>, after: Long): Long? =
     daysByDate.keys.filter { it > after }.minOrNull()
+
+/**
+ * Validates a (possibly restored) calendar selection against the current
+ * day. [selectionAnchorDay] is the "today" the selection was made on: a
+ * selection that was simply following that day follows the new today after
+ * midnight/process restore, a deliberately chosen other day is kept, and a
+ * selection outside the navigable month range clamps back to today.
+ * Returns (selectedDay, monthIndex).
+ */
+internal fun resolveCalendarSelection(
+    selectedDay: Long,
+    monthIndex: Int,
+    selectionAnchorDay: Long,
+    today: Long,
+    firstMonth: CalendarMonth,
+    lastMonth: CalendarMonth,
+    // False until calendar data has loaded: the month range is still the
+    // empty-state placeholder and must not clamp a restored selection.
+    validateRange: Boolean = true,
+): Pair<Long, Int> {
+    val resolvedDay = when {
+        selectedDay == selectionAnchorDay && selectionAnchorDay != today -> today
+        validateRange && CalendarMonth.of(selectedDay) < firstMonth -> today
+        validateRange && CalendarMonth.of(selectedDay) > lastMonth -> today
+        else -> selectedDay
+    }
+    val resolvedMonth = if (resolvedDay == selectedDay) {
+        if (validateRange) monthIndex.coerceIn(firstMonth.index, lastMonth.index) else monthIndex
+    } else {
+        CalendarMonth.of(resolvedDay).index
+    }
+    return resolvedDay to resolvedMonth
+}

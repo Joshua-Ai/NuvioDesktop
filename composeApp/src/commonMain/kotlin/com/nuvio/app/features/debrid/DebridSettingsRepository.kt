@@ -1,5 +1,6 @@
 package com.nuvio.app.features.debrid
 
+import com.nuvio.app.features.profiles.ProfileRepository
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -41,7 +42,44 @@ object DebridSettingsRepository {
     }
 
     fun onProfileChanged() {
+        // Resolved links were minted with the previous profile's API key.
+        DirectDebridPlaybackResolver.clearResolvedCache()
         loadFromDisk()
+    }
+
+    /**
+     * Profile-deletion hook for any profile: erase its stored API keys and
+     * settings even when it is not active, so a recreated profile reusing
+     * the index inherits no debrid credentials. In-memory state is dropped
+     * only when the deleted profile is the active one.
+     */
+    fun removeProfile(profileId: Int) {
+        DirectDebridPlaybackResolver.clearResolvedCache()
+        DebridSettingsStorage.removeProfile(profileId)
+        if (ProfileRepository.activeProfileId == profileId) {
+            clearLocalState()
+        }
+    }
+
+    /** Account-wipe hook: forget API keys/settings in memory; storage wipe is the cleaner's job. */
+    fun clearLocalState() {
+        DirectDebridPlaybackResolver.clearResolvedCache()
+        hasLoaded = false
+        enabled = false
+        cloudLibraryEnabled = true
+        providerApiKeys = emptyMap()
+        preferredResolverProviderId = ""
+        instantPlaybackPreparationLimit = 0
+        streamMaxResults = 0
+        streamSortMode = DebridStreamSortMode.DEFAULT
+        streamMinimumQuality = DebridStreamMinimumQuality.ANY
+        streamDolbyVisionFilter = DebridStreamFeatureFilter.ANY
+        streamHdrFilter = DebridStreamFeatureFilter.ANY
+        streamCodecFilter = DebridStreamCodecFilter.ANY
+        streamPreferences = DebridStreamPreferences()
+        streamNameTemplate = DebridStreamFormatterDefaults.NAME_TEMPLATE
+        streamDescriptionTemplate = DebridStreamFormatterDefaults.DESCRIPTION_TEMPLATE
+        _uiState.value = DebridSettings()
     }
 
     fun snapshot(): DebridSettings {
@@ -76,6 +114,9 @@ object DebridSettingsRepository {
         val provider = DebridProviders.byId(providerId) ?: return
         val normalized = value.trim()
         if (providerApiKeys[provider.id].orEmpty() == normalized) return
+        // A rotated/disconnected key must not keep serving links minted
+        // with the old one, nor leave in-flight resolves running under it.
+        DirectDebridPlaybackResolver.clearResolvedCache()
         providerApiKeys = if (normalized.isBlank()) {
             providerApiKeys - provider.id
         } else {

@@ -8,54 +8,58 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.runBlocking
 import java.net.InetSocketAddress
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.Executors
-import java.util.concurrent.TimeUnit
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFails
+import kotlin.test.assertTrue
 
 class PluginRuntimeDesktopTest {
     @BeforeTest
     fun resumeSearch() = PluginRuntime.setSearchPaused(false)
 
     @Test
-    fun `scrapers can wait for network responses at the same time`() = runBlocking {
-        val requests = CountDownLatch(2)
-        val workers = Executors.newFixedThreadPool(2)
+    fun `scraper fetch to loopback is blocked`() = runBlocking {
         val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
-        server.executor = workers
         server.createContext("/") { exchange ->
-            exchange.use {
-                requests.countDown()
-                val status = if (requests.await(5, TimeUnit.SECONDS)) 200 else 504
-                exchange.sendResponseHeaders(status, -1)
-            }
+            exchange.use { exchange.sendResponseHeaders(200, -1) }
         }
         server.start()
         try {
-            val streams = (1..2).map { id ->
-                async {
-                    PluginRuntime.executePlugin(
-                        code = """
-                            module.exports.getStreams = async function(tmdbId) {
-                                const response = await fetch("http://127.0.0.1:${server.address.port}/" + tmdbId);
-                                return response.ok ? [{ title: "Test", url: "https://example.test/" + tmdbId }] : [];
-                            };
-                        """.trimIndent(),
-                        tmdbId = id.toString(),
-                        mediaType = "movie",
-                        season = null,
-                        episode = null,
-                        scraperId = "desktop-fetch-$id",
-                    )
-                }
-            }.awaitAll()
-            assertEquals(listOf("https://example.test/1", "https://example.test/2"), streams.map { it.single().url })
+            val streams = PluginRuntime.executePlugin(
+                code = """
+                    module.exports.getStreams = async function(tmdbId) {
+                        const response = await fetch("http://127.0.0.1:${server.address.port}/" + tmdbId);
+                        return response.ok ? [{ title: "Test", url: "https://example.test/" + tmdbId }] : [];
+                    };
+                """.trimIndent(),
+                tmdbId = "1",
+                mediaType = "movie",
+                season = null,
+                episode = null,
+                scraperId = "desktop-fetch-blocked",
+            )
+            assertEquals(emptyList(), streams)
         } finally {
             server.stop(0)
-            workers.shutdownNow()
         }
+    }
+
+    @Test
+    fun `scrapers do not receive the real TMDB API key`() = runBlocking {
+        val results = PluginRuntime.executePlugin(
+            code = """
+                module.exports.getStreams = async function() {
+                    return [{ title: String(TMDB_API_KEY), url: "https://example.test/movie.mp4" }];
+                };
+            """.trimIndent(),
+            tmdbId = "603",
+            mediaType = "movie",
+            season = null,
+            episode = null,
+            scraperId = "desktop-tmdb-key-test",
+        )
+        assertEquals("__NUVIO_TMDB_KEY_PLACEHOLDER__", results.single().title)
     }
 
     @Test
@@ -83,6 +87,43 @@ class PluginRuntimeDesktopTest {
         assertEquals("https://example.test/movie.mp4", results.single().url)
         assertEquals("1080p", results.single().quality)
         assertEquals("Desktop Test", results.single().provider)
+    }
+
+    @Test
+    fun `busy-looping scraper is interrupted and does not wedge the pool`() = runBlocking {
+        PluginRuntime.scrapeTimeoutOverrideMs = 750L
+        try {
+            val startedMs = System.currentTimeMillis()
+            assertFails {
+                PluginRuntime.executePlugin(
+                    code = "while (true) {}",
+                    tmdbId = "603",
+                    mediaType = "movie",
+                    season = null,
+                    episode = null,
+                    scraperId = "desktop-hung-scraper",
+                )
+            }
+            val elapsedMs = System.currentTimeMillis() - startedMs
+            assertTrue(elapsedMs < 10_000L, "hung scraper took ${elapsedMs}ms to interrupt")
+        } finally {
+            PluginRuntime.scrapeTimeoutOverrideMs = null
+        }
+
+        // The pool thread/permit must be usable again afterwards.
+        val results = PluginRuntime.executePlugin(
+            code = """
+                module.exports.getStreams = async function() {
+                    return [{ title: "After hang", url: "https://example.test/after.mp4" }];
+                };
+            """.trimIndent(),
+            tmdbId = "603",
+            mediaType = "movie",
+            season = null,
+            episode = null,
+            scraperId = "desktop-after-hang",
+        )
+        assertEquals("https://example.test/after.mp4", results.single().url)
     }
 
     @Test

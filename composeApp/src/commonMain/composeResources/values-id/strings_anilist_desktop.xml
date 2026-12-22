@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_anilist_paste_link">Tempel tautan masuk</string>
+    <string name="settings_anilist_paste_title">Selesaikan masuk AniList</string>
+    <string name="settings_anilist_paste_description">Di desktop, browser mungkin tidak mengirim Anda kembali ke Nuvio secara otomatis. Setelah menyetujui, salin alamat lengkap dari browser Anda (dimulai dengan nuvio://auth/anilist dan berisi access_token) lalu tempel di sini. Anda juga dapat menempel token aksesnya saja.</string>
+    <string name="settings_anilist_paste_label">Tautan masuk atau token akses</string>
+    <string name="settings_anilist_paste_action">Hubungkan</string>
+    <string name="settings_anilist_paste_invalid">Itu tidak terlihat seperti tautan masuk AniList. Salin alamat lengkap setelah menyetujui di browser Anda dan coba lagi.</string>
+</resources>

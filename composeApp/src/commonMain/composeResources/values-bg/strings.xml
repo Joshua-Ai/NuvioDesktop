@@ -393,7 +393,7 @@
     <string name="server_error_official_active">Официалният сървър вече е активен.</string>
     <string name="server_error_official_available">Официалният сървър не е наличен.</string>
     <string name="server_error_connection">Неуспешно свързване към сървъра.</string>
-    <string name="server_error_http">Сървърът върна HTTP грешка.</string>
+    <string name="server_error_http">Сървърът върна HTTP грешка %1$d.</string>
     <string name="server_error_response_too_large">Отговорът от сървъра е твърде голям.</string>
     <string name="server_error_invalid_document">Сървърът върна невалиден документ.</string>
     <string name="server_error_version">Неподдържана версия на сървъра.</string>
@@ -659,14 +659,11 @@
     <string name="detail_tab_trailer">Трейлър</string>
     <string name="detail_trailer_category_count">%1$s (%2$d)</string>
     <string name="detail_trailers_title">Трейлъри</string>
-    <string name="downloads_empty_episodes">Няма завършени епизоди</string>
     <string name="downloads_empty_title">Все още няма изтегляния</string>
-    <string name="downloads_episode_count">%1$d изтеглен(и) епизод(а)</string>
     <string name="downloads_open_directory">Отвори папката за изтегляния</string>
     <string name="downloads_open_directory_failed">Неуспешно отваряне на папката за изтегляния</string>
     <string name="downloads_section_active">Активни</string>
     <string name="downloads_section_movies">Филми</string>
-    <string name="downloads_section_shows">Сериали</string>
     <string name="downloads_show_downloads">Покажи изтеглянията</string>
     <string name="downloads_status_completed">Завършено • %1$s</string>
     <string name="downloads_status_downloading">Изтегляне • %1$s</string>
@@ -1245,7 +1242,7 @@
     <string name="settings_playback_threshold_mode_percentage">Процент</string>
     <string name="settings_playback_threshold_percentage">Прагов процент</string>
     <string name="settings_playback_threshold_percentage_description">Резервен вариант, когато няма времеви маркер за финал.</string>
-    <string name="settings_playback_threshold_percentage_value">%1$s%</string>
+    <string name="settings_playback_threshold_percentage_value">%1$s%%</string>
     <string name="settings_playback_timeout_instant">Незабавно</string>
     <string name="settings_playback_timeout_seconds">%1$sс</string>
     <string name="settings_playback_timeout_unlimited">Неограничено</string>
@@ -1699,7 +1696,7 @@
     <string name="streams_no_direct_link">Няма директна връзка към източник</string>
     <string name="streams_no_metadata">Няма налични метаданни</string>
     <string name="streams_refresh">Обнови източчниците</string>
-    <string name="streams_resume_from_percent">Продължи от %1$d%</string>
+    <string name="streams_resume_from_percent">Продължи от %1$d%%</string>
     <string name="streams_resume_from_time">Продължи от %1$s</string>
     <string name="streams_size">РАЗМЕР %1$s</string>
     <string name="streams_torrent_not_supported">Този тип източник не се поддържа</string>
@@ -1726,7 +1723,7 @@
     <string name="updates_download_failed">Изтеглянето не бе успешно</string>
     <string name="updates_download_empty_body">Празно тяло на изтегленото</string>
     <string name="updates_download_file_missing">Изтегленият файл с актуализация липсва.</string>
-    <string name="updates_downloading_progress">Изтегляне %1$d%</string>
+    <string name="updates_downloading_progress">Изтегляне %1$d%%</string>
     <string name="updates_debug_test_complete">Тестът на банера е завършен</string>
     <string name="updates_debug_test_description">Преглед на банера и симулиран напредък на изтегляне.</string>
     <string name="updates_debug_test_title">Тестово известие за обновления</string>
@@ -2380,8 +2377,8 @@
     <string name="player_external_loading_subtitles">Зареждане на субтитри от добавки...</string>
     <string name="player_external_downloading_subtitles">Изтегляне на субтитри...</string>
     <plurals name="entity_browse_title_count">
-        <item quantity="one">%d заглавие</item>
-        <item quantity="other">%d заглавия</item>
+        <item quantity="one">%1$d заглавие</item>
+        <item quantity="other">%1$d заглавия</item>
     </plurals>
     <string name="entity_browse_title_count_one">%1$d заглавие</string>
     <string name="entity_browse_title_count_other">%1$d заглавия</string>

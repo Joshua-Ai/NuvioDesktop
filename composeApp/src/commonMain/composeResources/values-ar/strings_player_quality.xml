@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="player_quality_current">الجودة الحالية</string>
+    <string name="player_quality_currently_playing">قيد التشغيل الآن</string>
+    <string name="player_quality_no_variants_stream">لا يوفر هذا البث بدائل جودة قابلة للتحديد.</string>
+    <string name="player_quality_no_variants_channel">لا توفر هذه القناة بدائل جودة قابلة للتحديد.</string>
+    <string name="player_quality_auto">تلقائي</string>
+    <string name="player_quality_auto_with_label">تلقائي (%1$s)</string>
+    <string name="player_quality_recommended_compatible">الجودة المتوافقة الموصى بها</string>
+    <string name="player_quality_recommended_with_label">موصى بها: %1$s</string>
+    <string name="player_quality_recommended_for_device">موصى بها لهذا الجهاز</string>
+    <string name="player_quality_selected">تم التحديد</string>
+    <string name="player_quality_inspect_failed">تعذر فحص بدائل جودة HLS.</string>
+    <string name="player_quality_prepare_failed">تعذر تجهيز بدائل جودة HLS.</string>
+</resources>

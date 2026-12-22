@@ -81,10 +81,14 @@ object StreamBadgePresentation {
     internal fun merge(
         groups: List<AddonStreamGroup>,
         matchedByKey: Map<String, List<StreamBadge>>,
+        onlyGroupIds: Set<String>? = null,
     ): List<AddonStreamGroup> {
         if (matchedByKey.isEmpty()) return groups
         var anyChanged = false
         val merged = groups.map { group ->
+            // Delta merge: groups that queued none of these streams cannot
+            // contain a match, so don't build a match key per stream in them.
+            if (onlyGroupIds != null && group.addonId !in onlyGroupIds) return@map group
             var changed = false
             val streams = group.streams.map { stream ->
                 val badges = matchedByKey[StreamBadgeMatcher.matchKey(stream)] ?: return@map stream

@@ -38,6 +38,9 @@ internal expect object DebridSettingsStorage {
     fun loadPendingDeviceAuthorization(providerId: String): String?
     fun savePendingDeviceAuthorization(providerId: String, payload: String)
     fun clearPendingDeviceAuthorization(providerId: String)
+
+    /** Erases every stored key of [profileId] (profile deletion), active or not. */
+    fun removeProfile(profileId: Int)
     fun exportToSyncPayload(): JsonObject
     fun replaceFromSyncPayload(payload: JsonObject)
 }

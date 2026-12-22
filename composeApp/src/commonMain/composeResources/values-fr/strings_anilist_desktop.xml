@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_anilist_paste_link">Coller le lien de connexion</string>
+    <string name="settings_anilist_paste_title">Terminer la connexion à AniList</string>
+    <string name="settings_anilist_paste_description">Sur ordinateur, le navigateur peut ne pas vous renvoyer automatiquement vers Nuvio. Après l’approbation, copiez l’adresse complète depuis votre navigateur (elle commence par nuvio://auth/anilist et contient access_token) et collez-la ici. Vous pouvez aussi coller uniquement le jeton d’accès.</string>
+    <string name="settings_anilist_paste_label">Lien de connexion ou jeton d’accès</string>
+    <string name="settings_anilist_paste_action">Connecter</string>
+    <string name="settings_anilist_paste_invalid">Cela ne ressemble pas à un lien de connexion AniList. Copiez l’adresse complète après l’approbation dans votre navigateur, puis réessayez.</string>
+</resources>

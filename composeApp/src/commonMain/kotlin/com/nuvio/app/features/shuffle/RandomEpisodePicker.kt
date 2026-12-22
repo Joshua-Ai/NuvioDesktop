@@ -16,10 +16,7 @@ internal class RandomEpisodePicker(
     private val random: Random = Random.Default,
     todayIsoDate: String = CurrentDateProvider.todayIsoDate()
 ) {
-    private val episodes = videos.filter { (it.season ?: 0) > 0 && it.episode != null }
-        .filterUnavailableFutureSeasons(todayIsoDate)
-        .filter { it.isReleasedBy(todayIsoDate) }
-        .filter { it.id.isNotBlank() && (it.episode ?: 0) > 0 }
+    private val episodes = releasedShuffleEpisodes(videos, todayIsoDate)
         .distinctBy { it.season to it.episode }
         .distinctBy { it.id }
     private val watchedKeys = watchedEpisodes + episodeProgress
@@ -67,3 +64,22 @@ internal class RandomEpisodePicker(
     private fun candidates(includeWatched: Boolean): List<MetaVideo> =
         if (includeWatched) episodes else unwatchedEpisodes
 }
+
+/**
+ * Episodes the shuffle picker can actually pick: numbered, released,
+ * non-special. UI gates (e.g. whether to offer the Shuffle button)
+ * should use this rather than counting any season/episode video, which
+ * offers shuffle for shows whose episodes are all upcoming.
+ */
+internal fun releasedShuffleEpisodes(
+    videos: List<MetaVideo>,
+    todayIsoDate: String = CurrentDateProvider.todayIsoDate(),
+): List<MetaVideo> = videos.filter { (it.season ?: 0) > 0 && it.episode != null }
+    .filterUnavailableFutureSeasons(todayIsoDate)
+    .filter { it.isReleasedBy(todayIsoDate) }
+    .filter { it.id.isNotBlank() && (it.episode ?: 0) > 0 }
+
+internal fun hasShuffleableEpisodes(
+    videos: List<MetaVideo>,
+    todayIsoDate: String = CurrentDateProvider.todayIsoDate(),
+): Boolean = releasedShuffleEpisodes(videos, todayIsoDate).isNotEmpty()

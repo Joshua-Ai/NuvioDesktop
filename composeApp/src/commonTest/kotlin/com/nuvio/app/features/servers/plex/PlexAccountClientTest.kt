@@ -73,18 +73,19 @@ class PlexAccountClientTest {
     fun listsServersWithTheTokenEachOneTakes() = runTest {
         val (plex, _) = account {
             200 to """[
-                {"name":"Home","provides":"server","clientIdentifier":"m1","owned":true,"connections":[
+                {"name":"Home","provides":"server","clientIdentifier":"m1","owned":true,"accessToken":"server-token","connections":[
                   {"address":"192.168.1.20","port":32400,"uri":"https://192-168-1-20.abc.plex.direct:32400","local":true},
                   {"address":"203.0.113.5","port":32400,"uri":"https://203-0-113-5.abc.plex.direct:32400","local":false}]},
                 {"name":"Friend","provides":"server","clientIdentifier":"m2","owned":false,"accessToken":"friend-token","connections":[]},
                 {"name":"No token","provides":"server","clientIdentifier":"m3","owned":false,"connections":[]},
+                {"name":"Owned no token","provides":"server","clientIdentifier":"m4","owned":true,"connections":[]},
                 {"name":"Phone","provides":"player","clientIdentifier":"p1","owned":true}]"""
         }
 
         val servers = plex.servers("account-token")
 
         assertEquals(listOf("m1", "m2"), servers.map { it.machineId })
-        assertEquals(listOf("account-token", "friend-token"), servers.map { it.accessToken })
+        assertEquals(listOf("server-token", "friend-token"), servers.map { it.accessToken })
         assertEquals(
             listOf(
                 "https://192-168-1-20.abc.plex.direct:32400",
@@ -137,15 +138,30 @@ class PlexAccountClientTest {
     )
 
     @Test
-    fun prefersTheInternetThenTheHomeNetworkThenRelay() = runTest {
+    fun prefersEncryptedHomeThenTheInternetThenPlainHomeThenRelay() = runTest {
         val (plex, _) = account { error("No request expected") }
 
         val both = plex.reach(server) { "m1" }
+        val encryptedHome = plex.reach(
+            PlexServer(
+                machineId = server.machineId,
+                name = server.name,
+                owned = server.owned,
+                accessToken = server.accessToken,
+                addresses = server.addresses +
+                    PlexAddress("https://192-168-1-20.abc.plex.direct:32400", local = true, relay = false),
+            ),
+        ) { "m1" }
         val homeOnly = plex.reach(server) { address -> "m1".takeIf { "192.168" in address } }
         val relay = plex.reach(server) { address -> "m1".takeIf { "relay" in address } }
         val offline = plex.reach(server) { "another-server" }
 
+        // Plain-http home loses to encrypted remote; encrypted home beats both.
         assertEquals(PlexReach.REMOTE to "https://203-0-113-5.abc.plex.direct:32400", both.reach to both.address)
+        assertEquals(
+            PlexReach.LOCAL to "https://192-168-1-20.abc.plex.direct:32400",
+            encryptedHome.reach to encryptedHome.address,
+        )
         assertEquals(PlexReach.LOCAL to "http://192.168.1.20:32400", homeOnly.reach to homeOnly.address)
         assertEquals(PlexReach.RELAY, relay.reach)
         assertEquals(PlexReach.OFFLINE to null, offline.reach to offline.address)

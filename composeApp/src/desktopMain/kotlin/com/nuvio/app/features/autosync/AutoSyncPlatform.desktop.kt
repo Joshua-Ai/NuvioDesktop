@@ -1,5 +1,6 @@
 package com.nuvio.app.features.autosync
 
+import com.nuvio.app.core.network.NuvioDns
 import com.nuvio.app.features.addons.desktopHttpClient
 import java.io.IOException
 import java.io.InputStream
@@ -14,19 +15,54 @@ import kotlinx.coroutines.job
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import okhttp3.Call
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.Interceptor
 import okhttp3.Callback
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
 
+/**
+ * OkHttp strips `Authorization` on a cross-host redirect but forwards custom
+ * credential headers (Cookie, debrid/API keys, Referer) verbatim. Subtitle
+ * and container-index requests carry stream/subtitle headers to URLs that
+ * addons control, so on any host change (or https->http downgrade) keep only
+ * the headers these fetches actually need. The original host rides in the
+ * request tag; network interceptors run per redirect hop.
+ */
+internal class StripCredentialsOnRedirectInterceptor : Interceptor {
+    override fun intercept(chain: Interceptor.Chain): Response {
+        val request = chain.request()
+        val origin = request.tag(String::class.java)
+        val url = request.url
+        val sameOrigin = origin == null || origin == "${url.scheme}://${url.host}"
+        if (sameOrigin) return chain.proceed(request)
+        val stripped = request.newBuilder()
+        request.headers.names().forEach { name ->
+            if (name.lowercase() !in setOf("accept", "range", "user-agent")) {
+                stripped.removeHeader(name)
+            }
+        }
+        return chain.proceed(stripped.build())
+    }
+}
+
 /** Dedicated client for container index range requests, kept apart from Nuvio's shared pool. */
 private val containerIndexHttpClient: OkHttpClient by lazy {
     OkHttpClient.Builder()
+        .addNetworkInterceptor(StripCredentialsOnRedirectInterceptor())
+        .dns(NuvioDns)
         .connectTimeout(3, TimeUnit.SECONDS)
         .readTimeout(4, TimeUnit.SECONDS)
         .callTimeout(5, TimeUnit.SECONDS)
         .followRedirects(true)
         .followSslRedirects(true)
+        .build()
+}
+
+private val subtitleHttpClient: OkHttpClient by lazy {
+    desktopHttpClient.newBuilder()
+        .addNetworkInterceptor(StripCredentialsOnRedirectInterceptor())
         .build()
 }
 
@@ -39,10 +75,15 @@ internal actual suspend fun <T> autoSyncHttpGet(
 ): T {
     val requestBuilder = Request.Builder().url(url).get()
     headers.forEach { (name, value) -> requestBuilder.header(name, value) }
+    // Tag with the origin the credential headers were intended for.
+    url.toHttpUrlOrNull()?.let { parsed ->
+        requestBuilder.tag(String::class.java, "${parsed.scheme}://${parsed.host}")
+    }
 
     val client = when (kind) {
         AutoSyncHttpClientKind.CONTAINER_INDEX -> containerIndexHttpClient
-        AutoSyncHttpClientKind.SUBTITLE -> desktopHttpClient
+        // Derived client: shares the pool/DNS, adds the redirect strip.
+        AutoSyncHttpClientKind.SUBTITLE -> subtitleHttpClient
     }
     val call = client.newCall(requestBuilder.build())
     if (timeoutMs != null) call.timeout().timeout(timeoutMs, TimeUnit.MILLISECONDS)

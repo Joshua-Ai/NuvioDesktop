@@ -3,15 +3,24 @@ package com.nuvio.app.features.player
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.nuvio.app.features.home.MetaPreview
 import com.nuvio.app.features.p2p.P2pLoadingStatus
+import com.nuvio.app.features.player.skip.MovieRecommendationCard
 import com.nuvio.app.features.player.skip.NextEpisodeCard
 import com.nuvio.app.features.player.skip.NextEpisodeInfo
 import com.nuvio.app.features.player.skip.SkipIntroButton
@@ -34,6 +43,7 @@ internal fun BoxScope.PlayerPlaybackOverlays(
     title: String,
     onBackWithProgress: () -> Unit,
     openingLoadingMessage: String?,
+    openingNetworkSpeed: String? = null,
     p2pInitialLoadingProgress: Float?,
     showP2pRebufferStats: Boolean,
     p2pRebufferMessage: String?,
@@ -59,6 +69,12 @@ internal fun BoxScope.PlayerPlaybackOverlays(
     blurUnwatchedEpisodes: Boolean,
     onPlayNextEpisode: () -> Unit,
     onDismissNextEpisode: () -> Unit,
+    movieRecommendations: List<MetaPreview> = emptyList(),
+    showMovieRecommendationCard: Boolean = false,
+    movieRecommendationStage: Int = 0,
+    movieRecommendationsPerformanceEnabled: Boolean = false,
+    onOpenMovieRecommendation: (MetaPreview) -> Unit = {},
+    onDismissMovieRecommendations: () -> Unit = {},
     stillWatchingCountdown: Int?,
     onContinueStillWatching: () -> Unit,
     onExitStillWatching: () -> Unit,
@@ -66,6 +82,15 @@ internal fun BoxScope.PlayerPlaybackOverlays(
     onPlayWithoutAudio: (() -> Unit)? = null,
     onDismissError: () -> Unit,
 ) {
+    // Skip button and next-episode card share the bottom-end corner: the card
+    // lifts above the measured skip button so the two never overlap.
+    var skipHeightPx by remember { mutableIntStateOf(0) }
+    val density = LocalDensity.current
+    val cardBottom = if (skipHeightPx > 0) {
+        overlayBottomPadding + with(density) { skipHeightPx.toDp() } + PlayerSkipButtonGap
+    } else {
+        overlayBottomPadding
+    }
     AnimatedVisibility(
         visible = playerControlsLocked && lockedOverlayVisible,
         enter = fadeIn(),
@@ -96,6 +121,7 @@ internal fun BoxScope.PlayerPlaybackOverlays(
             horizontalSafePadding = horizontalSafePadding,
             modifier = Modifier.fillMaxSize(),
             message = openingLoadingMessage,
+            networkSpeed = openingNetworkSpeed,
             progress = p2pInitialLoadingProgress,
         )
     }
@@ -118,19 +144,23 @@ internal fun BoxScope.PlayerPlaybackOverlays(
     )
 
     if (!playerControlsLocked) {
-        SkipIntroButton(
-            interval = if (!initialLoadCompleted || pausedOverlayVisible) null else activeSkipInterval,
-            skipsToPostCredits = skipsToPostCredits,
-            dismissed = skipIntervalDismissed,
-            controlsVisible = controlsVisible,
-            onSkip = {
-                activeSkipInterval?.let(onSkipInterval)
-            },
-            onDismiss = onDismissSkipInterval,
+        Box(
             modifier = Modifier
-                .align(Alignment.BottomStart)
-                .padding(start = sliderEdgePadding, bottom = overlayBottomPadding),
-        )
+                .align(Alignment.BottomEnd)
+                .padding(end = sliderEdgePadding, bottom = overlayBottomPadding)
+                .onSizeChanged { skipHeightPx = it.height },
+        ) {
+            SkipIntroButton(
+                interval = if (!initialLoadCompleted || pausedOverlayVisible) null else activeSkipInterval,
+                skipsToPostCredits = skipsToPostCredits,
+                dismissed = skipIntervalDismissed,
+                controlsVisible = controlsVisible,
+                onSkip = {
+                    activeSkipInterval?.let(onSkipInterval)
+                },
+                onDismiss = onDismissSkipInterval,
+            )
+        }
     }
 
     if (isSeries && (!playerControlsLocked || stillWatchingCountdown != null)) {
@@ -147,7 +177,22 @@ internal fun BoxScope.PlayerPlaybackOverlays(
             onDismiss = if (stillWatchingCountdown != null) onExitStillWatching else onDismissNextEpisode,
             modifier = Modifier
                 .align(Alignment.BottomEnd)
-                .padding(end = sliderEdgePadding, bottom = overlayBottomPadding),
+                .padding(end = sliderEdgePadding, bottom = cardBottom),
+        )
+    }
+
+    if (!isSeries && !playerControlsLocked) {
+        MovieRecommendationCard(
+            recommendations = movieRecommendations,
+            stage = movieRecommendationStage,
+            dismissed = !showMovieRecommendationCard,
+            controlsVisible = controlsVisible,
+            performanceEnabled = movieRecommendationsPerformanceEnabled,
+            onOpen = onOpenMovieRecommendation,
+            onDismiss = onDismissMovieRecommendations,
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(end = sliderEdgePadding, bottom = cardBottom),
         )
     }
 
@@ -159,3 +204,5 @@ internal fun BoxScope.PlayerPlaybackOverlays(
         )
     }
 }
+
+private val PlayerSkipButtonGap = 8.dp

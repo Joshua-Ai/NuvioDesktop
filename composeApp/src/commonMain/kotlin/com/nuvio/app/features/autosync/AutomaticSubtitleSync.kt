@@ -1,9 +1,11 @@
 package com.nuvio.app.features.autosync
 
+import com.nuvio.app.core.concurrent.PlaybackWorkGate
 import com.nuvio.app.features.player.SubtitleLanguageMatching
 import com.nuvio.app.features.addons.RawHttpResponse
 import com.nuvio.app.features.player.SubtitleSyncCue
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -25,6 +27,12 @@ import kotlin.math.roundToLong
 
 internal val autoSyncCpuDispatcher = Dispatchers.Default.limitedParallelism(2)
 
+/** Single-thread variant for performance mode: matching must not take both cores. */
+private val autoSyncCpuDispatcherLean = Dispatchers.Default.limitedParallelism(1)
+
+internal fun autoSyncCpuDispatcherFor(parallelism: Int): CoroutineDispatcher =
+    if (parallelism <= 1) autoSyncCpuDispatcherLean else autoSyncCpuDispatcher
+
 /**
  * AutoSync V2, shared by every platform.
  *
@@ -35,9 +43,7 @@ internal val autoSyncCpuDispatcher = Dispatchers.Default.limitedParallelism(2)
  */
 internal object AutomaticSubtitleSync {
     private const val MIN_SELECTED_CUES = 1
-    private const val MAX_PARALLEL_ALTERNATIVE_DOWNLOADS = 6
-    private const val MAX_PARALLEL_ALTERNATIVE_PARSES = 2
-    private const val MAX_PARALLEL_ALTERNATIVE_MATCHES = 2
+    // Fan-out caps live in AutoSyncWorkBudget (performance mode leans them down).
     private const val EXCEPTIONAL_MATCH_QUALITY = 0.95
     private const val EXCEPTIONAL_MATCH_TARGET_COVERAGE = 0.99
     private const val EXCEPTIONAL_MATCH_REFERENCE_COVERAGE = 0.97
@@ -89,6 +95,12 @@ internal object AutomaticSubtitleSync {
     private const val MAX_SUBTITLE_RESPONSE_BYTES = 4 * 1024 * 1024
     private const val MAX_PARSED_SUBTITLE_CACHE_ENTRIES = 8
 
+    // Byte budget on top of the entry cap: 8 x (4 MiB raw + cues) retained
+    // for process lifetime is a real slice of a 4 GB Go 2. Perf halves it.
+    private const val MAX_PARSED_SUBTITLE_CACHE_BYTES = 8L * 1024L * 1024L
+    private const val MAX_PARSED_SUBTITLE_CACHE_BYTES_PERF = 4L * 1024L * 1024L
+    private var parsedSubtitleCacheBytes = 0L
+
     private val parsedSubtitleCacheLock = SynchronizedObject()
     private val parsedSubtitleCache =
         AutoSyncLruCache<ParsedSubtitleCacheKey, CachedParsedSubtitle>(MAX_PARSED_SUBTITLE_CACHE_ENTRIES)
@@ -112,11 +124,19 @@ internal object AutomaticSubtitleSync {
 
     internal suspend fun warmIndexedReferences(indexedTimeline: IndexedEmbeddedTimeline) {
         if (indexedTimeline.tracks.isEmpty()) return
-        prepareIndexedReferences(indexedTimeline)
+        val budget = AutoSyncWorkBudget.resolve(
+            performanceMode = PlaybackWorkGate.isPerformanceMode,
+            aggressiveMode = false,
+        )
+        prepareIndexedReferences(
+            indexedTimeline,
+            cpuDispatcher = autoSyncCpuDispatcherFor(budget.cpuParallelism),
+        )
     }
 
     private suspend fun prepareIndexedReferences(
         indexedTimeline: IndexedEmbeddedTimeline,
+        cpuDispatcher: CoroutineDispatcher = autoSyncCpuDispatcher,
     ): PreparedIndexedReferences {
         val owned = kotlinx.coroutines.CompletableDeferred<PreparedIndexedReferences>()
         val existing: kotlinx.coroutines.CompletableDeferred<PreparedIndexedReferences>? =
@@ -146,7 +166,7 @@ internal object AutomaticSubtitleSync {
                 existing.await()
             } catch (cancel: CancellationException) {
                 currentCoroutineContext().ensureActive()
-                prepareIndexedReferences(indexedTimeline)
+                prepareIndexedReferences(indexedTimeline, cpuDispatcher)
             }
         }
 
@@ -179,6 +199,7 @@ internal object AutomaticSubtitleSync {
                 referenceTracks = rawRefs,
                 forcedFallbackTracks = rawForced,
                 activityCache = activityCache,
+                cpuDispatcher = cpuDispatcher,
             )
 
             val prepared = PreparedIndexedReferences(
@@ -205,12 +226,13 @@ internal object AutomaticSubtitleSync {
         referenceTracks: List<ReferenceTrack>,
         forcedFallbackTracks: List<ReferenceTrack>,
         activityCache: MutableMap<String, AutoSyncTimelineRetimer.PreparedActivity?>,
+        cpuDispatcher: CoroutineDispatcher = autoSyncCpuDispatcher,
     ): Pair<List<ReferenceTrack>, List<ReferenceTrack>> {
         var refs = referenceTracks
         if (refs.size >= 3) {
             val consistencyContext = currentCoroutineContext()
             val checkedTracks = refs.take(AutoSyncReferenceConsistency.MAX_CHECKED_REFERENCES)
-            val outliers = withContext(autoSyncCpuDispatcher) {
+            val outliers = withContext(cpuDispatcher) {
                 AutoSyncReferenceConsistency.findOutliers(
                     references = checkedTracks.mapNotNull { track ->
                         preparedReferenceActivity(track, activityCache)?.let {
@@ -239,9 +261,31 @@ internal object AutomaticSubtitleSync {
         sourceHeaders: Map<String, String> = emptyMap(),
         /** False when the player does not feed [EmbeddedSubtitleCueStore] (libmpv): indexed references only. */
         allowLiveReference: Boolean = true,
+        /** Cap for a follow-up search so two searches cannot each spend a full deadline. */
+        searchDeadlineCapMs: Long? = null,
     ): AutoSyncResolvedTimeline? {
         Unit
-        val aggressiveMode = AutoSyncPreferencesRepository.aggressiveMode.value
+        // Lean budget + stagger: the original subtitle already displays, so
+        // matching waits out the buffering window instead of competing with
+        // it (45 s in performance mode, 8 s otherwise; no wait outside
+        // playback, e.g. tests, or once the slot has passed).
+        val resolvedBudget = AutoSyncWorkBudget.resolve(
+            performanceMode = PlaybackWorkGate.isPerformanceMode,
+            aggressiveMode = AutoSyncPreferencesRepository.aggressiveMode.value,
+        )
+        val budget = if (searchDeadlineCapMs != null) {
+            resolvedBudget.copy(
+                searchDeadlineMs = minOf(resolvedBudget.searchDeadlineMs, searchDeadlineCapMs),
+            )
+        } else {
+            resolvedBudget
+        }
+        val aggressiveMode = budget.aggressiveMode
+        val cpuDispatcher = autoSyncCpuDispatcherFor(budget.cpuParallelism)
+        PlaybackWorkGate.awaitStartupStagger(
+            performanceMs = AutoSyncWorkBudget.STARTUP_DELAY_PERFORMANCE_MS,
+            normalMs = AutoSyncWorkBudget.STARTUP_DELAY_MS,
+        )
 
         val result = supervisorScope {
             val indexedTimelineDeferred = async {
@@ -270,6 +314,7 @@ internal object AutomaticSubtitleSync {
                             url = selectedSubtitleUrl,
                             headers = selectedSubtitleHeaders,
                             rawBodyOverride = body,
+                            cpuDispatcher = cpuDispatcher,
                         )
                     }
                 } else {
@@ -277,14 +322,15 @@ internal object AutomaticSubtitleSync {
                         url = selectedSubtitleUrl,
                         headers = selectedSubtitleHeaders,
                         languageHint = preferredLanguage,
+                        cpuDispatcher = cpuDispatcher,
                     )
                 }
             }
 
             // Overlap same-language candidate downloads with embedded timeline indexing.
             // Scoring remains entirely V2.
-            val alternativeDownloadSemaphore = Semaphore(MAX_PARALLEL_ALTERNATIVE_DOWNLOADS)
-            val alternativeParseSemaphore = Semaphore(MAX_PARALLEL_ALTERNATIVE_PARSES)
+            val alternativeDownloadSemaphore = Semaphore(budget.maxParallelDownloads)
+            val alternativeParseSemaphore = Semaphore(budget.maxParallelParses)
             val prefetchedAlternativeLoads =
                 linkedMapOf<String, Deferred<LoadedSubtitle?>>()
 
@@ -309,6 +355,8 @@ internal object AutomaticSubtitleSync {
                             )
                     }
                     .distinctBy { it.url }
+                    // Pool cap includes the selected subtitle (added later).
+                    .take((budget.maxCandidates - 1).coerceAtLeast(0))
                     .toList()
             }
 
@@ -322,7 +370,7 @@ internal object AutomaticSubtitleSync {
                 for (candidate in candidates) {
                     if (
                         indexedTimelineDeferred.isCompleted ||
-                        activeCount >= MAX_PARALLEL_ALTERNATIVE_DOWNLOADS
+                        activeCount >= budget.maxParallelDownloads
                     ) {
                         break
                     }
@@ -331,10 +379,11 @@ internal object AutomaticSubtitleSync {
                     prefetchedAlternativeLoads[candidate.url] = async {
                         loadSelectedSubtitle(
                             url = candidate.url,
-                            headers = emptyMap(),
+                            headers = candidate.headers,
                             languageHint = candidate.language,
                             downloadSemaphore = alternativeDownloadSemaphore,
                             parseSemaphore = alternativeParseSemaphore,
+                            cpuDispatcher = cpuDispatcher,
                         )
                     }
                     activeCount++
@@ -348,7 +397,7 @@ internal object AutomaticSubtitleSync {
                 val activePrefetches =
                     prefetchedAlternativeLoads.values.filterNot { it.isCompleted }
 
-                if (activePrefetches.size < MAX_PARALLEL_ALTERNATIVE_DOWNLOADS) {
+                if (activePrefetches.size < budget.maxParallelDownloads) {
                     // Candidate providers can populate after AutoSync starts. Poll only while
                     // there is spare capacity; a full prefetch set already has useful work.
                     withTimeoutOrNull(FALLBACK_CANDIDATE_POLL_MS) {
@@ -415,6 +464,7 @@ internal object AutomaticSubtitleSync {
                             )
                     }
                     .distinctBy { it.url }
+                    .take((budget.maxCandidates - 1).coerceAtLeast(0))
                     .toList()
 
             var availableCandidates = currentExternalCandidates()
@@ -486,10 +536,11 @@ internal object AutomaticSubtitleSync {
                         val job = async {
                             loadSelectedSubtitle(
                                 url = candidate.url,
-                                headers = emptyMap(),
+                                headers = candidate.headers,
                                 languageHint = candidate.language,
                                 downloadSemaphore = alternativeDownloadSemaphore,
                                 parseSemaphore = alternativeParseSemaphore,
+                                cpuDispatcher = cpuDispatcher,
                             )
                         }
                         prefetchedAlternativeLoads[candidate.url] = job
@@ -538,7 +589,7 @@ internal object AutomaticSubtitleSync {
             var usedIndexedReferences = false
 
             if (indexedTimeline != null && indexedTimeline.tracks.isNotEmpty()) {
-                val preparedIndexed = prepareIndexedReferences(indexedTimeline)
+                val preparedIndexed = prepareIndexedReferences(indexedTimeline, cpuDispatcher)
                 referenceTracks = preparedIndexed.referenceTracks
                 forcedFallbackTracks = preparedIndexed.forcedFallbackTracks
                 referenceActivityCache = preparedIndexed.activityCache
@@ -583,6 +634,7 @@ internal object AutomaticSubtitleSync {
                     referenceTracks = referenceTracks,
                     forcedFallbackTracks = forcedFallbackTracks,
                     activityCache = referenceActivityCache,
+                    cpuDispatcher = cpuDispatcher,
                 )
                 referenceTracks = filtered.first
                 forcedFallbackTracks = filtered.second
@@ -615,6 +667,13 @@ internal object AutomaticSubtitleSync {
 
             fun registerCandidate(candidate: AutoSyncSubtitleCandidate) {
                 if (candidate.url.isBlank() || candidate.url in candidateByUrl) return
+                // Hard pool bound even if the provider reorders between
+                // refreshes; the selected subtitle is always admitted.
+                if (candidateByUrl.size >= budget.maxCandidates &&
+                    candidate.url != selectedSubtitleUrl
+                ) {
+                    return
+                }
                 candidateByUrl[candidate.url] = candidate
                 candidateOrder[candidate.url] = nextCandidateIndex++
             }
@@ -652,7 +711,13 @@ internal object AutomaticSubtitleSync {
             }
 
             fun headersForCandidate(url: String): Map<String, String> =
-                if (url == selectedSubtitleUrl) selectedSubtitleHeaders else emptyMap()
+                if (url == selectedSubtitleUrl) {
+                    selectedSubtitleHeaders
+                } else {
+                    // The winner may be a header-protected alternative; its
+                    // body/retime fetch needs the candidate's own headers.
+                    candidateByUrl[url]?.headers.orEmpty()
+                }
 
             fun scheduleMoreLoads() {
                 refreshCandidatePool()
@@ -662,7 +727,7 @@ internal object AutomaticSubtitleSync {
                 }
 
                 for (candidate in candidatesToSchedule) {
-                    if (activeLoads.size >= MAX_PARALLEL_ALTERNATIVE_DOWNLOADS) break
+                    if (activeLoads.size >= budget.maxParallelDownloads) break
 
                     scheduledUrls += candidate.url
                     activeLoads[candidate.url] = async {
@@ -671,10 +736,11 @@ internal object AutomaticSubtitleSync {
                         } else {
                             loadSelectedSubtitle(
                                 url = candidate.url,
-                                headers = emptyMap(),
+                                headers = candidate.headers,
                                 languageHint = candidate.language,
                                 downloadSemaphore = alternativeDownloadSemaphore,
                                 parseSemaphore = alternativeParseSemaphore,
+                                cpuDispatcher = cpuDispatcher,
                             )
                         }
                     }
@@ -717,12 +783,22 @@ internal object AutomaticSubtitleSync {
                 candidate: AutoSyncSubtitleCandidate,
                 loaded: LoadedSubtitle,
             ) {
-                loadedByUrl[candidate.url] = loaded
+                // Drop raw bodies of alternatives once parsed: retaining up
+                // to a pool-full of 1-4 MB bodies is pure GC/RAM pressure.
+                // A winning alternative's body is re-downloaded by the
+                // coordinator (subtitleBody == null path); the selected
+                // subtitle keeps its body as the usual winner.
+                val retained = if (candidate.url == selectedSubtitleUrl) {
+                    loaded
+                } else {
+                    loaded.copy(rawBody = null)
+                }
+                loadedByUrl[candidate.url] = retained
                 val index = candidateOrder[candidate.url] ?: return
                 val alternative = LoadedAlternative(
                     index = index,
                     candidate = candidate,
-                    loaded = loaded,
+                    loaded = retained,
                 )
 
                 val equivalent = timingFamilies.firstOrNull { family ->
@@ -743,7 +819,7 @@ internal object AutomaticSubtitleSync {
                         referenceTracks
                     }
 
-                val initialRankedReferences = withContext(autoSyncCpuDispatcher) {
+                val initialRankedReferences = withContext(cpuDispatcher) {
                     rankReferenceCandidates(
                         target = loaded.cues,
                         referenceTracks = candidateReferenceTracks,
@@ -751,12 +827,12 @@ internal object AutomaticSubtitleSync {
                     )
                 }
 
-                val targetActivity = withContext(autoSyncCpuDispatcher) {
+                val targetActivity = withContext(cpuDispatcher) {
                     AutoSyncTimelineRetimer.prepareUnitActivity(loaded.cues)
                 }
 
                 val preflightResult = if (targetActivity != null) {
-                    withContext(autoSyncCpuDispatcher) {
+                    withContext(cpuDispatcher) {
                         AutoSyncDelayPreflight.evaluate(
                             referenceTracks = initialRankedReferences.map { it.track },
                             target = loaded.cues,
@@ -819,7 +895,7 @@ internal object AutomaticSubtitleSync {
 
             fun startPairJobs() {
                 while (
-                    activePairJobs.size < MAX_PARALLEL_ALTERNATIVE_MATCHES &&
+                    activePairJobs.size < budget.maxParallelMatches &&
                     queuedPairs.isNotEmpty()
                 ) {
                     val hypothesis = queuedPairs.maxWithOrNull(pairComparator) ?: break
@@ -830,7 +906,7 @@ internal object AutomaticSubtitleSync {
 
                     val jobId = nextPairJobId++
                     activePairPriorities[jobId] = hypothesis.schedulingScore
-                    activePairJobs[jobId] = async(autoSyncCpuDispatcher) {
+                    activePairJobs[jobId] = async(cpuDispatcher) {
                         val representative = hypothesis.family.representative
                         val evaluation = evaluatePair(
                             label =
@@ -843,6 +919,7 @@ internal object AutomaticSubtitleSync {
                             preflightEvidence = hypothesis.preflightEvidence,
                             allowPrecomputedDelayFastPath = hypothesis.preflightHint != null,
                             preparedTargetActivity = hypothesis.family.targetActivity,
+                            cpuDispatcher = cpuDispatcher,
                         )
                         CompletedPairEvaluation(
                             hypothesis = hypothesis,
@@ -889,7 +966,7 @@ internal object AutomaticSubtitleSync {
                     val target = family.representative.loaded.cues
                     val preflightResult =
                         if (family.targetActivity != null) {
-                            withContext(autoSyncCpuDispatcher) {
+                            withContext(cpuDispatcher) {
                                 AutoSyncDelayPreflight.evaluate(
                                     referenceTracks = forcedFallbackTracks,
                                     target = target,
@@ -905,7 +982,7 @@ internal object AutomaticSubtitleSync {
                             )
                         }
                     val preflight = preflightResult.best
-                    val rankedReferences = withContext(autoSyncCpuDispatcher) {
+                    val rankedReferences = withContext(cpuDispatcher) {
                         rankReferenceCandidates(
                             target = target,
                             referenceTracks = forcedFallbackTracks,
@@ -934,6 +1011,7 @@ internal object AutomaticSubtitleSync {
                             preflightEvidence = evidence?.search,
                             allowPrecomputedDelayFastPath = isPreflightChampion,
                             preparedTargetActivity = family.targetActivity,
+                            cpuDispatcher = cpuDispatcher,
                         )
                         fallbackPairs++
 
@@ -1068,6 +1146,15 @@ internal object AutomaticSubtitleSync {
                     .maxByOrNull { it.bestSchedulingScore }
             }
 
+            // Pair-search deadline: after it, the best confident match so
+            // far applies instead of searching the whole pool during
+            // playback. Measured from the scheduler phase so a slow
+            // reference wait does not eat the matching budget.
+            val searchStartedMs = autoSyncElapsedRealtimeMs()
+            fun searchRemainingMs(): Long =
+                budget.searchDeadlineMs - (autoSyncElapsedRealtimeMs() - searchStartedMs)
+            fun searchDeadlineExceeded(): Boolean = searchRemainingMs() <= 0L
+
             scheduleMoreLoads()
             startPairJobs()
 
@@ -1081,7 +1168,7 @@ internal object AutomaticSubtitleSync {
                     // consume those results before launching or admitting more speculative work.
                     drainCompletedPairs()
                     if (authoritativeStopFamily() != null) strongStop = true
-                    if (strongStop) break
+                    if (strongStop || searchDeadlineExceeded()) break
 
                     startPairJobs()
                     scheduleMoreLoads()
@@ -1101,18 +1188,25 @@ internal object AutomaticSubtitleSync {
                         if (activeLoads.isEmpty()) break
                     }
 
-                    val event = select<SchedulerEvent> {
-                        activeLoads.forEach { (url, job) ->
-                            job.onAwait { loaded ->
-                                SchedulerEvent.CandidateLoaded(url, loaded)
+                    val remainingMs = searchRemainingMs()
+                    if (remainingMs <= 0L) break
+                    // Bounded wait so a hung load/pair cannot outlive the
+                    // deadline; cancelling the select does not cancel the
+                    // awaited jobs (the finally below does).
+                    val event = withTimeoutOrNull(remainingMs) {
+                        select<SchedulerEvent> {
+                            activeLoads.forEach { (url, job) ->
+                                job.onAwait { loaded ->
+                                    SchedulerEvent.CandidateLoaded(url, loaded)
+                                }
+                            }
+                            activePairJobs.forEach { (jobId, job) ->
+                                job.onAwait { completed ->
+                                    SchedulerEvent.PairEvaluated(jobId, completed)
+                                }
                             }
                         }
-                        activePairJobs.forEach { (jobId, job) ->
-                            job.onAwait { completed ->
-                                SchedulerEvent.PairEvaluated(jobId, completed)
-                            }
-                        }
-                    }
+                    } ?: break
 
                     when (event) {
                         is SchedulerEvent.CandidateLoaded -> {
@@ -1157,7 +1251,8 @@ internal object AutomaticSubtitleSync {
             var winningMatch = bestMatch
             if (
                 (winningFamily == null || winningMatch == null || !winningMatch.timeline.confident) &&
-                forcedFallbackTracks.isNotEmpty()
+                forcedFallbackTracks.isNotEmpty() &&
+                !searchDeadlineExceeded()
             ) {
                 evaluateForcedReferenceFallback()?.let { fallback ->
                     winningFamily = fallback.first
@@ -1231,7 +1326,8 @@ internal object AutomaticSubtitleSync {
         preflightEvidence: AutoSyncTimelineRetimer.DelayOnlySearchEvidence? = null,
         allowPrecomputedDelayFastPath: Boolean = false,
         preparedTargetActivity: AutoSyncTimelineRetimer.PreparedActivity? = null,
-    ): PairEvaluation = withContext(autoSyncCpuDispatcher) {
+        cpuDispatcher: CoroutineDispatcher = autoSyncCpuDispatcher,
+    ): PairEvaluation = withContext(cpuDispatcher) {
         val evaluationContext = currentCoroutineContext()
         val targetActivity =
             preparedTargetActivity ?: AutoSyncTimelineRetimer.prepareUnitActivity(target)
@@ -1555,6 +1651,7 @@ internal object AutomaticSubtitleSync {
         languageHint: String? = null,
         downloadSemaphore: Semaphore? = null,
         parseSemaphore: Semaphore? = null,
+        cpuDispatcher: CoroutineDispatcher = autoSyncCpuDispatcher,
     ): LoadedSubtitle? {
         val cacheKey = ParsedSubtitleCacheKey(url, stableHeaderIdentity(headers))
         if (rawBodyOverride == null) {
@@ -1587,7 +1684,7 @@ internal object AutomaticSubtitleSync {
         }
         val cues = try {
             val parseAndNormalize: suspend () -> List<SubtitleSyncCue> = {
-                withContext(autoSyncCpuDispatcher) {
+                withContext(cpuDispatcher) {
                     val parseContext = currentCoroutineContext()
                     val parsed = AutoSyncSubtitleCueParser.parse(
                         text = text,
@@ -1621,10 +1718,34 @@ internal object AutomaticSubtitleSync {
         // URL/header-only cache substitute bytes from a mutable same-URL resource later.
         if (rawBodyOverride == null) {
             synchronized(parsedSubtitleCacheLock) {
-                parsedSubtitleCache[cacheKey] = CachedParsedSubtitle(
+                val entry = CachedParsedSubtitle(
                     cues = immutable,
                     rawBody = text,
                 )
+                parsedSubtitleCache.remove(cacheKey)?.let {
+                    parsedSubtitleCacheBytes -= it.approxBytes
+                }
+                while (!parsedSubtitleCache.containsKey(cacheKey) &&
+                    parsedSubtitleCache.size >= MAX_PARSED_SUBTITLE_CACHE_ENTRIES
+                ) {
+                    val eldest = parsedSubtitleCache.eldestKey() ?: break
+                    parsedSubtitleCache.remove(eldest)?.let {
+                        parsedSubtitleCacheBytes -= it.approxBytes
+                    }
+                }
+                parsedSubtitleCache[cacheKey] = entry
+                parsedSubtitleCacheBytes += entry.approxBytes
+                val byteBudget = if (PlaybackWorkGate.isPerformanceMode) {
+                    MAX_PARSED_SUBTITLE_CACHE_BYTES_PERF
+                } else {
+                    MAX_PARSED_SUBTITLE_CACHE_BYTES
+                }
+                while (parsedSubtitleCacheBytes > byteBudget && parsedSubtitleCache.size > 1) {
+                    val eldest = parsedSubtitleCache.eldestKey() ?: break
+                    parsedSubtitleCache.remove(eldest)?.let {
+                        parsedSubtitleCacheBytes -= it.approxBytes
+                    }
+                }
             }
         }
         return LoadedSubtitle(
@@ -1651,7 +1772,14 @@ internal object AutomaticSubtitleSync {
     ): String {
         val first = requestSubtitle(url, headers, languageHint)
         if (first.status == 429) {
-            delay(HTTP_429_RETRY_DELAY_MS)
+            // Honour Retry-After (seconds form) within a sane bound instead
+            // of hammering back after a fixed 900 ms.
+            val retryAfterMs = first.headers["retry-after"]
+                ?.trim()?.toLongOrNull()
+                ?.times(1000L)
+                ?.coerceIn(HTTP_429_RETRY_DELAY_MS, 10_000L)
+                ?: HTTP_429_RETRY_DELAY_MS
+            delay(retryAfterMs)
             return validatedSubtitleBody(requestSubtitle(url, headers, languageHint))
         }
         return validatedSubtitleBody(first)
@@ -2102,17 +2230,27 @@ internal object AutomaticSubtitleSync {
         )
     }
 
+    /**
+     * Cache identity for headers without retaining raw credential values in
+     * a process-lifetime cache key: FNV-1a 64 over each value, plus length.
+     */
     private fun stableHeaderIdentity(
         headers: Map<String, String>,
-    ): List<Pair<String, String>> =
+    ): List<Pair<String, Long>> =
         headers.entries
             .sortedBy { it.key.lowercase() }
-            .map { (key, value) -> key.lowercase() to value }
-
+            .map { (key, value) ->
+                var hash = -3750763034362895579L // FNV offset basis
+                for (char in value) {
+                    hash = hash xor char.code.toLong()
+                    hash *= 1099511628211L // FNV prime
+                }
+                key.lowercase() to (hash xor (value.length.toLong() shl 32))
+            }
 
     private data class ParsedSubtitleCacheKey(
         val url: String,
-        val headers: List<Pair<String, String>>,
+        val headers: List<Pair<String, Long>>,
     )
     private data class LoadedSubtitle(
         val cues: List<SubtitleSyncCue>,
@@ -2152,7 +2290,11 @@ internal object AutomaticSubtitleSync {
     private data class CachedParsedSubtitle(
         val cues: List<SubtitleSyncCue>,
         val rawBody: String,
-    )
+    ) {
+        /** Rough retained size: UTF-16 body plus per-cue objects/strings. */
+        val approxBytes: Long =
+            rawBody.length.toLong() * 2L + cues.size.toLong() * 128L
+    }
     private data class LoadedAlternative(
         val index: Int,
         val candidate: AutoSyncSubtitleCandidate,

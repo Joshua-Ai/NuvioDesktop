@@ -2,9 +2,11 @@ package com.nuvio.app.features.player
 
 import com.nuvio.app.core.i18n.localizedNoSubtitleLinesFound
 import com.nuvio.app.core.i18n.localizedSubtitleLinesLoadError
-import com.nuvio.app.features.addons.httpGetTextWithHeaders
 import com.nuvio.app.features.autosync.AutoSyncPlayerController
+import com.nuvio.app.features.autosync.AutomaticSubtitleSync
+import com.nuvio.app.features.settings.PerformanceSettingsRepository
 import com.nuvio.app.features.streams.StreamLinkCacheRepository
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 internal fun PlayerScreenRuntime.fetchAddonSubtitlesForActiveItem() {
@@ -21,10 +23,17 @@ internal fun PlayerScreenRuntime.fetchAddonSubtitlesForActiveItem() {
     // comes from the local engine once the stream is resolved, mirroring NuvioTV where
     // currentStreamUrl is set to the local engine URL for torrents.
     val hashableUrl = p2pResolvedSourceUrl ?: activeSourceUrl
-    if (extras?.videoHash == null && hashableUrl.isNotBlank() &&
+    // Hashing a P2P source range-reads the file tail, forcing the torrent
+    // engine to download its last pieces during playback. In performance
+    // mode (e.g. Surface Go 2) that competes with the playhead, so fetch
+    // subtitles with filename/size extras only.
+    val skipHashForP2pPerformance = p2pResolvedSourceUrl != null &&
+        runCatching { PerformanceSettingsRepository.isEnabled }.getOrDefault(false)
+    if (!skipHashForP2pPerformance && extras?.videoHash == null && hashableUrl.isNotBlank() &&
         (hashableUrl.startsWith("http://", true) || hashableUrl.startsWith("https://", true))
     ) {
-        // Compute hash lazily — same pattern as NuvioTV.
+        // Hash runs concurrently with the first addon fetch in the repository;
+        // it no longer gates subtitle results.
         SubtitleRepository.fetchAddonSubtitlesWithHashComputation(
             type = type,
             videoId = videoId,
@@ -74,14 +83,34 @@ internal fun PlayerScreenRuntime.loadSubtitleAutoSyncCues(force: Boolean = false
     // Offline: the cue download would only hang, so skip it and leave the state as is.
     if (isNetworkOffline()) return
     subtitleAutoSyncState = subtitleAutoSyncState.copy(isLoading = true, errorMessage = null)
+    // The subtitle URL is addon-controlled: never send stream-source headers
+    // (Authorization/Cookie/debrid keys) to it. Only headers supplied for
+    // this exact subtitle URL (stream-provided external subtitles, as
+    // AutoSync resolves them) may accompany the request.
+    val subtitleHeaders = externalSubtitles
+        .firstOrNull { it.url == subtitle.url }
+        ?.headers
     scope.launch {
-        val result = runCatching {
-            val body = httpGetTextWithHeaders(
+        val result = try {
+            // Route through AutoSync's body path: 4 MiB cap, legacy-charset
+            // detection (no mojibake), 429 retry, real cancellation --
+            // instead of the generic 16 MiB addon text fetch.
+            val body = AutomaticSubtitleSync.downloadSubtitleBody(
                 url = subtitle.url,
-                headers = sanitizePlaybackHeaders(activeSourceHeaders),
+                headers = sanitizePlaybackHeaders(subtitleHeaders),
+                languageHint = subtitle.language,
             )
-            fixSubtitleSyncCuesForDisplay(PlayerSubtitleCueParser.parse(body, subtitle.url))
+            Result.success(
+                fixSubtitleSyncCuesForDisplay(PlayerSubtitleCueParser.parse(body, subtitle.url)),
+            )
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (error: Exception) {
+            Result.failure(error)
         }
+        // Stale-result guard: a slow fetch for a subtitle the user has
+        // since replaced must not write its cues into the new selection.
+        if (selectedAddonSubtitle?.url != subtitle.url) return@launch
         result.fold(
             onSuccess = { cues ->
                 subtitleAutoSyncState = subtitleAutoSyncState.copy(
@@ -114,4 +143,38 @@ internal fun PlayerScreenRuntime.applySubtitleAutoSyncCue(cue: SubtitleSyncCue) 
         .toInt()
         .coerceIn(SUBTITLE_DELAY_MIN_MS, SUBTITLE_DELAY_MAX_MS)
     setSubtitleDelay(newDelayMs)
+}
+
+internal fun PlayerScreenRuntime.openSubtitleSyncByEar() {
+    subtitleSyncHeardPositionMs = null
+    subtitleSyncSawPositionMs = null
+    showSubtitleModal = false
+    showSubtitleSyncByEar = true
+}
+
+internal fun PlayerScreenRuntime.closeSubtitleSyncByEar() {
+    showSubtitleSyncByEar = false
+    subtitleSyncHeardPositionMs = null
+    subtitleSyncSawPositionMs = null
+}
+
+internal fun PlayerScreenRuntime.captureSubtitleSyncHeard() {
+    subtitleSyncHeardPositionMs = playbackSnapshot.positionMs.coerceAtLeast(0L)
+    applySubtitleSyncByEarIfReady()
+}
+
+internal fun PlayerScreenRuntime.captureSubtitleSyncSaw() {
+    subtitleSyncSawPositionMs = playbackSnapshot.positionMs.coerceAtLeast(0L)
+    applySubtitleSyncByEarIfReady()
+}
+
+private fun PlayerScreenRuntime.applySubtitleSyncByEarIfReady() {
+    val heardMs = subtitleSyncHeardPositionMs ?: return
+    val sawMs = subtitleSyncSawPositionMs ?: return
+    val newDelayMs = (subtitleDelayMs.toLong() + heardMs - sawMs)
+        .coerceIn(SUBTITLE_DELAY_MIN_MS.toLong(), SUBTITLE_DELAY_MAX_MS.toLong())
+        .toInt()
+    setSubtitleDelay(newDelayMs)
+    subtitleSyncHeardPositionMs = null
+    subtitleSyncSawPositionMs = null
 }

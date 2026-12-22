@@ -15,4 +15,10 @@ internal actual object EpisodeReleaseNotificationsStorage {
             forKey = ProfileScopedKey.of(payloadKey),
         )
     }
+
+    actual fun removePayload(profileId: Int) {
+        NSUserDefaults.standardUserDefaults.removeObjectForKey(
+            ProfileScopedKey.of(payloadKey, profileId),
+        )
+    }
 }

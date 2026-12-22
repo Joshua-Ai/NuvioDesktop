@@ -1,6 +1,8 @@
 package com.nuvio.app.core.network
 
+import com.nuvio.app.core.auth.ProtectedSupabaseSessionManager
 import com.nuvio.app.core.build.AppVersionConfig
+import com.nuvio.app.core.build.AppVersionPolicy
 import io.github.jan.supabase.SupabaseClient
 import io.github.jan.supabase.annotations.SupabaseInternal
 import io.github.jan.supabase.auth.Auth
@@ -35,7 +37,7 @@ object SupabaseProvider {
     @OptIn(SupabaseInternal::class)
     private fun createClient(): SupabaseClient {
         val configuration = ServerConfigurationRepository.active.value
-        val userAgent = "NuvioMobile/${AppVersionConfig.VERSION_NAME.ifBlank { "dev" }}"
+        val userAgent = "${AppVersionPolicy.userAgentAppName}/${AppVersionConfig.VERSION_NAME.ifBlank { "dev" }}"
         lateinit var client: SupabaseClient
         client = createSupabaseClient(
             supabaseUrl = configuration.backendUrl,
@@ -110,7 +112,13 @@ object SupabaseProvider {
                     contentConverter = KotlinxWebsocketSerializationConverter(supabaseJson)
                 }
             }
-            install(Auth)
+            install(Auth) {
+                // Never auth-kt's default SettingsSessionManager: it persists
+                // the refresh token in plaintext platform-default settings
+                // (desktop: registry / ~/.java/.userPrefs, outside the
+                // app-data dir and its wipe). See swarm3 C1.
+                sessionManager = ProtectedSupabaseSessionManager(configuration.backendUrl)
+            }
             install(Postgrest)
             install(Functions)
             install(Storage)

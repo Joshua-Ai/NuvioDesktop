@@ -112,6 +112,7 @@ internal fun StreamInfoOverlay(
                             stringResource(Res.string.stream_info_bitrate),
                             mediaInfo.videoBitrate?.let(::formatBitrate),
                         )
+                        StreamInfoItem("Decoder", mediaInfo.decoderBadge)
                     }
                 }
             }
@@ -307,6 +308,9 @@ internal fun rememberStreamInfoSections(
                 stringResource(Res.string.stream_info_frame_rate) to
                     mediaInfo.videoFrameRate?.let { "${formatDecimal(it.toDouble(), 3)} fps" },
                 stringResource(Res.string.stream_info_bitrate) to mediaInfo.videoBitrate?.let(::formatBitrate),
+                "Decoder" to mediaInfo.decoderBadge,
+                "Cache speed" to mediaInfo.cacheSpeedBytesPerSecond?.let { formatBitrate((it * 8).toInt()) },
+                "Dropped frames" to mediaInfo.droppedFrames?.toString(),
             ),
         )
     } else null

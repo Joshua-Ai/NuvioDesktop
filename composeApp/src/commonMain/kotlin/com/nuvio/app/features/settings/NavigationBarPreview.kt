@@ -26,12 +26,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.unit.dp
 import com.nuvio.app.core.ui.FloatingNavigationBar
 import com.nuvio.app.core.ui.FloatingNavigationItem
 import com.nuvio.app.core.ui.NuvioClassicNavigationBar
 import com.nuvio.app.core.ui.NuvioNavBarScrollState
+import com.nuvio.app.core.ui.background.rememberLiveBlurEnabled
 import com.nuvio.app.core.ui.nuvio
 import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.rememberHazeState
@@ -39,9 +41,17 @@ import nuvio.composeapp.generated.resources.*
 import org.jetbrains.compose.resources.stringResource
 
 @Composable
-internal fun NavigationBarPreview(style: NavBarStyle, isTablet: Boolean, glowEnabled: Boolean) {
+internal fun NavigationBarPreview(
+    style: NavBarStyle,
+    isTablet: Boolean,
+    glowEnabled: Boolean,
+    defaultIconColorOverride: Color? = null,
+) {
     val tokens = MaterialTheme.nuvio
     val hazeState = rememberHazeState()
+    // Perf mode: consumer skips hazeEffect, so don't attach the capture
+    // source either (and the preview then matches perf rendering).
+    val liveBlurEnabled = rememberLiveBlurEnabled()
     val barScrollState = remember(style, isTablet) {
         NuvioNavBarScrollState().apply {
             if (isTablet || style == NavBarStyle.COMPACT) collapse()
@@ -58,7 +68,7 @@ internal fun NavigationBarPreview(style: NavBarStyle, isTablet: Boolean, glowEna
         Box(Modifier.fillMaxWidth().height(156.dp).clip(tokens.shapes.card)) {
             Column(
                 Modifier.matchParentSize()
-                    .hazeSource(hazeState)
+                    .then(if (liveBlurEnabled) Modifier.hazeSource(hazeState) else Modifier)
                     .then(if (!isTablet && style == NavBarStyle.ADAPTIVE) Modifier.nestedScroll(barScrollState.nestedScrollConnection) else Modifier)
                     .verticalScroll(rememberScrollState())
                     .background(tokens.colors.surfaceCard)
@@ -101,10 +111,11 @@ internal fun NavigationBarPreview(style: NavBarStyle, isTablet: Boolean, glowEna
                     modifier = Modifier.align(if (isTablet) Alignment.TopCenter else Alignment.BottomCenter)
                         .then(if (isTablet) Modifier.widthIn(max = 416.dp) else Modifier),
                     scrollState = barScrollState,
-                    hazeState = hazeState,
+                    hazeState = if (liveBlurEnabled) hazeState else null,
                     contentPadding = PaddingValues(vertical = 16.dp),
                     compactSize = isTablet,
                     glowEnabled = glowEnabled,
+                    defaultIconColorOverride = defaultIconColorOverride,
                 )
             }
         }

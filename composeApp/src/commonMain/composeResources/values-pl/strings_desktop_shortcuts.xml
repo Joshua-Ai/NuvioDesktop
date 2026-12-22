@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="desktop_shortcut_help_title">Skróty klawiaturowe</string>
+    <string name="desktop_shortcut_section_anywhere">Wszędzie</string>
+    <string name="desktop_shortcut_section_browsing">Przeglądanie</string>
+    <string name="desktop_shortcut_action_help">Skróty klawiaturowe (ta pomoc)</string>
+    <string name="desktop_shortcut_action_back_close">Wstecz / zamknij panel</string>
+    <string name="desktop_shortcut_action_fullscreen">Przełącz pełny ekran</string>
+    <string name="desktop_shortcut_action_fullscreen_macos">Przełącz pełny ekran (skrót macOS, działa w każdym systemie)</string>
+    <string name="desktop_shortcut_action_move_focus">Przenieś fokus</string>
+    <string name="desktop_shortcut_action_open_focused">Otwórz / aktywuj element z fokusem</string>
+    <string name="desktop_shortcut_action_search">Szukaj (Cmd w macOS)</string>
+    <string name="desktop_shortcut_action_toggle_navigation">Przełącz nawigację (Cmd w macOS)</string>
+    <string name="desktop_shortcut_action_next_previous_tab">Następna / poprzednia karta</string>
+    <string name="desktop_shortcut_action_options_focused">Opcje elementu z fokusem</string>
+    <string name="desktop_shortcut_action_play_pause">Odtwarzaj / wstrzymaj (przytrzymaj Spację w nakładce, aby przyspieszyć)</string>
+    <string name="desktop_shortcut_action_skip_intro_or_play_pause">Pomiń intro/podsumowanie, gdy wyświetlany jest monit, w przeciwnym razie odtwarzaj / wstrzymaj</string>
+    <string name="desktop_shortcut_action_seek_skip">Przewiń o skonfigurowane sekundy pomijania</string>
+    <string name="desktop_shortcut_action_fine_seek">Dokładne przewinięcie o 1 sekundę</string>
+    <string name="desktop_shortcut_action_mute">Wycisz / włącz dźwięk</string>
+    <string name="desktop_shortcut_action_mini_player">Miniodtwarzacz (obraz w obrazie)</string>
+    <string name="desktop_shortcut_action_audio_tracks">Ścieżki audio</string>
+    <string name="desktop_shortcut_action_next_audio_track">Następna ścieżka audio</string>
+    <string name="desktop_shortcut_action_toggle_subtitles">Pokaż / ukryj napisy</string>
+    <string name="desktop_shortcut_action_subtitle_delay">Opóźnienie napisów wcześniej / później (100 ms)</string>
+    <string name="desktop_shortcut_action_subtitle_opacity_toggle">Przyciemnij / przywróć krycie napisów</string>
+    <string name="desktop_shortcut_action_subtitle_opacity_down">Zmniejsz krycie napisów o 10%</string>
+    <string name="desktop_shortcut_action_live_channels">Kanały na żywo (źródła poza Live TV)</string>
+    <string name="desktop_shortcut_action_quality">Jakość (kanały na żywo w Live TV)</string>
+    <string name="desktop_shortcut_action_next_previous_channel">Następny / poprzedni kanał na żywo</string>
+    <string name="desktop_shortcut_action_next_episode">Następny odcinek</string>
+    <string name="desktop_shortcut_action_speed_step">Prędkość w dół / w górę</string>
+    <string name="desktop_shortcut_action_speed_reset">Resetuj prędkość do 1x</string>
+</resources>

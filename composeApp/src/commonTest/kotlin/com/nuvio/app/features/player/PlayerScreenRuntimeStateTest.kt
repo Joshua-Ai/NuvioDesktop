@@ -88,7 +88,12 @@ class PlayerScreenRuntimeStateTest {
         runtime.updatePlaybackSnapshot(PlayerPlaybackSnapshot())
         assertEquals(0L, runtime.playbackSnapshot.durationMs)
 
-        runtime.updatePlaybackSnapshot(PlayerPlaybackSnapshot(durationMs = 121_000L))
+        // A genuine end: last position near the duration. Ending at
+        // position 0 of 121s is an abrupt/truncated end, which
+        // guardAbruptEnd deliberately rejects instead of completing.
+        runtime.updatePlaybackSnapshot(
+            PlayerPlaybackSnapshot(positionMs = 120_000L, durationMs = 121_000L),
+        )
         runtime.updatePlaybackSnapshot(PlayerPlaybackSnapshot(isLoading = false, isEnded = true))
         assertTrue(runtime.isAtNextEpisodeThreshold())
     }
@@ -147,19 +152,26 @@ class PlayerScreenRuntimeStateTest {
     }
 
     @Test
-    fun bufferingEndReleasesThePreviewEvenWhenThePlayerLandsOnAnotherKeyframe() {
+    fun bufferingEndWithinThePendingWindowStillHoldsTheScrubTarget() {
         val runtime = PlayerScreenRuntime(testPlayerScreenArgs())
         runtime.playbackSnapshot = PlayerPlaybackSnapshot(isLoading = true, positionMs = 30_000L)
         runtime.finishTimelineScrub(80_000L)
 
+        // Loading ends but the player has not landed near the target yet and
+        // the pending-seek window has not expired: keep holding so the bar
+        // does not snap back to a pre-seek/keyframe position.
         runtime.updatePlaybackSnapshot(PlayerPlaybackSnapshot(isLoading = false, positionMs = 78_000L))
 
-        assertNull(runtime.scrubbingPositionMs)
+        assertEquals(80_000L, runtime.scrubbingPositionMs)
         assertEquals(78_000L, runtime.playbackSnapshot.positionMs)
+
+        // Landing within 1s releases the hold.
+        runtime.updatePlaybackSnapshot(PlayerPlaybackSnapshot(isLoading = false, positionMs = 79_500L))
+        assertNull(runtime.scrubbingPositionMs)
     }
 
     @Test
-    fun activePlaybackKeepsItsExistingScrubReleaseBehavior() {
+    fun scrubReleaseHoldsTheTargetEvenWhenNotLoadingYet() {
         val runtime = PlayerScreenRuntime(testPlayerScreenArgs())
         runtime.playbackSnapshot = PlayerPlaybackSnapshot(isLoading = false, isPlaying = true, positionMs = 30_000L)
         runtime.isScrubbingTimeline = true
@@ -168,7 +180,13 @@ class PlayerScreenRuntimeStateTest {
         runtime.finishTimelineScrub(80_000L)
 
         assertFalse(runtime.isScrubbingTimeline)
-        assertNull(runtime.scrubbingPositionMs)
+        // Held against the pre-seek snapshot that arrives before mpv lands;
+        // a seek into unbuffered territory flips isLoading only afterwards.
+        assertEquals(80_000L, runtime.scrubbingPositionMs)
+        runtime.updatePlaybackSnapshot(
+            PlayerPlaybackSnapshot(isLoading = false, isPlaying = true, positionMs = 30_250L),
+        )
+        assertEquals(80_000L, runtime.scrubbingPositionMs)
         assertEquals(30_000L to 80_000L, runtime.lastManualSkipSeekPositions)
     }
 
@@ -365,6 +383,68 @@ class PlayerScreenRuntimeStateTest {
                 progressPercent = 100f,
             ),
         )
+    }
+
+    @Test
+    fun startAboveCompletionBar_sentOncePerStretch() {
+        assertTrue(shouldSendStartAboveCompletionBar(hasSentAboveCompletionBar = false, progressPercent = 85f))
+        assertFalse(shouldSendStartAboveCompletionBar(hasSentAboveCompletionBar = true, progressPercent = 85f))
+        assertFalse(shouldSendStartAboveCompletionBar(hasSentAboveCompletionBar = false, progressPercent = 79.9f))
+    }
+
+    @Test
+    fun pauseScrobble_standsOnSessionOrAboveBarStart() {
+        assertTrue(shouldSendPauseScrobble(hasActiveScrobble = true, progressPercent = 40f))
+        assertTrue(
+            shouldSendPauseScrobble(
+                hasActiveScrobble = false,
+                progressPercent = 85f,
+                hasStartAboveCompletionBar = true,
+            ),
+        )
+        assertFalse(shouldSendPauseScrobble(hasActiveScrobble = false, progressPercent = 85f))
+        assertFalse(shouldSendPauseScrobble(hasActiveScrobble = true, progressPercent = 101f))
+    }
+
+    @Test
+    fun sessionlessStop_neverOpenedSessionOrLeftBelowBar() {
+        // Began above the bar and finished there: sessionless, so stop-recording trackers
+        // do not count the already-counted viewing twice.
+        assertTrue(
+            isSessionlessStop(
+                hasOpenedSession = false,
+                hasActiveScrobble = false,
+                hasStartAboveCompletionBar = true,
+                progressPercent = 95f,
+            ),
+        )
+        // A session opened below the bar owns its stop wherever it ends.
+        assertFalse(
+            isSessionlessStop(
+                hasOpenedSession = true,
+                hasActiveScrobble = true,
+                hasStartAboveCompletionBar = false,
+                progressPercent = 95f,
+            ),
+        )
+        // Seeked back below the bar after an above-bar start, then paused out: the stop only
+        // reports where the user left it.
+        assertTrue(
+            isSessionlessStop(
+                hasOpenedSession = true,
+                hasActiveScrobble = false,
+                hasStartAboveCompletionBar = true,
+                progressPercent = 60f,
+            ),
+        )
+    }
+
+    @Test
+    fun scrobblePlaybackIds_areStrictlyIncreasing() {
+        val first = nextScrobblePlaybackId()
+        val second = nextScrobblePlaybackId()
+        assertTrue(first > 0L)
+        assertTrue(second > first)
     }
 
     @Test

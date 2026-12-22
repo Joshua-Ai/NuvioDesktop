@@ -8,6 +8,7 @@ import com.nuvio.app.features.home.PosterShape
 import com.nuvio.app.features.servers.ServerCandidate
 import com.nuvio.app.features.servers.ServerIndexEntry
 import com.nuvio.app.features.servers.ServerItemRef
+import com.nuvio.app.features.servers.ServerMediaFacts
 import com.nuvio.app.features.servers.ServerMediaKind
 import com.nuvio.app.features.servers.ServerPlaybackTarget
 import com.nuvio.app.features.servers.ServerTitle
@@ -45,8 +46,8 @@ internal class PlexMapper(private val address: String, private val connectionId:
             type = kind.contentType,
             name = item.title,
             poster = artwork(item.thumb, POSTER_WIDTH, POSTER_HEIGHT),
-            banner = artwork(item.art, BACKDROP_WIDTH, BACKDROP_HEIGHT),
-            logo = artwork(item.logo(), LOGO_WIDTH, LOGO_HEIGHT),
+            banner = artwork(item.art, PREVIEW_BACKDROP_WIDTH, PREVIEW_BACKDROP_HEIGHT),
+            logo = artwork(item.logo(), PREVIEW_LOGO_WIDTH, PREVIEW_LOGO_HEIGHT),
             posterShape = PosterShape.Poster,
             description = item.summary,
             releaseInfo = item.year?.toString(),
@@ -67,7 +68,7 @@ internal class PlexMapper(private val address: String, private val connectionId:
             type = ServerMediaKind.SERIES.contentType,
             name = item.grandparentTitle ?: item.title,
             poster = artwork(item.grandparentThumb ?: item.thumb, POSTER_WIDTH, POSTER_HEIGHT),
-            banner = artwork(item.grandparentArt ?: item.art, BACKDROP_WIDTH, BACKDROP_HEIGHT),
+            banner = artwork(item.grandparentArt ?: item.art, PREVIEW_BACKDROP_WIDTH, PREVIEW_BACKDROP_HEIGHT),
             posterShape = PosterShape.Poster,
             description = item.summary,
         )
@@ -148,6 +149,18 @@ internal class PlexMapper(private val address: String, private val connectionId:
                 ).joinToString(" • ").ifBlank { null },
                 filename = part.file?.substringAfterLast('/')?.substringAfterLast('\\'),
                 sizeBytes = part.size?.takeIf { it > 0 },
+                media = ServerMediaFacts(
+                    resolution = ServerMediaFacts.lines(media.videoResolution),
+                    videoCodec = ServerMediaFacts.codecLabel(media.videoCodec),
+                    labels = part.streams.filter { it.streamType == STREAM_VIDEO || it.streamType == STREAM_AUDIO }
+                        .flatMap { stream ->
+                            // A track's title is its owner's free text; Plex also puts it in front of extendedDisplayTitle.
+                            listOfNotNull(ServerMediaFacts.withoutTitle(stream.displayTitle, stream.title),
+                                ServerMediaFacts.withoutTitle(stream.extendedDisplayTitle, stream.title), stream.languageCode,
+                                stream.codec?.takeIf { stream.streamType == STREAM_AUDIO }?.let(::audioCodecLabel))
+                        } + listOfNotNull(media.audioCodec?.let(::audioCodecLabel), media.audioChannels?.let(::channelLabel)),
+                    bitrateKbps = media.bitrate?.takeIf { it > 0 }?.toLong(),
+                ),
             )
         }
     }
@@ -165,6 +178,10 @@ internal class PlexMapper(private val address: String, private val connectionId:
         const val POSTER_HEIGHT = 600
         const val BACKDROP_WIDTH = 1920
         const val BACKDROP_HEIGHT = 1080
+        const val PREVIEW_BACKDROP_WIDTH = 1280
+        const val PREVIEW_BACKDROP_HEIGHT = 720
+        const val PREVIEW_LOGO_WIDTH = 400
+        const val PREVIEW_LOGO_HEIGHT = 155
         const val LOGO_WIDTH = 800
         const val LOGO_HEIGHT = 310
         const val STILL_WIDTH = 640

@@ -18,6 +18,16 @@ internal object SentrySettingsRepository {
         loadFromDisk()
     }
 
+    /**
+     * Account wipe (sentry-final C2): the platform wipe may have deleted
+     * the settings store (desktop) while the tombstone survives, so the
+     * latched in-memory value must be re-derived from disk instead of
+     * being carried into the next account unchecked.
+     */
+    fun reloadAfterAccountWipe() {
+        loadFromDisk()
+    }
+
     private fun loadFromDisk() {
         hasLoaded = true
         _enabled.value = SentrySettingsStorage.loadEnabled() ?: true

@@ -17,8 +17,10 @@
 #include <gtk/gtk.h>
 #include <gdk/gdkx.h>
 #include <webkit2/webkit2.h>
+#include <X11/Xatom.h>
 #include <X11/Xlib.h>
 #include <X11/extensions/Xcomposite.h>
+#include <unistd.h>
 
 #include <algorithm>
 #include <atomic>
@@ -42,6 +44,15 @@
 static bool nuvioDebug() {
     static const bool on = std::getenv("NUVIO_BRIDGE_DEBUG") != nullptr;
     return on;
+}
+// mpv log floor: warn normally, so info lines never cross JNI just to be
+// discarded by the Kotlin side. NUVIO_DEBUG=1 (same switch as the Kermit
+// floor) raises to info; bridge debug keeps verbose. In-app capture raises
+// a live player via the setLogLevel JNI below and restores warn on disable.
+static const char *nuvioMpvLogLevel() {
+    if (nuvioDebug()) return "v";
+    const char *debug = std::getenv("NUVIO_DEBUG");
+    return (debug != nullptr && std::string(debug) == "1") ? "info" : "warn";
 }
 // Millisecond monotonic timestamp in every line: cold-start and stall
 // investigations need real deltas, and g_get_monotonic_time is cheap.
@@ -130,6 +141,17 @@ struct Player {
     std::string appliedSubtitleAssStyleOverride;
     double appliedSubtitleScale = 1.0;
     int64_t appliedSubtitlePosition = 90;
+    std::string appliedSubtitleTextColor;
+    std::string appliedSubtitleBackgroundColor;
+    std::string appliedSubtitleOutlineColor;
+    double appliedSubtitleOutlineSize = -1.0;
+    bool appliedSubtitleStripSdh = false;
+    bool hasAppliedSubtitleAppearance = false;
+    std::string appliedSubtitleFont;
+    std::string appliedSubtitleFontsDir;
+    std::string appliedSubtitleShadowColor;
+    double appliedSubtitleShadowOffset = 0.0;
+    double appliedSubtitleShadowBlur = 0.0;
     std::atomic<bool> firstFrameShown{false};  // gates the loading-screen composite
     // Keyboard shortcuts render a small feedback toast in the page without
     // revealing the chrome, so they open the composite gate for a bounded
@@ -494,6 +516,170 @@ Window x11ToplevelOf(Display *dpy, Window w) {
     return 0;
 }
 
+// ---- PiP window move/resize (macOS/Windows parity) -----------------------
+// controls.js sends dragWindow / resizeWindow(hit) only while in PiP, where
+// hit is a Win32 HT* code (10=left .. 17=bottom-right) shared by all three
+// bridges. Windows posts WM_NCLBUTTONDOWN with the code, macOS tracks the
+// mouse manually; on Linux the equivalent is asking the window manager to
+// run the interactive move/resize via _NET_WM_MOVERESIZE (EWMH), which also
+// honours the WM_NORMAL_HINTS aspect lock set by setWindowAspectRatio.
+// The target is the toplevel under the pointer rather than hostXid's
+// toplevel: in PiP that is the PiP window, not the main window hosting the
+// canvas the player was created in. GTK thread only.
+int ewmhDirectionForHit(int hit) {
+    // EWMH _NET_WM_MOVERESIZE directions: 0 top-left, 1 top, 2 top-right,
+    // 3 right, 4 bottom-right, 5 bottom, 6 bottom-left, 7 left, 8 move.
+    switch (hit) {
+        case 10: return 7;  // HTLEFT
+        case 11: return 3;  // HTRIGHT
+        case 12: return 1;  // HTTOP
+        case 13: return 0;  // HTTOPLEFT
+        case 14: return 2;  // HTTOPRIGHT
+        case 15: return 5;  // HTBOTTOM
+        case 16: return 6;  // HTBOTTOMLEFT
+        case 17: return 4;  // HTBOTTOMRIGHT
+        default: return -1;
+    }
+}
+
+// Caller must hold an X error trap: w may belong to another client.
+bool windowHasProperty(Display *dpy, Window w, Atom property) {
+    Atom type = None;
+    int format = 0;
+    unsigned long count = 0, after = 0;
+    unsigned char *data = nullptr;
+    bool present = XGetWindowProperty(dpy, w, property, 0, 1, False,
+                                      AnyPropertyType, &type, &format,
+                                      &count, &after, &data) == Success &&
+                   type != None;
+    if (data) XFree(data);
+    return present;
+}
+
+// The WM-managed client window for a root child (which may be the WM's
+// frame): the window itself or a direct child carrying WM_STATE.
+Window clientWindowOf(Display *dpy, Window top) {
+    Atom wmState = XInternAtom(dpy, "WM_STATE", False);
+    if (windowHasProperty(dpy, top, wmState)) return top;
+    Window root = 0, parent = 0, *kids = nullptr;
+    unsigned int nkids = 0;
+    Window client = top;
+    if (XQueryTree(dpy, top, &root, &parent, &kids, &nkids) && kids) {
+        for (unsigned int i = 0; i < nkids; i++) {
+            if (windowHasProperty(dpy, kids[i], wmState)) {
+                client = kids[i];
+                break;
+            }
+        }
+        XFree(kids);
+    }
+    return client;
+}
+
+// The message came from our own controls page with the button held over our
+// window, but IPC delay could in principle deliver it after the pointer
+// crossed into another app — never ask the WM to move/resize a foreign
+// window. AWT sets _NET_WM_PID on its toplevels (main and PiP alike); when
+// it is absent, only accept the toplevel hosting the player canvas.
+bool windowBelongsToUs(Display *dpy, Window top, Window client, Window hostXid) {
+    Atom pidAtom = XInternAtom(dpy, "_NET_WM_PID", False);
+    Atom type = None;
+    int format = 0;
+    unsigned long count = 0, after = 0;
+    unsigned char *data = nullptr;
+    bool havePid = XGetWindowProperty(dpy, client, pidAtom, 0, 1, False,
+                                      XA_CARDINAL, &type, &format, &count,
+                                      &after, &data) == Success &&
+                   type == XA_CARDINAL && count >= 1 && data;
+    bool ours = false;
+    if (havePid) {
+        ours = *reinterpret_cast<unsigned long *>(data) ==
+               static_cast<unsigned long>(getpid());
+    } else if (hostXid) {
+        Window hostTop = x11ToplevelOf(dpy, hostXid);
+        ours = hostTop && (top == hostTop || client == hostTop);
+    }
+    if (data) XFree(data);
+    return ours;
+}
+
+void beginWindowMoveResize(Player *player, int direction) {
+    if (!player->gtkWindow || direction < 0) return;
+    GdkWindow *gw = gtk_widget_get_window(player->gtkWindow);
+    if (!gw) return;
+    Display *dpy = GDK_WINDOW_XDISPLAY(gw);
+    GdkDisplay *gdpy = gdk_window_get_display(gw);
+    gdk_x11_display_error_trap_push(gdpy);
+    Window root = DefaultRootWindow(dpy);
+    Window rootReturn = 0, child = 0;
+    int rootX = 0, rootY = 0, winX = 0, winY = 0;
+    unsigned int mask = 0;
+    bool sent = false;
+    if (XQueryPointer(dpy, root, &rootReturn, &child, &rootX, &rootY,
+                      &winX, &winY, &mask) &&
+        child && (mask & Button1Mask)) {
+        Window client = clientWindowOf(dpy, child);
+        if (windowBelongsToUs(dpy, child, client, player->hostXid)) {
+            // EWMH: the client must ungrab the pointer before sending, so
+            // the WM can take over the gesture.
+            XUngrabPointer(dpy, CurrentTime);
+            XEvent event = {};
+            event.xclient.type = ClientMessage;
+            event.xclient.window = client;
+            event.xclient.message_type =
+                XInternAtom(dpy, "_NET_WM_MOVERESIZE", False);
+            event.xclient.format = 32;
+            event.xclient.data.l[0] = rootX;
+            event.xclient.data.l[1] = rootY;
+            event.xclient.data.l[2] = direction;
+            event.xclient.data.l[3] = 1;  // button
+            event.xclient.data.l[4] = 1;  // source: normal application
+            XSendEvent(dpy, root, False,
+                       SubstructureRedirectMask | SubstructureNotifyMask,
+                       &event);
+            XFlush(dpy);
+            sent = true;
+        }
+    }
+    gdk_x11_display_error_trap_pop_ignored(gdpy);
+    NUVIO_LOG("window moveresize direction=%d sent=%d", direction, sent ? 1 : 0);
+}
+
+struct WindowAspectRequest {
+    Window xid;
+    float ratio;
+};
+
+// PiP aspect lock (macOS/Windows parity): pin WM_NORMAL_HINTS PAspect to
+// the video ratio so the WM keeps it during an interactive resize. Other
+// hint fields (AWT's min size) are preserved. AWT may rewrite the hints on
+// its own validate/min-size changes, so Kotlin re-sends this whenever the
+// video size changes, as it does on the other platforms. GTK thread only.
+gboolean applyWindowAspectOnGtk(gpointer data) {
+    auto *request = static_cast<WindowAspectRequest *>(data);
+    GdkDisplay *gdpy = gdk_display_get_default();
+    if (gdpy && request->xid) {
+        Display *dpy = GDK_DISPLAY_XDISPLAY(gdpy);
+        gdk_x11_display_error_trap_push(gdpy);
+        XSizeHints hints = {};
+        long supplied = 0;
+        XGetWMNormalHints(dpy, request->xid, &hints, &supplied);
+        if (request->ratio > 0.0f && std::isfinite(request->ratio)) {
+            hints.flags |= PAspect;
+            hints.min_aspect.x = (int)std::llround(request->ratio * 1000.0f);
+            hints.min_aspect.y = 1000;
+            hints.max_aspect = hints.min_aspect;
+        } else {
+            hints.flags &= ~PAspect;
+        }
+        XSetWMNormalHints(dpy, request->xid, &hints);
+        XFlush(dpy);
+        gdk_x11_display_error_trap_pop_ignored(gdpy);
+    }
+    delete request;
+    return G_SOURCE_REMOVE;
+}
+
 // Give the overlay window real X input focus so the page's keydown handlers
 // run — the same position WKWebView (first responder) and WebView2 (SetFocus/
 // MoveFocus) hold on macOS/Windows. The overlay is composite-redirected but
@@ -568,6 +754,7 @@ void onPlayerMessage(WebKitUserContentManager *, WebKitJavascriptResult *js, gpo
     // must re-activate compositing so the fade-in is actually shown.
     if (type) wakeSnapshots(player);
     if (type) player->lastUpdateJs.clear();
+    bool consumedNatively = false;
     if (type) {
         if (strcmp(type, "setPlaybackState") == 0 ||
             strcmp(type, "setPlaybackStateQuiet") == 0) {
@@ -600,9 +787,22 @@ void onPlayerMessage(WebKitUserContentManager *, WebKitJavascriptResult *js, gpo
         // The page just defined its API surface — deliver any controls payload
         // that arrived before the page finished loading (macOS/Windows parity).
         if (strcmp(type, "controlsReady") == 0) flushControlsJson(player);
+        // PiP move/resize is handled natively and not forwarded, exactly as
+        // on macOS/Windows: forwarding dragWindow would re-enter through
+        // Kotlin's beginWindowDrag and double-start the gesture, and
+        // resizeWindow has no Kotlin handler at all. Out-of-range hit codes
+        // are dropped, matching the other bridges' 10..17 gate.
+        if (strcmp(type, "dragWindow") == 0) {
+            beginWindowMoveResize(player, 8);  // EWMH move
+            consumedNatively = true;
+        } else if (strcmp(type, "resizeWindow") == 0) {
+            int direction = ewmhDirectionForHit((int)std::llround(value));
+            if (direction >= 0) beginWindowMoveResize(player, direction);
+            consumedNatively = true;
+        }
     }
     JNIEnv *env = attachGtkThread();
-    if (env && type) {
+    if (env && type && !consumedNatively) {
         jstring jtype = env->NewStringUTF(type);
         env->CallVoidMethod(player->eventSink, player->eventMethod, jtype, (jdouble)value);
         env->DeleteLocalRef(jtype);
@@ -2014,7 +2214,7 @@ JNIEXPORT jlong JNICALL NP(create)(
 
     auto configure = [&](mpv_handle *m, const char *gpuCtx, const char *hwdec) {
         // Surface mpv's own diagnostics (drained by the event thread).
-        mpv_request_log_messages(m, nuvioDebug() ? "v" : "info");
+        mpv_request_log_messages(m, nuvioMpvLogLevel());
         // Embed into the host AWT Canvas's X11 window.
         if (!wid.empty()) mpv_set_option_string(m, "wid", wid.c_str());
 
@@ -2343,6 +2543,28 @@ JNIEXPORT jstring JNICALL NP(stringProperty)(JNIEnv *env, jobject, jlong handle,
     return utf8ToJstring(env, mpvGetStr(p->mpv, jstringToUtf8(env, name)));
 }
 
+JNIEXPORT jboolean JNICALL NP(setStringProperty)(JNIEnv *env, jobject, jlong handle, jstring name, jstring value) {
+    Player *p = asPlayer(handle);
+    if (!p || !p->mpv) return JNI_FALSE;
+    // Named locals (not temporaries) so the c_str() pointers' lifetime is
+    // obvious; jstringToUtf8 maps null name/value to "", which mpv rejects
+    // for the name and treats as clearing the property for the value,
+    // matching the macOS/Windows bridges.
+    std::string propertyName = jstringToUtf8(env, name);
+    std::string propertyValue = jstringToUtf8(env, value);
+    return mpv_set_property_string(p->mpv, propertyName.c_str(), propertyValue.c_str()) >= 0
+               ? JNI_TRUE
+               : JNI_FALSE;
+}
+
+// In-app debug capture toggle: raise this player to mpv info while capture
+// is on, restore the env-derived floor (warn normally) when it turns off.
+JNIEXPORT void JNICALL NP(setLogLevel)(JNIEnv *, jobject, jlong handle, jboolean verbose) {
+    Player *p = asPlayer(handle);
+    if (!p || !p->mpv) return;
+    mpv_request_log_messages(p->mpv, verbose ? "info" : nuvioMpvLogLevel());
+}
+
 JNIEXPORT jstring JNICALL NP(subtitleTracksJson)(JNIEnv *env, jobject, jlong handle) {
     Player *p = asPlayer(handle);
     if (!p) return utf8ToJstring(env, "[]");
@@ -2416,29 +2638,67 @@ JNIEXPORT void JNICALL NP(applySubtitleStyle)(
     if (!p) return;
     double size = std::max(18.0, std::min(120.0, static_cast<double>(fontSize)));
     int64_t position = std::max(0, std::min(150, static_cast<int>(subPos)));
+    std::string text = jstringToUtf8(env, textColor);
+    std::string outline = jstringToUtf8(env, outlineColor);
+    std::string background = jstringToUtf8(env, backgroundColor);
+    if (background.empty()) background = "#00000000";
+    bool firstApply;
+    bool textChanged, backgroundChanged, outlineChanged, outlineSizeChanged;
+    bool boldChanged, sizeChanged, stripSdhChanged;
     {
         std::lock_guard<std::mutex> lock(p->subtitleStyleMutex);
+        firstApply = !p->hasAppliedSubtitleStyle;
+        // Per-field dedupe (Windows/macOS parity): this reapplies on every
+        // controls show/hide with lift-subtitles, and each sub-* write can
+        // invalidate the libass raster. Kotlin re-asserts border style /
+        // outline after this call for the per-line opaque box.
+        textChanged = firstApply || p->appliedSubtitleTextColor != text;
+        backgroundChanged = firstApply || p->appliedSubtitleBackgroundColor != background;
+        outlineChanged = firstApply || p->appliedSubtitleOutlineColor != outline;
+        outlineSizeChanged = firstApply || p->appliedSubtitleOutlineSize != outlineSize;
+        boldChanged = firstApply || p->subtitleBold != (bold == JNI_TRUE);
+        sizeChanged = firstApply || p->subtitleFontSize != size;
+        stripSdhChanged = firstApply || p->appliedSubtitleStripSdh != (stripSdh == JNI_TRUE);
         p->hasAppliedSubtitleStyle = true;
         p->subtitleUseLibass = useLibass == JNI_TRUE;
         p->subtitleBold = bold == JNI_TRUE;
         p->subtitleFontSize = size;
         p->subtitleRawPosition = position;
+        p->appliedSubtitleTextColor = text;
+        p->appliedSubtitleBackgroundColor = background;
+        p->appliedSubtitleOutlineColor = outline;
+        p->appliedSubtitleOutlineSize = outlineSize;
+        p->appliedSubtitleStripSdh = stripSdh == JNI_TRUE;
     }
-    syncLinuxSubtitleTrackOverride(p, true);
-    mpv_set_property_string(p->mpv, "sub-color", jstringToUtf8(env, textColor).c_str());
-    mpv_set_property_string(p->mpv, "sub-border-color", jstringToUtf8(env, outlineColor).c_str());
-    std::string background = jstringToUtf8(env, backgroundColor);
-    if (background.empty()) background = "#00000000";
-    mpv_set_property_string(p->mpv, "sub-back-color", background.c_str());
-    mpv_set_property_string(p->mpv, "sub-border-style",
-                            background.rfind("#00", 0) == 0 ? "outline-and-shadow" : "background-box");
-    std::string border = std::to_string(outlineSize);
-    mpv_set_property_string(p->mpv, "sub-border-size", border.c_str());
-    mpv_set_property_string(p->mpv, "sub-bold", bold == JNI_TRUE ? "yes" : "no");
-    mpvSetDouble(p->mpv, "sub-font-size", size);
-    // Strip captions written for deaf and hard-of-hearing viewers.
-    mpv_set_property_string(p->mpv, "sub-filter-sdh", stripSdh == JNI_TRUE ? "yes" : "no");
-    mpv_set_property_string(p->mpv, "sub-filter-sdh-harder", stripSdh == JNI_TRUE ? "yes" : "no");
+    // force=false after the first apply: the sync itself change-detects
+    // override/scale/position, so forcing re-set ASS props every apply.
+    syncLinuxSubtitleTrackOverride(p, firstApply);
+    if (textChanged) {
+        mpv_set_property_string(p->mpv, "sub-color", text.c_str());
+    }
+    if (outlineChanged) {
+        mpv_set_property_string(p->mpv, "sub-border-color", outline.c_str());
+    }
+    if (backgroundChanged) {
+        mpv_set_property_string(p->mpv, "sub-back-color", background.c_str());
+        mpv_set_property_string(p->mpv, "sub-border-style",
+                                background.rfind("#00", 0) == 0 ? "outline-and-shadow" : "background-box");
+    }
+    if (outlineSizeChanged) {
+        std::string border = std::to_string(outlineSize);
+        mpv_set_property_string(p->mpv, "sub-border-size", border.c_str());
+    }
+    if (boldChanged) {
+        mpv_set_property_string(p->mpv, "sub-bold", bold == JNI_TRUE ? "yes" : "no");
+    }
+    if (sizeChanged) {
+        mpvSetDouble(p->mpv, "sub-font-size", size);
+    }
+    if (stripSdhChanged) {
+        // Strip captions written for deaf and hard-of-hearing viewers.
+        mpv_set_property_string(p->mpv, "sub-filter-sdh", stripSdh == JNI_TRUE ? "yes" : "no");
+        mpv_set_property_string(p->mpv, "sub-filter-sdh-harder", stripSdh == JNI_TRUE ? "yes" : "no");
+    }
 }
 
 JNIEXPORT void JNICALL NP(setSubtitleAppearance)(
@@ -2446,14 +2706,37 @@ JNIEXPORT void JNICALL NP(setSubtitleAppearance)(
     jfloat shadowOffset, jfloat shadowBlur) {
     Player *p = asPlayer(handle);
     if (!p) return;
+    // Per-field dedupe: reapplied on every controls show/hide (lift-subtitles)
+    // and track change, and re-setting sub-font/sub-fonts-dir forces libass to
+    // re-resolve the font and re-rasterise the current cue when nothing changed.
     std::string dir = jstringToUtf8(env, fontsDir);
-    if (!dir.empty()) mpv_set_property_string(p->mpv, "sub-fonts-dir", dir.c_str());
-    mpv_set_property_string(p->mpv, "sub-font", jstringToUtf8(env, font).c_str());
-    mpv_set_property_string(p->mpv, "sub-shadow-color", jstringToUtf8(env, shadowColor).c_str());
-    std::string offset = std::to_string(shadowOffset);
-    mpv_set_property_string(p->mpv, "sub-shadow-offset", offset.c_str());
-    std::string blur = std::to_string(shadowBlur);
-    mpv_set_property_string(p->mpv, "sub-blur", blur.c_str());
+    std::string fontName = jstringToUtf8(env, font);
+    std::string color = jstringToUtf8(env, shadowColor);
+    std::lock_guard<std::mutex> lock(p->subtitleStyleMutex);
+    bool firstApply = !p->hasAppliedSubtitleAppearance;
+    if (!dir.empty() && (firstApply || p->appliedSubtitleFontsDir != dir)) {
+        mpv_set_property_string(p->mpv, "sub-fonts-dir", dir.c_str());
+        p->appliedSubtitleFontsDir = dir;
+    }
+    if (firstApply || p->appliedSubtitleFont != fontName) {
+        mpv_set_property_string(p->mpv, "sub-font", fontName.c_str());
+        p->appliedSubtitleFont = fontName;
+    }
+    if (firstApply || p->appliedSubtitleShadowColor != color) {
+        mpv_set_property_string(p->mpv, "sub-shadow-color", color.c_str());
+        p->appliedSubtitleShadowColor = color;
+    }
+    if (firstApply || p->appliedSubtitleShadowOffset != shadowOffset) {
+        std::string offset = std::to_string(shadowOffset);
+        mpv_set_property_string(p->mpv, "sub-shadow-offset", offset.c_str());
+        p->appliedSubtitleShadowOffset = shadowOffset;
+    }
+    if (firstApply || p->appliedSubtitleShadowBlur != shadowBlur) {
+        std::string blur = std::to_string(shadowBlur);
+        mpv_set_property_string(p->mpv, "sub-blur", blur.c_str());
+        p->appliedSubtitleShadowBlur = shadowBlur;
+    }
+    p->hasAppliedSubtitleAppearance = true;
 }
 
 // ---- Phase 2 stubs: webview controls / window chrome / focus ------------
@@ -2532,11 +2815,43 @@ JNIEXPORT void JNICALL NP(shutdownWebView2Warmup)(JNIEnv *, jobject) {
 JNIEXPORT jboolean JNICALL NP(setWindowsDisplaySleepInhibited)(JNIEnv *, jobject, jboolean) {
     return JNI_FALSE;
 }
-JNIEXPORT void JNICALL NP(beginWindowDrag)(JNIEnv *, jobject, jlong) {}
+// PiP drag entry point shared with the other bridges. The controls page's
+// dragWindow message is consumed natively in onPlayerMessage, so this is
+// only a fallback for any other Kotlin caller; same EWMH move either way.
+JNIEXPORT void JNICALL NP(beginWindowDrag)(JNIEnv *, jobject, jlong handle) {
+    auto *player = reinterpret_cast<Player *>(handle);
+    if (!player) return;
+    g_main_context_invoke(nullptr,
+                          +[](gpointer data) -> gboolean {
+                              auto *p = static_cast<Player *>(data);
+                              if (playerAlive(p)) beginWindowMoveResize(p, 8);
+                              return G_SOURCE_REMOVE;
+                          },
+                          player);
+}
+// No-op by design: the PiP JDialog is already AWT-resizable, and an
+// undecorated window needs no WM resize border for _NET_WM_MOVERESIZE —
+// the WM runs the gesture from the client message alone. (Windows needs
+// WS_THICKFRAME and macOS a style mask; X11 has no equivalent gate.)
 JNIEXPORT void JNICALL NP(setWindowResizable)(JNIEnv *, jobject, jlong, jboolean) {}
-JNIEXPORT void JNICALL NP(setWindowAspectRatio)(JNIEnv *, jobject, jlong, jfloat) {}
+// windowPointer is the AWT window's XID on Linux (LinuxAwtViewResolver).
+JNIEXPORT void JNICALL NP(setWindowAspectRatio)(JNIEnv *, jobject, jlong windowPointer, jfloat ratio) {
+    if (!windowPointer) return;
+    g_main_context_invoke(
+        nullptr, applyWindowAspectOnGtk,
+        new WindowAspectRequest{static_cast<Window>(windowPointer), ratio});
+}
 JNIEXPORT void JNICALL NP(layoutNativeSubviews)(JNIEnv *, jobject, jlong) {}
-JNIEXPORT void JNICALL NP(reparentSurfaceNative)(JNIEnv *, jobject, jlong, jlong) {}
+// No Linux reparent: mpv renders directly into the host AWT window via
+// `wid` (there is no container child window to move, unlike Windows), and
+// the controls overlay is composite-redirected into that same host. Moving
+// to a PiP window would need a runtime `wid` switch + overlay reparent,
+// which is not implemented — report failure honestly instead of the old
+// empty stub, which Kotlin read as success. PiP affordances are hidden on
+// Linux (manualPictureInPictureSupported).
+JNIEXPORT jboolean JNICALL NP(reparentSurfaceNative)(JNIEnv *, jobject, jlong, jlong) {
+    return JNI_FALSE;
+}
 
 #undef NP
 } // extern "C"

@@ -4,6 +4,7 @@
     <string name="party_start_description">Invite your friends. Everyone plays from their own sources and stays in sync.</string>
     <string name="party_start_action">Start watch party</string>
     <string name="party_sign_in_required">Sign in to your Nuvio account to use watch parties.</string>
+    <string name="party_live_tv_unavailable">Watch parties aren't available for live TV. You can still chat, leave, or end the party.</string>
     <string name="party_unavailable">Watch parties aren't available right now.</string>
     <string name="party_experimental">Watch parties are experimental and may not work as expected.</string>
     <string name="party_code_label">Party code</string>
@@ -47,6 +48,7 @@
     <string name="party_error_removed">You can't join this watch party.</string>
     <string name="party_error_ended">This watch party has ended.</string>
     <string name="party_error_rate_limited">Too many attempts. Try again in a few minutes.</string>
+    <string name="party_error_private_viewing">Turn off private viewing to use watch parties.</string>
     <string name="party_error_network">Couldn't reach the watch party. Check your connection.</string>
     <string name="party_settings_description">Join friends with a party code</string>
     <string name="party_source">Party's source</string>

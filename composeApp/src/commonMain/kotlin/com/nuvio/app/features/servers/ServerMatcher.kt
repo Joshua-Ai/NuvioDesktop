@@ -19,6 +19,8 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.concurrent.Volatile
 import kotlin.math.abs
@@ -61,7 +63,7 @@ internal class ServerMatcher(
     private val log = Logger.withTag("ServerMatcher")
     private val lock = SynchronizedObject()
     private val indexes = mutableMapOf<String, IndexBuild>()
-    private val convertedImdb = mutableMapOf<Long, String>()
+    private val convertedImdb = linkedMapOf<Long, String>()
     private val lookups = linkedMapOf<LookupKey, TitleLookup>()
     private val titleNames = linkedMapOf<String, TitleName>()
 
@@ -122,7 +124,13 @@ internal class ServerMatcher(
                 lookupItemIds(connection, request.kind, named, libraries, forceRefresh)?.let { return it }
             }
         }
-        return libraries.flatMap { index(connection, it, forceRefresh).lookup(ids) }.distinct()
+        // Bound parallel index builds; sequential waits stacked per library.
+        val permits = Semaphore(MAX_INDEX_BUILDS)
+        return coroutineScope {
+            libraries.map { library ->
+                async { permits.withPermit { index(connection, library, forceRefresh).lookup(ids) } }
+            }.awaitAll().flatten().distinct()
+        }
     }
 
     private suspend fun lookupItemIds(
@@ -163,8 +171,14 @@ internal class ServerMatcher(
         query: ServerTitleQuery,
         libraries: List<ServerLibrary>,
     ): List<String>? = coroutineScope {
+        // Bound the fan-out: one lookup per library at once could stack many 16MB bodies on low-end hardware.
+        val permits = Semaphore(MAX_TITLE_LOOKUPS)
         val found = libraries.map { library ->
-            async { ServerRepository.call(connection.id) { provider, session -> provider.lookupTitle(session, library, query) } }
+            async {
+                permits.withPermit {
+                    ServerRepository.call(connection.id) { provider, session -> provider.lookupTitle(session, library, query) }
+                }
+            }
         }.awaitAll()
         if (found.any { it == null }) return@coroutineScope null
         found.flatMap { verifiedTitleMatches(it.orEmpty(), query) }.distinct()
@@ -206,6 +220,12 @@ internal class ServerMatcher(
         val revision = ServerRepository.uiState.value.revision
         val now = nowMs()
         val build = synchronized(lock) {
+            indexes.entries.removeAll { (_, existing) ->
+                existing.failed || now - existing.startedAtMs >= INDEX_TTL_MS
+            }
+            while (indexes.size >= MAX_INDEXES && key !in indexes) {
+                indexes.remove(indexes.keys.first())
+            }
             indexes[key]?.takeIf { existing ->
                 !forceRefresh && !existing.failed && existing.revision == revision && now - existing.startedAtMs < INDEX_TTL_MS
             }?.let { return it }
@@ -228,13 +248,23 @@ internal class ServerMatcher(
 
     private suspend fun fetchEntries(connection: ServerConnection, library: ServerLibrary): List<ServerIndexEntry> {
         val entries = mutableListOf<ServerIndexEntry>()
+        val seen = mutableSetOf<String>()
         while (true) {
             val page = ServerRepository.call(connection.id) { provider, session ->
                 provider.externalIdIndex(session, library, entries.size, INDEX_PAGE_SIZE)
             }
-            entries += page.items
+            // A repeating page or an inflated total must not loop (or grow) forever.
+            val fresh = page.items.filter { seen.add(it.itemId) }
+            entries += fresh
             val total = page.totalCount
-            if (page.items.size < INDEX_PAGE_SIZE || (total != null && entries.size >= total)) return entries
+            if (fresh.isEmpty() || page.items.size < INDEX_PAGE_SIZE ||
+                (total != null && entries.size >= total) || entries.size >= MAX_INDEX_ENTRIES
+            ) {
+                if (entries.size >= MAX_INDEX_ENTRIES) {
+                    log.w { "Index for ${connection.providerId} library ${library.name} capped at $MAX_INDEX_ENTRIES items" }
+                }
+                return entries.take(MAX_INDEX_ENTRIES)
+            }
         }
     }
 
@@ -256,7 +286,7 @@ internal class ServerMatcher(
         val imdb = withTimeoutOrNull(CONVERSION_TIMEOUT_MS) {
             runCatching { TmdbService.tmdbToImdb(tmdb.toInt(), request.kind.contentType) }.getOrNull()
         }?.takeIf { it.startsWith("tt") } ?: return ids
-        synchronized(lock) { convertedImdb[tmdb] = imdb }
+        synchronized(lock) { convertedImdb.putBounded(tmdb, imdb, TITLE_NAME_CACHE_SIZE) }
         return ids.copy(imdb = imdb)
     }
 
@@ -290,6 +320,10 @@ internal class ServerMatcher(
         val shared = ServerMatcher()
         private val YEAR = Regex("""\b\d{4}\b""")
         private const val INDEX_PAGE_SIZE = 500
+        private const val MAX_INDEX_ENTRIES = 50_000
+        private const val MAX_TITLE_LOOKUPS = 3
+        private const val MAX_INDEX_BUILDS = 2
+        private const val MAX_INDEXES = 64
         private const val INDEX_TTL_MS = 10 * 60_000L
         private const val INDEX_WAIT_MS = 12_000L
         private const val LOOKUP_TTL_MS = 10 * 60_000L

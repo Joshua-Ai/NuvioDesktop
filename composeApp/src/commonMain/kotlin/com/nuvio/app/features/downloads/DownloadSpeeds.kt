@@ -14,6 +14,8 @@ internal fun rememberDownloadSpeeds(items: List<DownloadItem>): Map<String, Long
     return tracker.speeds
 }
 
+private const val MIN_SAMPLE_INTERVAL_MS = 500L
+
 private class DownloadSpeedTracker {
     private val samples = mutableMapOf<String, Sample>()
     val speeds = mutableStateMapOf<String, Long>()
@@ -21,10 +23,28 @@ private class DownloadSpeedTracker {
     fun update(items: List<DownloadItem>) {
         val downloading = items.filter { it.status == DownloadStatus.Downloading }
         downloading.forEach { item ->
-            val previous = samples.put(item.id, Sample(item.downloadedBytes, item.updatedAtEpochMs)) ?: return@forEach
+            val previous = samples[item.id]
+            if (previous == null) {
+                samples[item.id] = Sample(item.downloadedBytes, item.updatedAtEpochMs)
+                return@forEach
+            }
             val elapsedMs = item.updatedAtEpochMs - previous.atEpochMs
             val receivedBytes = item.downloadedBytes - previous.bytes
-            if (elapsedMs <= 0L || receivedBytes < 0L) return@forEach
+            // Clock step backwards (or a regressed partial): re-baseline
+            // instead of wedging on a negative elapsed forever.
+            if (receivedBytes < 0L || elapsedMs < 0L) {
+                samples[item.id] = Sample(item.downloadedBytes, item.updatedAtEpochMs)
+                return@forEach
+            }
+            if (elapsedMs < MIN_SAMPLE_INTERVAL_MS) return@forEach
+            samples[item.id] = Sample(item.downloadedBytes, item.updatedAtEpochMs)
+            // Stalled connection: timestamps keep advancing with no new
+            // bytes, so decay to zero instead of freezing the last
+            // speed/ETA on screen indefinitely.
+            if (receivedBytes == 0L) {
+                speeds[item.id] = 0L
+                return@forEach
+            }
             val bytesPerSecond = receivedBytes * 1_000L / elapsedMs
             val current = speeds[item.id]
             speeds[item.id] = if (current == null) bytesPerSecond else (current * 7L + bytesPerSecond * 3L) / 10L

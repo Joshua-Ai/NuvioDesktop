@@ -24,6 +24,7 @@ import com.nuvio.app.core.ui.NuvioDropdownOption
 import com.nuvio.app.core.ui.NuvioNetworkOfflineCard
 import com.nuvio.app.core.ui.nuvioDesktopDragScroll
 import com.nuvio.app.features.home.MetaPreview
+import com.nuvio.app.features.home.stableKey
 import com.nuvio.app.features.home.components.PosterGridRow
 import com.nuvio.app.features.home.components.PosterGridSkeletonRow
 import com.nuvio.app.features.home.components.HomeEmptyStateCard
@@ -39,15 +40,16 @@ internal fun LazyListScope.discoverContent(
     onCatalogSelected: (String) -> Unit,
     onGenreSelected: (String?) -> Unit,
     onRetry: (() -> Unit)? = null,
+    onLoadMoreRetry: (() -> Unit)? = null,
     watchedKeys: Set<String> = emptySet(),
     fullyWatchedSeriesKeys: Set<String> = emptySet(),
     onPosterClick: ((MetaPreview) -> Unit)? = null,
     onPosterLongClick: ((MetaPreview) -> Unit)? = null,
 ) {
-    item {
+    item(key = "discover_header", contentType = "discover_header") {
         DiscoverSectionHeader(modifier = Modifier.padding(horizontal = 16.dp))
     }
-    item {
+    item(key = "discover_filters", contentType = "discover_filters") {
         DiscoverFilterRow(
             state = state,
             modifier = Modifier.padding(horizontal = 16.dp),
@@ -57,7 +59,7 @@ internal fun LazyListScope.discoverContent(
         )
     }
     state.selectedCatalog?.let { selectedCatalog ->
-        item {
+        item(key = "discover_context", contentType = "discover_context") {
             Text(
                 text = stringResource(
                     Res.string.discover_catalog_context,
@@ -76,7 +78,11 @@ internal fun LazyListScope.discoverContent(
 
     when {
         (state.isLoading || isSourceLoading) && state.items.isEmpty() -> {
-            items(2) {
+            items(
+                count = 2,
+                key = { "discover_skeleton_$it" },
+                contentType = { "discover_skeleton_row" },
+            ) {
                 PosterGridSkeletonRow(
                     columns = columns,
                     modifier = Modifier.padding(horizontal = 16.dp),
@@ -85,7 +91,7 @@ internal fun LazyListScope.discoverContent(
         }
 
         state.items.isEmpty() -> {
-            item {
+            item(key = "discover_empty", contentType = "discover_empty") {
                 DiscoverEmptyStateCard(
                     reason = state.emptyStateReason,
                     errorMessage = state.errorMessage,
@@ -97,7 +103,14 @@ internal fun LazyListScope.discoverContent(
         }
 
         else -> {
-            items(count = (state.items.size + columns - 1) / columns) { rowIndex ->
+            items(
+                count = (state.items.size + columns - 1) / columns,
+                // Repository dedupes discover items, so the first tile's
+                // stable key identifies the row across page appends and
+                // column-count changes instead of its index.
+                key = { rowIndex -> state.items[rowIndex * columns].stableKey() },
+                contentType = { "discover_poster_row" },
+            ) { rowIndex ->
                 val firstIndex = rowIndex * columns
                 PosterGridRow(
                     items = state.items.subList(firstIndex, minOf(firstIndex + columns, state.items.size)),
@@ -110,8 +123,19 @@ internal fun LazyListScope.discoverContent(
                 )
             }
             if (state.isLoading) {
-                item {
+                item(key = "discover_loading_more", contentType = "discover_loading") {
                     CatalogLoadingFooter(
+                        modifier = Modifier.padding(horizontal = 16.dp),
+                    )
+                }
+            } else if (state.loadMoreFailed && onLoadMoreRetry != null) {
+                item(key = "discover_load_more_failed", contentType = "discover_load_more_failed") {
+                    HomeEmptyStateCard(
+                        title = stringResource(Res.string.discover_empty_load_failed_title),
+                        message = state.errorMessage
+                            ?: stringResource(Res.string.discover_empty_load_failed_message),
+                        actionLabel = stringResource(Res.string.action_retry),
+                        onActionClick = onLoadMoreRetry,
                         modifier = Modifier.padding(horizontal = 16.dp),
                     )
                 }

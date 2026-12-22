@@ -2,6 +2,12 @@ package com.nuvio.app.features.player
 
 import co.touchlab.kermit.Logger
 import com.nuvio.app.features.addons.httpRequestRaw
+import kotlin.time.Clock
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.SerialName
@@ -38,41 +44,91 @@ internal data class ParentalGuideLabels(
 internal object ParentalGuideRepository {
     private val log = Logger.withTag("ParentalGuide")
     private val json = Json { ignoreUnknownKeys = true }
-    private val cache = mutableMapOf<String, ParentalGuideResult?>()
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val cacheMutex = Mutex()
+    // Insertion-ordered; hits are re-inserted so eviction drops the
+    // least-recently-used entry. Bounded so a long session cannot grow
+    // the map without limit.
+    private val cache = mutableMapOf<String, CachedParentalGuide>()
+    private val inFlight = mutableMapOf<String, Deferred<ParentalGuideResult?>>()
+
+    private data class CachedParentalGuide(
+        val result: ParentalGuideResult?,
+        val expiresAtMs: Long,
+    )
 
     suspend fun getParentalGuide(imdbId: String): ParentalGuideResult? {
         val normalizedImdbId = extractParentalGuideImdbId(imdbId) ?: return null
+        val nowMs = Clock.System.now().toEpochMilliseconds()
 
-        cacheMutex.withLock {
-            if (cache.containsKey(normalizedImdbId)) {
-                return cache[normalizedImdbId]
+        val deferred = cacheMutex.withLock {
+            val cached = cache[normalizedImdbId]
+            if (cached != null && cached.expiresAtMs > nowMs) {
+                // Refresh recency for LRU eviction.
+                cache.remove(normalizedImdbId)
+                cache[normalizedImdbId] = cached
+                return cached.result
             }
+            if (cached != null) cache.remove(normalizedImdbId)
+            // Dedupe concurrent lookups for the same title (episode change
+            // + retry used to fetch twice).
+            inFlight[normalizedImdbId] ?: scope.async {
+                fetchAndCache(normalizedImdbId)
+            }.also { inFlight[normalizedImdbId] = it }
         }
+        return deferred.await()
+    }
 
-        val result = runCatching {
-            val response = httpRequestRaw(
-                method = "GET",
-                url = "$PARENTAL_GUIDE_BASE_URL/titles/$normalizedImdbId/parentsGuide",
-                headers = mapOf("Accept" to "application/json"),
-                body = "",
-            )
-            if (response.status !in 200..299 || response.body.isBlank()) {
-                return@runCatching null
+    /** Drops cached guides (viewing-history adjacent) on sign-out. */
+    fun clear() {
+        scope.async { cacheMutex.withLock { cache.clear() } }
+    }
+
+    private suspend fun fetchAndCache(normalizedImdbId: String): ParentalGuideResult? {
+        try {
+            val result = runCatching {
+                val response = httpRequestRaw(
+                    method = "GET",
+                    url = "$PARENTAL_GUIDE_BASE_URL/titles/$normalizedImdbId/parentsGuide",
+                    headers = mapOf("Accept" to "application/json"),
+                    body = "",
+                )
+                if (response.status !in 200..299 || response.body.isBlank()) {
+                    return@runCatching null
+                }
+                val body = json.decodeFromString<ImdbApiParentsGuideResponse>(response.body)
+                val categories = body.parentsGuide
+                if (categories.isEmpty()) null else mapParentalGuideCategoriesToResult(categories)
+            }.onFailure { error ->
+                log.w(error) { "Failed to fetch parental guide for $normalizedImdbId" }
+            }.getOrNull()
+
+            cacheMutex.withLock {
+                cache[normalizedImdbId] = CachedParentalGuide(
+                    result = result,
+                    expiresAtMs = Clock.System.now().toEpochMilliseconds() +
+                        parentalGuideCacheTtlMs(result),
+                )
+                while (cache.size > PARENTAL_GUIDE_CACHE_MAX_ENTRIES) {
+                    cache.remove(cache.keys.first())
+                }
             }
-            val body = json.decodeFromString<ImdbApiParentsGuideResponse>(response.body)
-            val categories = body.parentsGuide
-            if (categories.isEmpty()) null else mapParentalGuideCategoriesToResult(categories)
-        }.onFailure { error ->
-            log.w(error) { "Failed to fetch parental guide for $normalizedImdbId" }
-        }.getOrNull()
-
-        cacheMutex.withLock {
-            cache[normalizedImdbId] = result
+            return result
+        } finally {
+            cacheMutex.withLock { inFlight.remove(normalizedImdbId) }
         }
-        return result
     }
 }
+
+internal const val PARENTAL_GUIDE_CACHE_MAX_ENTRIES = 256
+
+/**
+ * Hits are stable, so they live for a day. Misses (outage, 404, not yet
+ * rated) only for an hour, so a transient failure or a new release is
+ * retried instead of being negative-cached for the process lifetime.
+ */
+internal fun parentalGuideCacheTtlMs(result: ParentalGuideResult?): Long =
+    if (result == null) 60L * 60L * 1_000L else 24L * 60L * 60L * 1_000L
 
 internal fun mapParentalGuideCategoriesToResult(
     categories: List<ImdbApiParentsGuideCategory>,

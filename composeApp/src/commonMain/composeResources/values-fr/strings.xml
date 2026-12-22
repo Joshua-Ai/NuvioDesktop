@@ -1284,7 +1284,7 @@
     <string name="settings_playback_threshold_mode_percentage">Pourcentage</string>
     <string name="settings_playback_threshold_percentage">Pourcentage du seuil</string>
     <string name="settings_playback_threshold_percentage_description">Valeur de repli en l’absence de repère d’outro</string>
-    <string name="settings_playback_threshold_percentage_value">%1$s&#160;%</string>
+    <string name="settings_playback_threshold_percentage_value">%1$s&#160;%%</string>
     <string name="settings_playback_timeout_instant">Instantané</string>
     <string name="settings_playback_timeout_seconds">%1$s s</string>
     <string name="settings_playback_timeout_unlimited">Illimité</string>
@@ -1784,7 +1784,7 @@
     <string name="streams_no_direct_link">Aucun lien direct du flux disponible.</string>
     <string name="streams_no_metadata">Aucune métadonnée disponible.</string>
     <string name="streams_refresh">Actualiser les flux</string>
-    <string name="streams_resume_from_percent">Reprendre depuis %1$d&#160;%</string>
+    <string name="streams_resume_from_percent">Reprendre depuis %1$d&#160;%%</string>
     <string name="streams_resume_from_time">Reprendre à %1$s</string>
     <string name="streams_size">TAILLE %1$s</string>
     <string name="streams_torrent_not_supported">Ce type de flux n’est pas pris en charge.</string>
@@ -1811,7 +1811,7 @@
     <string name="updates_download_failed">Échec du téléchargement.</string>
     <string name="updates_download_empty_body">Corps de téléchargement vide.</string>
     <string name="updates_download_file_missing">Le fichier de mise à jour téléchargé est introuvable.</string>
-    <string name="updates_downloading_progress">Téléchargement %1$d&#160;%</string>
+    <string name="updates_downloading_progress">Téléchargement %1$d&#160;%%</string>
     <string name="updates_debug_test_complete">Test de la bannière terminé</string>
     <string name="updates_debug_test_description">Prévisualiser la bannière et la progression simulée du téléchargement.</string>
     <string name="updates_debug_test_title">Tester la bannière de mise à jour</string>
@@ -2487,8 +2487,8 @@
     <string name="player_external_loading_subtitles">Chargement des sous-titres depuis les addons…</string>
     <string name="player_external_downloading_subtitles">Téléchargement des sous-titres…</string>
     <plurals name="entity_browse_title_count">
-        <item quantity="one">%d titre</item>
-        <item quantity="other">%d titres</item>
+        <item quantity="one">%1$d titre</item>
+        <item quantity="other">%1$d titres</item>
     </plurals>
     <string name="settings_playback_auto_skip_segments">Saut automatique</string>
     <string name="settings_playback_auto_skip_none">Aucun</string>
@@ -2658,4 +2658,11 @@
     </plurals>
     <string name="player_android_libmpv_output_gpu_next_desc">Rendu libmpv moderne avec un traitement de meilleure qualité</string>
     <string name="player_android_libmpv_output_gpu_desc">Rendu de compatibilité pour les appareils rencontrant des problèmes avec GPU next</string>
+    <string name="downloads_torrent_waiting">En attente d’un autre téléchargement de ce torrent</string>
+    <string name="settings_playback_remember_brightness">Mémoriser la luminosité</string>
+    <string name="settings_playback_remember_brightness_description">Lorsque cette option est désactivée, la lecture démarre à la luminosité actuelle de votre appareil.</string>
+    <string name="profile_create_failed">Impossible de créer le profil. Veuillez réessayer.</string>
+    <string name="profile_create_limit_reached">Tous les emplacements de profil sont utilisés. Supprimez un profil avant d’en créer un autre.</string>
+    <string name="profile_create_sign_in_required">Connectez-vous pour créer un profil.</string>
+    <string name="downloads_enqueue_p2p_disabled">Activez le streaming P2P dans les paramètres pour télécharger des torrents.</string>
 </resources>

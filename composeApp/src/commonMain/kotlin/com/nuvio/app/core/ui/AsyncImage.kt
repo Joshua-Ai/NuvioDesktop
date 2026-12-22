@@ -16,6 +16,12 @@ internal const val DesktopCardDecodeSizePx = 640
 internal enum class NuvioDesktopImageScaling {
     Auto,
     Card,
+
+    /**
+     * Full-bleed hero artwork tier. On desktop the decode is capped at
+     * 2560px, or 1280px in performance mode; see AsyncImage.desktop.kt.
+     * (Name kept from when this tier was uncapped.)
+     */
     Disabled,
 }
 

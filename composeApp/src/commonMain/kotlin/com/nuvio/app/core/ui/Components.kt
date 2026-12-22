@@ -8,6 +8,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.Orientation
@@ -27,6 +28,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyListState
@@ -57,6 +59,11 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -69,6 +76,8 @@ import nuvio.composeapp.generated.resources.Res
 import nuvio.composeapp.generated.resources.action_back
 import nuvio.composeapp.generated.resources.action_ok
 import org.jetbrains.compose.resources.stringResource
+import kotlinx.atomicfu.locks.SynchronizedObject
+import kotlinx.atomicfu.locks.synchronized
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -94,10 +103,20 @@ fun NuvioScreen(
     } else {
         Modifier
     }
+    // Dynamic artwork wash / app background image sit behind the screen;
+    // the screen surface must not paint over them.
+    val screenBackground = if (
+        LocalDynamicArtworkBackgroundActive.current ||
+        com.nuvio.app.core.ui.background.LocalAppBackgroundActive.current
+    ) {
+        Color.Transparent
+    } else {
+        tokens.colors.background
+    }
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(tokens.colors.background),
+            .background(screenBackground),
     ) {
         backdrop?.invoke()
         NuvioReorderableLazyColumn(
@@ -325,22 +344,36 @@ fun NuvioBackButton(
 ) {
     if (LocalUseNativeNavigation.current && !LocalNativeNavigationBarHidden.current) return
     val effectiveContainerColor = if (isDesktop && !showContainerOnDesktop) Color.Transparent else containerColor
+    val backButtonDescription = contentDescription
 
+    // 48dp minimum touch target (Surface Go 2 finger use) around the
+    // unchanged visual button; sizeIn comes first so a caller's smaller
+    // Modifier.size(...) cannot shrink the hit area back below 48dp.
     Box(
-        modifier = modifier
-            .size(buttonSize)
-            .clip(shape)
-            .background(effectiveContainerColor)
-            .nuvioFocusBorder(shape)
-            .clickable(onClick = onClick),
+        modifier = Modifier
+            .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+            .then(modifier)
+            .semantics(mergeDescendants = true) {
+                this.contentDescription = backButtonDescription
+            }
+            .clickable(role = Role.Button, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(
-            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-            contentDescription = contentDescription,
-            tint = contentColor,
-            modifier = Modifier.size(iconSize),
-        )
+        Box(
+            modifier = Modifier
+                .size(buttonSize)
+                .clip(shape)
+                .background(effectiveContainerColor)
+                .nuvioFocusBorder(shape),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                contentDescription = null,
+                tint = contentColor,
+                modifier = Modifier.size(iconSize),
+            )
+        }
     }
 }
 
@@ -352,18 +385,26 @@ fun NuvioPrimaryButton(
     onClick: () -> Unit = {},
 ) {
     val tokens = MaterialTheme.nuvio
+    val palette = MaterialTheme.themePalette
+    val containerBrush = if (enabled) {
+        palette.accentBrush()
+    } else {
+        palette.accentBrush(alpha = tokens.opacity.disabled)
+    }
     Button(
         onClick = onClick,
         modifier = modifier
             .fillMaxWidth()
             .height(NuvioTokens.Space.s48 + NuvioTokens.Space.s4)
+            .clip(tokens.shapes.button)
+            .background(containerBrush)
             .nuvioFocusBorder(tokens.shapes.button),
         enabled = enabled,
         shape = tokens.shapes.button,
         colors = ButtonDefaults.buttonColors(
-            containerColor = tokens.colors.accent,
+            containerColor = Color.Transparent,
             contentColor = tokens.colors.onAccent,
-            disabledContainerColor = tokens.colors.accent.copy(alpha = tokens.opacity.disabled),
+            disabledContainerColor = Color.Transparent,
             disabledContentColor = tokens.colors.onAccent.copy(alpha = tokens.opacity.disabled),
         ),
     ) {
@@ -550,50 +591,156 @@ fun NuvioToastHost(
                 .padding(horizontal = tokens.spacing.screenHorizontal),
             contentAlignment = Alignment.TopCenter,
         ) {
+            val severityColor = when (currentToast.severity) {
+                NuvioToastSeverity.Error -> MaterialTheme.colorScheme.error
+                NuvioToastSeverity.Success -> MaterialTheme.colorScheme.primary
+                NuvioToastSeverity.Info -> null
+            }
             Surface(
                 shape = RoundedCornerShape(NuvioTokens.Radius.xl),
                 color = tokens.colors.surfacePopover,
                 tonalElevation = tokens.elevation.raised,
                 shadowElevation = tokens.elevation.overlay,
+                border = severityColor?.let { BorderStroke(1.dp, it) },
+                modifier = Modifier
+                    .semantics { liveRegion = LiveRegionMode.Polite }
+                    .clickable(role = Role.Button) {
+                        NuvioToastController.dismiss(currentToast.id)
+                    },
             ) {
-                Text(
-                    text = currentToast.message,
+                Row(
                     modifier = Modifier.padding(horizontal = NuvioTokens.Space.s16, vertical = NuvioTokens.Space.s12),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = tokens.colors.textPrimary,
-                )
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(NuvioTokens.Space.s12),
+                ) {
+                    Text(
+                        text = currentToast.message,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = tokens.colors.textPrimary,
+                    )
+                    val actionLabel = currentToast.actionLabel
+                    val onAction = currentToast.onAction
+                    if (!actionLabel.isNullOrBlank() && onAction != null) {
+                        Text(
+                            text = actionLabel,
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = severityColor ?: MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.clickable(role = Role.Button) {
+                                NuvioToastController.dismiss(currentToast.id)
+                                onAction()
+                            },
+                        )
+                    }
+                }
             }
         }
     }
+}
+
+enum class NuvioToastSeverity {
+    Info,
+    Success,
+    Error,
 }
 
 data class NuvioToastMessage(
     val id: Long,
     val message: String,
     val durationMillis: Long,
+    val severity: NuvioToastSeverity = NuvioToastSeverity.Info,
+    val actionLabel: String? = null,
+    val onAction: (() -> Unit)? = null,
 )
 
+/**
+ * Effective on-screen time: the caller's request is a floor, long messages
+ * and errors get longer than the old flat 2.5 s (which made multi-provider
+ * failure messages unreadable), capped so a toast cannot squat forever.
+ */
+internal fun nuvioToastDurationMillis(
+    message: String,
+    requestedMillis: Long,
+    severity: NuvioToastSeverity,
+): Long {
+    val floor = if (severity == NuvioToastSeverity.Error) 4_500L else 2_500L
+    val readingMillis = floor + (message.length - 40).coerceAtLeast(0) * 45L
+    return maxOf(requestedMillis, readingMillis.coerceAtMost(9_000L))
+}
+
+/**
+ * Single visible toast plus a small pending queue. Previously [show]
+ * unconditionally replaced the visible toast, so an error could be eaten
+ * 100 ms later by a routine success message. Now: identical messages are
+ * deduped (re-showing the visible one restarts its timer), errors jump to
+ * the front of the queue, and overflow drops the oldest non-error first.
+ * All state is lock-guarded; callers arrive on arbitrary dispatchers.
+ */
 object NuvioToastController {
+    private const val MAX_PENDING_TOASTS = 3
+
     private val _currentToast = MutableStateFlow<NuvioToastMessage?>(null)
     val currentToast = _currentToast.asStateFlow()
+
+    private val lock = SynchronizedObject()
+    private val pendingToasts = ArrayDeque<NuvioToastMessage>()
     private var nextToastId = 0L
 
     fun show(
         message: String,
         durationMillis: Long = 2500L,
+        severity: NuvioToastSeverity = NuvioToastSeverity.Info,
+        actionLabel: String? = null,
+        onAction: (() -> Unit)? = null,
     ) {
-        nextToastId += 1L
-        _currentToast.value = NuvioToastMessage(
-            id = nextToastId,
-            message = message,
-            durationMillis = durationMillis,
-        )
+        val trimmed = message.trim()
+        if (trimmed.isEmpty()) return
+        synchronized(lock) {
+            val active = _currentToast.value
+            if (active != null && active.message == trimmed && active.severity == severity) {
+                // Same toast again: restart its timer instead of queueing a copy.
+                _currentToast.value = active.copy(id = nextIdLocked())
+                return
+            }
+            if (pendingToasts.any { it.message == trimmed && it.severity == severity }) return
+
+            val toast = NuvioToastMessage(
+                id = nextIdLocked(),
+                message = trimmed,
+                durationMillis = nuvioToastDurationMillis(trimmed, durationMillis, severity),
+                severity = severity,
+                actionLabel = actionLabel,
+                onAction = onAction,
+            )
+            if (active == null) {
+                _currentToast.value = toast
+                return
+            }
+            if (severity == NuvioToastSeverity.Error) {
+                // Errors go next, ahead of queued info/success toasts, but
+                // do not yank the currently visible toast mid-read.
+                val firstNonError = pendingToasts.indexOfFirst { it.severity != NuvioToastSeverity.Error }
+                if (firstNonError < 0) pendingToasts.addLast(toast) else pendingToasts.add(firstNonError, toast)
+            } else {
+                pendingToasts.addLast(toast)
+            }
+            while (pendingToasts.size > MAX_PENDING_TOASTS) {
+                val dropIndex = pendingToasts.indexOfFirst { it.severity != NuvioToastSeverity.Error }
+                pendingToasts.removeAt(if (dropIndex >= 0) dropIndex else 0)
+            }
+        }
     }
 
     fun dismiss(id: Long? = null) {
-        val activeToast = _currentToast.value ?: return
-        if (id == null || activeToast.id == id) {
-            _currentToast.value = null
+        synchronized(lock) {
+            val activeToast = _currentToast.value ?: return
+            if (id != null && activeToast.id != id) return
+            _currentToast.value = if (pendingToasts.isEmpty()) null else pendingToasts.removeFirst()
         }
+    }
+
+    private fun nextIdLocked(): Long {
+        nextToastId += 1L
+        return nextToastId
     }
 }

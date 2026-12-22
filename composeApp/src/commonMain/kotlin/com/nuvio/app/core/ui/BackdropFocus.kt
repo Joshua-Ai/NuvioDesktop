@@ -13,6 +13,7 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
 import coil3.Image
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlin.math.abs
 import kotlin.math.max
@@ -74,7 +75,13 @@ internal class BackdropFocusProfile(val columns: FloatArray) {
 /** Downsampled ARGB pixels of a loaded image. */
 internal class SampledPixels(val pixels: IntArray, val width: Int, val height: Int)
 
-/** Platform hook: decode a loaded Coil image into small ARGB pixels (about [targetWidth] wide). */
+/**
+ * Platform hook: sample a loaded Coil image into small ARGB pixels (about
+ * [targetWidth] wide, never upscaled, total pixels capped). Implementations
+ * must downscale during sampling rather than materializing the full-size
+ * pixel array. Null means "cannot sample cheaply": the caller keeps the
+ * fallback alignment and reveals the image immediately.
+ */
 internal expect fun sampleBackdropPixels(image: Image, targetWidth: Int): SampledPixels?
 
 /**
@@ -115,6 +122,12 @@ internal fun downsampleArgb(pixels: IntArray, srcWidth: Int, srcHeight: Int, tar
 }
 
 internal const val BackdropFocusSampleWidth = 96
+
+/** Performance mode keeps smart framing but samples narrower (Go 2). */
+internal const val BackdropFocusPerformanceSampleWidth = 64
+
+internal fun backdropFocusSampleWidth(performanceMode: Boolean): Int =
+    if (performanceMode) BackdropFocusPerformanceSampleWidth else BackdropFocusSampleWidth
 
 private const val CoarseEdgeWeight = 0.5f
 private const val ForegroundWeight = 0.15f
@@ -483,9 +496,28 @@ internal class BackdropFocusState(
     internal suspend fun process() {
         val image = pending ?: return
         val key = url ?: return
+        // Runs in performance mode too: sampling is capped (64-wide in
+        // perf mode, 96 otherwise; staged decode), off-main, and cached
+        // per URL, so smart framing is cheapened rather than removed on
+        // low-end hardware. A perf-sampled profile reused after perf mode
+        // is turned off is fine: it is only a column-interest profile.
+        // Another hero may have analyzed the same backdrop while this
+        // image was loading; reuse its cached profile instead of
+        // sampling the same pixels twice.
+        BackdropFocusCache.get(key)?.let { cached ->
+            pending = null
+            profile = cached
+            isResolved = true
+            return
+        }
         val result = withContext(Dispatchers.Default) {
             runCatching {
-                sampleBackdropPixels(image, BackdropFocusSampleWidth)?.let(::analyzeBackdropFocus)
+                sampleBackdropPixels(
+                    image,
+                    backdropFocusSampleWidth(
+                        com.nuvio.app.features.settings.PerformanceSettingsRepository.isEnabled,
+                    ),
+                )?.let(::analyzeBackdropFocus)
             }.getOrNull()
         }
         pending = null
@@ -497,6 +529,11 @@ internal class BackdropFocusState(
     }
 
     internal val pendingImage: Image? get() = pending
+
+    /** Reveal with fallback framing if analysis has not resolved in time. */
+    internal fun revealFallback() {
+        if (!isResolved) isResolved = true
+    }
 }
 
 @Composable
@@ -505,6 +542,13 @@ internal fun rememberBackdropFocusState(url: String?): BackdropFocusState {
         BackdropFocusState(url, url?.let(BackdropFocusCache::get))
     }
     LaunchedEffect(state, state.pendingImage) { state.process() }
+    // Never keep art hidden waiting on analysis (slow decode / busy Default
+    // dispatcher on low-end hardware): reveal fallback framing after 1.2s;
+    // a late profile still applies when it lands.
+    LaunchedEffect(state) {
+        delay(1_200)
+        state.revealFallback()
+    }
     return state
 }
 

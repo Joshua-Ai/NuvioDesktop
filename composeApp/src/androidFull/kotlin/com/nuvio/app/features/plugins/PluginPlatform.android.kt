@@ -39,6 +39,15 @@ internal object PluginStorage {
         overwrite: Boolean,
     ): Boolean = scraperCodeStore?.save(profileId, scraperId, code, overwrite) == true
 
+    /** Profile deletion: erase the state payload and every cached scraper code. */
+    fun removeProfile(profileId: Int) {
+        preferences
+            ?.edit()
+            ?.remove("${pluginsStateKey}_$profileId")
+            ?.apply()
+        scraperCodeStore?.removeProfile(profileId)
+    }
+
     fun loadScraperSettings(scraperId: String): String? =
         preferences?.getString("settings_${scraperId}", null)
 

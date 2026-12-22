@@ -26,5 +26,7 @@ internal sealed interface PresenceSnapshot {
         val isPlaying: Boolean,
         val positionMs: Long,
         val durationMs: Long,
+        // Optional: enables the Discord "View on IMDb" button when the publisher knows it.
+        val imdbId: String? = null,
     ) : PresenceSnapshot
 }

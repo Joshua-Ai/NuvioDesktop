@@ -1,5 +1,6 @@
 package com.nuvio.app.features.details.components
 
+import com.nuvio.app.core.ui.NuvioDesktopImageScaling
 import com.nuvio.app.core.ui.rememberAnimatedArtworkAnimation
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.Crossfade
@@ -16,6 +17,8 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -36,7 +39,11 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Replay
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -44,6 +51,8 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -82,6 +91,7 @@ import com.nuvio.app.isDesktop
 import com.nuvio.app.features.details.EpisodeRatingsVisibility
 import com.nuvio.app.features.details.MetaEpisodeCardStyle
 import com.nuvio.app.features.details.MetaVideo
+import com.nuvio.app.features.details.isRewatched
 import com.nuvio.app.features.details.SeasonViewMode
 import com.nuvio.app.features.details.SeasonViewModeStorage
 import com.nuvio.app.features.details.formatRuntimeFromMinutes
@@ -92,6 +102,7 @@ import com.nuvio.app.features.details.seasonSortKey
 import com.nuvio.app.features.watchprogress.WatchProgressEntry
 import com.nuvio.app.features.watchprogress.buildPlaybackVideoId
 import com.nuvio.app.features.watching.application.WatchingState
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import nuvio.composeapp.generated.resources.*
 import org.jetbrains.compose.resources.getString
@@ -104,7 +115,7 @@ import com.nuvio.app.core.i18n.localizedEpisodeTitle
 private val log = Logger.withTag("SeriesContent")
 
 @Composable
-fun DetailSeriesContent(
+internal fun DetailSeriesContent(
     meta: MetaDetails,
     modifier: Modifier = Modifier,
     showHeader: Boolean = true,
@@ -121,7 +132,12 @@ fun DetailSeriesContent(
     onEpisodeClick: ((MetaVideo) -> Unit)? = null,
     onEpisodeLongPress: ((MetaVideo) -> Unit)? = null,
     onSeasonLongPress: ((Int) -> Unit)? = null,
+    navigator: EpisodeNavigatorState? = null,
+    onSeasonSelect: ((Int) -> Unit)? = null,
+    rewatchedEpisodes: Set<Pair<Int, Int>> = emptySet(),
 ) {
+    val fallbackNavigator = rememberEpisodeNavigatorState(meta.id)
+    val nav = navigator ?: fallbackNavigator
     val hasVideos = meta.videos.isNotEmpty()
     if (meta.type != "series" && !hasVideos) return
 
@@ -150,7 +166,7 @@ fun DetailSeriesContent(
         val withSeasonOrEp = meta.videos.filter { it.season != null || it.episode != null }
         log.d { "videos with season/episode=${withSeasonOrEp.size}" }
         if (meta.videos.isNotEmpty() && withSeasonOrEp.isEmpty()) {
-            log.w { "All videos lack season/episode fields! First: ${meta.videos.first()}" }
+            log.w { "All videos lack season/episode fields! First id=${meta.videos.first().id}" }
         }
         meta.groupedEpisodesForDisplay()
     }
@@ -177,10 +193,45 @@ fun DetailSeriesContent(
     val defaultSeason = (focusedSeason ?: preferredSeasonNumber)
         ?.takeIf { it in groupedEpisodes }
         ?: seasons.first()
-    var selectedSeasonOverride by rememberSaveable(meta.id) { mutableStateOf<Int?>(null) }
-    val currentSeason = selectedSeasonOverride
+    val currentSeason = nav.selectedSeason
         ?.takeIf { it in groupedEpisodes }
         ?: defaultSeason
+    val navigatorScope = rememberCoroutineScope()
+    val isWatchedForNavigator: (MetaVideo) -> Boolean = { episode ->
+        meta.isEpisodeWatchedForNavigator(episode, progressByVideoId, watchedKeys)
+    }
+    val ratingForNavigator: (MetaVideo) -> Double? = { episode ->
+        episode.seasonEpisodeKey()?.let { episodeRatings[it] } ?: episode.rating
+    }
+    val currentSeasonEpisodes = groupedEpisodes.getValue(currentSeason)
+    val currentShownEpisodes = remember(
+        currentSeasonEpisodes,
+        nav.debouncedQuery,
+        nav.sort,
+        progressByVideoId,
+        watchedKeys,
+        episodeRatings,
+    ) {
+        currentSeasonEpisodes.filteredAndSortedForNavigator(
+            query = nav.debouncedQuery,
+            sort = nav.sort,
+            isWatched = isWatchedForNavigator,
+            ratingFor = ratingForNavigator,
+        )
+    }
+    val jumpToEpisode: (MetaVideo) -> Unit = { target ->
+        navigatorScope.launch {
+            val key = target.navigatorKey()
+            if (nav.debouncedQuery.isNotEmpty() &&
+                currentShownEpisodes.none { it.navigatorKey() == key }
+            ) {
+                nav.clearQuery()
+                withFrameNanos { }
+                withFrameNanos { }
+            }
+            nav.flashHighlight(key)
+        }
+    }
 
     BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
         val sizing = seriesContentSizing(maxWidth.value)
@@ -196,8 +247,27 @@ fun DetailSeriesContent(
                 currentSeason = currentSeason,
                 sizing = sizing,
                 horizontalScrollPadding = horizontalScrollPadding,
-                onSelect = { selectedSeasonOverride = it },
+                // Report the pick so the screen's lazy-list season state stays
+                // in sync (download target / card-style switch); the callback
+                // also selects the season on the navigator.
+                onSelect = { season -> (onSeasonSelect ?: nav::selectSeason)(season) },
                 onLongPress = onSeasonLongPress,
+            )
+
+            EpisodeNavigatorBar(
+                state = nav,
+                shownCount = currentShownEpisodes.size,
+                totalCount = currentSeasonEpisodes.size,
+                onSubmitNumber = { number ->
+                    currentSeasonEpisodes.firstOrNull { it.episode == number }?.let(jumpToEpisode)
+                },
+            )
+            EpisodeNavigatorSheets(
+                state = nav,
+                seasonLabel = currentSeason.label(),
+                seasonEpisodes = currentSeasonEpisodes,
+                isWatched = isWatchedForNavigator,
+                onJump = jumpToEpisode,
             )
 
             AnimatedContent(
@@ -226,9 +296,26 @@ fun DetailSeriesContent(
                         )
                     }
                     val seasonEpisodes = groupedEpisodes.getValue(seasonForContent)
-                    if (episodeCardStyle == MetaEpisodeCardStyle.Horizontal) {
+                    // Memoized: AnimatedContent recomposes this on every
+                    // progress/watched emission during the transition.
+                    val shownEpisodes = nav.shownEpisodes(
+                        episodes = seasonEpisodes,
+                        progressRef = progressByVideoId,
+                        watchedRef = watchedKeys,
+                        ratingsRef = episodeRatings,
+                        isWatched = isWatchedForNavigator,
+                        ratingFor = ratingForNavigator,
+                    )
+                    if (shownEpisodes.isEmpty()) {
+                        EpisodeNavigatorEmptyState(
+                            query = nav.query,
+                            onClear = { nav.clearQuery() },
+                        )
+                    } else if (episodeCardStyle == MetaEpisodeCardStyle.Horizontal) {
                         EpisodeHorizontalRow(
-                            episodes = seasonEpisodes,
+                            episodes = shownEpisodes,
+                            highlightQuery = nav.query,
+                            highlightedEpisodeKey = nav.highlightedEpisodeKey,
                             maxWidthDp = containerWidthDp,
                             horizontalScrollPadding = horizontalScrollPadding,
                             parentMetaId = meta.id,
@@ -239,12 +326,23 @@ fun DetailSeriesContent(
                             episodeRatings = episodeRatings,
                             episodeRatingsVisibility = episodeRatingsVisibility,
                             blurUnwatchedEpisodes = blurUnwatchedEpisodes,
-                            focusedEpisode = focusedEpisode?.takeIf { seasonForContent == focusedSeason },
-                            preferredEpisodeNumber = preferredEpisodeNumberForSeason(
-                                displayedSeasonNumber = seasonForContent,
-                                preferredSeasonNumber = preferredSeasonNumber,
-                                preferredEpisodeNumber = preferredEpisodeNumber,
-                            ),
+                            rewatchedEpisodes = rewatchedEpisodes,
+                            focusedEpisode = focusedEpisode?.takeIf {
+                                seasonForContent == focusedSeason &&
+                                    nav.query.isEmpty() &&
+                                    nav.sort == EpisodeSortOrder.FirstToLast
+                            },
+                            preferredEpisodeNumber = if (
+                                nav.query.isEmpty() && nav.sort == EpisodeSortOrder.FirstToLast
+                            ) {
+                                preferredEpisodeNumberForSeason(
+                                    displayedSeasonNumber = seasonForContent,
+                                    preferredSeasonNumber = preferredSeasonNumber,
+                                    preferredEpisodeNumber = preferredEpisodeNumber,
+                                )
+                            } else {
+                                null
+                            },
                             onEpisodeClick = onEpisodeClick,
                             onEpisodeLongPress = onEpisodeLongPress,
                         )
@@ -252,7 +350,7 @@ fun DetailSeriesContent(
                         Column(
                             verticalArrangement = Arrangement.spacedBy(sizing.cardGap),
                         ) {
-                            seasonEpisodes.forEach { episode ->
+                            shownEpisodes.forEach { episode ->
                                 val episodeVideoId = buildPlaybackVideoId(
                                     parentMetaId = meta.id,
                                     seasonNumber = episode.season,
@@ -273,8 +371,11 @@ fun DetailSeriesContent(
                                         ),
                                     episodeRatingsVisibility = episodeRatingsVisibility,
                                     blurUnwatchedEpisodes = blurUnwatchedEpisodes,
+                                    isRewatched = rewatchedEpisodes.isRewatched(episode),
                                     isEpisodic = meta.type.isEpisodicType(),
                                     sizing = sizing,
+                                    highlightQuery = nav.query,
+                                    jumpHighlighted = nav.highlightedEpisodeKey == episode.navigatorKey(),
                                     onClick = { onEpisodeClick?.invoke(episode) },
                                     onLongPress = { onEpisodeLongPress?.invoke(episode) },
                                 )
@@ -328,6 +429,7 @@ internal fun DetailSeriesListHeader(
 internal fun DetailSeriesListEpisode(
     meta: MetaDetails,
     episode: MetaVideo,
+    isRewatched: Boolean = false,
     progressByVideoId: Map<String, WatchProgressEntry>,
     watchedKeys: Set<String>,
     episodeRatings: Map<Pair<Int, Int>, Double>,
@@ -336,6 +438,8 @@ internal fun DetailSeriesListEpisode(
     onEpisodeClick: ((MetaVideo) -> Unit)?,
     onEpisodeLongPress: ((MetaVideo) -> Unit)?,
     modifier: Modifier = Modifier,
+    highlightQuery: String? = null,
+    jumpHighlighted: Boolean = false,
 ) {
     BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
         val sizing = seriesContentSizing(maxWidth.value)
@@ -359,8 +463,11 @@ internal fun DetailSeriesListEpisode(
                 ),
             episodeRatingsVisibility = episodeRatingsVisibility,
             blurUnwatchedEpisodes = blurUnwatchedEpisodes,
+            isRewatched = isRewatched,
             isEpisodic = meta.type.isEpisodicType(),
             sizing = sizing,
+            highlightQuery = highlightQuery,
+            jumpHighlighted = jumpHighlighted,
             onClick = { onEpisodeClick?.invoke(episode) },
             onLongPress = { onEpisodeLongPress?.invoke(episode) },
         )
@@ -733,10 +840,13 @@ private fun EpisodeHorizontalRow(
     episodeRatings: Map<Pair<Int, Int>, Double>,
     episodeRatingsVisibility: EpisodeRatingsVisibility,
     blurUnwatchedEpisodes: Boolean,
+    rewatchedEpisodes: Set<Pair<Int, Int>> = emptySet(),
     preferredEpisodeNumber: Int? = null,
     focusedEpisode: MetaVideo?,
     onEpisodeClick: ((MetaVideo) -> Unit)?,
     onEpisodeLongPress: ((MetaVideo) -> Unit)?,
+    highlightQuery: String? = null,
+    highlightedEpisodeKey: String? = null,
 ) {
     val rowMetrics = rememberEpisodeHorizontalCardMetrics(maxWidthDp)
     val listState = rememberLazyListState()
@@ -755,6 +865,14 @@ private fun EpisodeHorizontalRow(
                 listState.scrollToItem(targetIndex)
                 hasPositioned = true
             }
+        }
+    }
+    LaunchedEffect(highlightedEpisodeKey, episodes) {
+        val jumpIndex = highlightedEpisodeKey?.let { key ->
+            episodes.indexOfFirst { it.navigatorKey() == key }
+        } ?: -1
+        if (jumpIndex >= 0) {
+            listState.animateScrollToItem(jumpIndex)
         }
     }
 
@@ -794,8 +912,11 @@ private fun EpisodeHorizontalRow(
                     ),
                 episodeRatingsVisibility = episodeRatingsVisibility,
                 blurUnwatchedEpisodes = blurUnwatchedEpisodes,
+                isRewatched = rewatchedEpisodes.isRewatched(episode),
                 isEpisodic = metaType.isEpisodicType(),
                 metrics = rowMetrics,
+                highlightQuery = highlightQuery,
+                jumpHighlighted = highlightedEpisodeKey == episode.navigatorKey(),
                 onClick = { onEpisodeClick?.invoke(episode) },
                 onLongPress = { onEpisodeLongPress?.invoke(episode) },
             )
@@ -813,10 +934,13 @@ private fun EpisodeHorizontalCard(
     isWatched: Boolean,
     episodeRatingsVisibility: EpisodeRatingsVisibility,
     blurUnwatchedEpisodes: Boolean,
+    isRewatched: Boolean = false,
     isEpisodic: Boolean,
     metrics: EpisodeHorizontalCardMetrics,
     onClick: (() -> Unit)? = null,
     onLongPress: (() -> Unit)? = null,
+    highlightQuery: String? = null,
+    jumpHighlighted: Boolean = false,
 ) {
     val cardShape = RoundedCornerShape(metrics.cornerRadius)
     val ratingLabel = remember(imdbRating, episodeRatingsVisibility, isWatched) {
@@ -835,10 +959,16 @@ private fun EpisodeHorizontalCard(
     } else {
         metrics.contentBottomPadding
     }
+    val bringIntoViewRequester = remember { BringIntoViewRequester() }
+    LaunchedEffect(jumpHighlighted) {
+        if (jumpHighlighted) bringIntoViewRequester.bringIntoView()
+    }
     Box(
         modifier = Modifier
             .width(metrics.cardWidth)
             .height(metrics.cardHeight)
+            .bringIntoViewRequester(bringIntoViewRequester)
+            .episodeJumpHighlight(jumpHighlighted, cardShape)
             .clip(cardShape)
             .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
             .nuvioCardDepth(
@@ -863,6 +993,7 @@ private fun EpisodeHorizontalCard(
                     .fillMaxSize()
                     .then(if (shouldBlurArtwork) Modifier.blur(18.dp) else Modifier),
                 contentScale = ContentScale.Crop,
+                desktopImageScaling = NuvioDesktopImageScaling.Card,
                 desktopAnimation = rememberAnimatedArtworkAnimation(),
             )
         }
@@ -888,6 +1019,17 @@ private fun EpisodeHorizontalCard(
                 .align(Alignment.TopEnd)
                 .padding(metrics.contentPadding),
         )
+
+        if (isRewatched) {
+            EpisodeRewatchBadge(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(
+                        end = metrics.contentPadding,
+                        top = metrics.contentPadding + if (isWatched) 24.dp else 0.dp,
+                    ),
+            )
+        }
 
         EpisodeAvailabilityBadge(
             video = video,
@@ -920,7 +1062,11 @@ private fun EpisodeHorizontalCard(
             }
 
             Text(
-                text = localizedEpisodeTitle(video.title, video.episode) ?: video.title,
+                text = highlightEpisodeMatches(
+                    localizedEpisodeTitle(video.title, video.episode) ?: video.title,
+                    highlightQuery,
+                    episodeMatchStyle(),
+                ),
                 style = MaterialTheme.typography.titleMedium.copy(
                     fontSize = metrics.titleTextSize,
                     fontWeight = FontWeight.ExtraBold,
@@ -933,7 +1079,7 @@ private fun EpisodeHorizontalCard(
 
             if (!video.overview.isNullOrBlank()) {
                 Text(
-                    text = video.overview,
+                    text = highlightEpisodeMatches(video.overview, highlightQuery, episodeMatchStyle()),
                     style = MaterialTheme.typography.bodySmall.copy(
                         fontSize = metrics.bodyTextSize,
                         lineHeight = metrics.bodyLineHeight,
@@ -1201,6 +1347,25 @@ private fun ImdbEpisodeRatingBadge(
     }
 }
 
+/** Marker for episodes covered by the running Simkl rewatch. */
+@Composable
+private fun EpisodeRewatchBadge(modifier: Modifier = Modifier) {
+    Box(
+        modifier = modifier
+            .size(20.dp)
+            .clip(CircleShape)
+            .background(MaterialTheme.colorScheme.primary),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = Icons.Default.Replay,
+            contentDescription = stringResource(Res.string.episode_cd_rewatched),
+            tint = MaterialTheme.colorScheme.onPrimary,
+            modifier = Modifier.size(12.dp),
+        )
+    }
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun EpisodeListCard(
@@ -1211,11 +1376,14 @@ private fun EpisodeListCard(
     isWatched: Boolean,
     episodeRatingsVisibility: EpisodeRatingsVisibility,
     blurUnwatchedEpisodes: Boolean,
+    isRewatched: Boolean = false,
     isEpisodic: Boolean,
     sizing: SeriesContentSizing,
     modifier: Modifier = Modifier,
     onClick: (() -> Unit)? = null,
     onLongPress: (() -> Unit)? = null,
+    highlightQuery: String? = null,
+    jumpHighlighted: Boolean = false,
 ) {
     val cornerRadius = rememberPosterCardStyleUiState().cornerRadiusDp.dp
     val cardShape = RoundedCornerShape(cornerRadius)
@@ -1224,10 +1392,16 @@ private fun EpisodeListCard(
             ?.let(::formatEpisodeRating)
     }
     val formattedDate = remember(video.released) { video.released?.let { formatReleaseDateForDisplay(it) } }
+    val bringIntoViewRequester = remember { BringIntoViewRequester() }
+    LaunchedEffect(jumpHighlighted) {
+        if (jumpHighlighted) bringIntoViewRequester.bringIntoView()
+    }
     Box(
         modifier = modifier
             .fillMaxWidth()
             .height(sizing.cardHeight)
+            .bringIntoViewRequester(bringIntoViewRequester)
+            .episodeJumpHighlight(jumpHighlighted, cardShape)
             .clip(cardShape)
             .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
             .border(
@@ -1295,6 +1469,14 @@ private fun EpisodeListCard(
                         .padding(8.dp),
                 )
 
+                if (isRewatched) {
+                    EpisodeRewatchBadge(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(end = 8.dp, top = if (isWatched) 32.dp else 8.dp),
+                    )
+                }
+
                 EpisodeAvailabilityBadge(
                     video = video,
                     modifier = Modifier
@@ -1324,7 +1506,11 @@ private fun EpisodeListCard(
                 verticalArrangement = Arrangement.spacedBy(sizing.contentSpacing),
             ) {
                 Text(
-                    text = localizedEpisodeTitle(video.title, video.episode) ?: video.title,
+                    text = highlightEpisodeMatches(
+                        localizedEpisodeTitle(video.title, video.episode) ?: video.title,
+                        highlightQuery,
+                        episodeMatchStyle(),
+                    ),
                     style = MaterialTheme.typography.titleMedium.copy(
                         fontSize = sizing.titleTextSize,
                         fontWeight = FontWeight.Bold,
@@ -1366,7 +1552,7 @@ private fun EpisodeListCard(
 
                 if (!video.overview.isNullOrBlank()) {
                     Text(
-                        text = video.overview,
+                        text = highlightEpisodeMatches(video.overview, highlightQuery, episodeMatchStyle()),
                         style = MaterialTheme.typography.bodyMedium.copy(
                             fontSize = sizing.bodyTextSize,
                             lineHeight = sizing.bodyLineHeight,

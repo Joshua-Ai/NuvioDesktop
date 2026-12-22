@@ -25,6 +25,11 @@ internal fun createDesktopAudioSyncFallback(
 
         override fun isPlaying(): Boolean = controller.snapshot().isPlaying
 
+        override fun snapshot(): MpvSpotHostSnapshot =
+            controller.snapshot().let {
+                MpvSpotHostSnapshot(it.positionMs, it.durationMs, it.isPlaying)
+            }
+
         override fun selectedAudioLanguage(): String? =
             controller.getAudioTracks().firstOrNull { it.isSelected }?.language?.takeIf { it.isNotBlank() }
 

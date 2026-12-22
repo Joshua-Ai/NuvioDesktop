@@ -74,13 +74,28 @@ object ServerConnectionController {
 
     fun connectDiscovered() {
         val server = _state.value.discoveredServer ?: return
-        switchServer { ServerConfigurationRepository.saveCustom(server) }
+        val previous = ServerConfigurationRepository.active.value
+        switchServer(
+            save = { ServerConfigurationRepository.saveCustom(server) },
+            rollback = { restore(previous) },
+        )
     }
 
     fun useOfficial() {
         if (!_state.value.activeServer.isCustom) return
-        switchServer(ServerConfigurationRepository::useOfficial)
+        val previous = ServerConfigurationRepository.active.value
+        switchServer(
+            save = ServerConfigurationRepository::useOfficial,
+            rollback = { restore(previous) },
+        )
     }
+
+    private fun restore(previous: ServerConfiguration): Boolean =
+        if (previous.isCustom) {
+            ServerConfigurationRepository.saveCustom(previous)
+        } else {
+            ServerConfigurationRepository.useOfficial()
+        }
 
     fun resetDiscovery() {
         if (_state.value.isSwitching) return
@@ -97,17 +112,29 @@ object ServerConnectionController {
         }
     }
 
-    private fun switchServer(save: () -> Boolean) {
+    private fun switchServer(save: () -> Boolean, rollback: () -> Boolean) {
         if (_state.value.isSwitching) return
         scope.launch {
             _state.update { it.copy(isSwitching = true, failure = null, switchFailure = null) }
             try {
+                // Save first: if persisting the new server fails, the
+                // current session and local data are still intact
+                // (swarm3 C4). Only then clear session + wipe account data.
+                if (!save()) {
+                    _state.update { it.copy(isSwitching = false, switchFailure = ServerSwitchFailure.Save) }
+                    return@launch
+                }
                 if (AuthRepository.prepareForServerSwitch().isFailure) {
+                    // Best effort: point back at the previous server. The
+                    // pending-sign-out flag still protects the old session.
+                    runCatching { rollback() }
                     _state.update {
                         it.copy(isSwitching = false, switchFailure = ServerSwitchFailure.SessionClear)
                     }
                     return@launch
                 }
+                // The account wipe also deletes the stored server
+                // configuration, so persist the new one again.
                 if (!save()) {
                     _state.update { it.copy(isSwitching = false, switchFailure = ServerSwitchFailure.Save) }
                     return@launch

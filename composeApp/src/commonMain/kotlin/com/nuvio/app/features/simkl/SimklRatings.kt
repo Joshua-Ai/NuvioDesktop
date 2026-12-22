@@ -6,6 +6,8 @@ import com.nuvio.app.features.tracking.TrackingMediaReference
 import com.nuvio.app.features.tracking.TrackingMutationResult
 import com.nuvio.app.features.tracking.TrackingProviderId
 import com.nuvio.app.features.tracking.TrackingRatingProvider
+import com.nuvio.app.features.tracking.TrackingRatingScope
+import com.nuvio.app.features.tracking.TrackingRatingTarget
 import kotlinx.coroutines.flow.Flow
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -15,6 +17,12 @@ import kotlinx.serialization.json.put
 
 internal object SimklRatings : TrackingRatingProvider {
     override val providerId = TrackingProviderId.SIMKL
+
+    // SIMKL rates titles only (Enhanced parity); without this the default scope set
+    // advertises EPISODE, which supports() below always rejects.
+    override val supportedRatingScopes: Set<TrackingRatingScope> =
+        setOf(TrackingRatingScope.MOVIE, TrackingRatingScope.SHOW)
+
     override val changes: Flow<Any?>
         get() = SimklSyncRepository.state
 
@@ -26,7 +34,21 @@ internal object SimklRatings : TrackingRatingProvider {
         return SimklSyncRepository.state.value.snapshot.ratingEntry(media)?.userRating?.toDouble()
     }
 
+    override suspend fun rateTarget(
+        profileId: Int,
+        target: TrackingRatingTarget,
+        rating: Int?,
+    ): TrackingMutationResult {
+        // Title-only: the default rateTarget would convert a SEASON/EPISODE target into
+        // a show rating. Reject unsupported scopes instead of rating the wrong thing.
+        if (target.scope !in supportedRatingScopes) {
+            return TrackingMutationResult(attemptedCount = 1, notFoundCount = 1)
+        }
+        return rate(profileId, target.toMediaReference(), rating)
+    }
+
     override suspend fun rate(profileId: Int, media: TrackingMediaReference, rating: Int?): TrackingMutationResult {
+        if (media.episode != null) return TrackingMutationResult(attemptedCount = 1, notFoundCount = 1)
         if (profileId != ProfileRepository.activeProfileId) return TrackingMutationResult(attemptedCount = 1, notFoundCount = 1)
         SimklSyncRepository.ensureLoaded()
         val snapshot = SimklSyncRepository.state.value.snapshot
@@ -99,7 +121,10 @@ internal fun buildSimklRatingBody(
 }
 
 internal fun simklNotFoundCount(body: String): Int {
-    val payload = runCatching { Json.parseToJsonElement(body).jsonObject }.getOrNull() ?: return 0
+    if (body.isBlank()) return 0
+    // A non-blank body we cannot parse is not a success: treating it as one commits
+    // the rating locally while the server may never have stored it.
+    val payload = runCatching { Json.parseToJsonElement(body).jsonObject }.getOrNull() ?: return 1
     val notFound = runCatching { payload["not_found"]?.jsonObject }.getOrNull() ?: return 0
     return notFound.values.sumOf { value -> (value as? JsonArray)?.size ?: 0 }
 }

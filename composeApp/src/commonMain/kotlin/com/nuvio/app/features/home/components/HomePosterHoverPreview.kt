@@ -2,6 +2,7 @@ package com.nuvio.app.features.home.components
 
 import com.nuvio.app.controller.rememberIsControllerNavigationActive
 import com.nuvio.app.core.ui.NuvioDesktopAnimation
+import com.nuvio.app.core.ui.NuvioDesktopImageScaling
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -48,6 +49,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
@@ -89,6 +91,7 @@ import com.nuvio.app.features.library.TrackingMembershipRemovalConfirmationHost
 import com.nuvio.app.features.library.executeTrackingMembershipOperation
 import com.nuvio.app.features.library.showTrackingMembershipRewriteFeedback
 import com.nuvio.app.features.library.toLibraryItem
+import com.nuvio.app.features.settings.PerformanceSettingsRepository
 import com.nuvio.app.features.trailer.TrailerPlaybackSource
 import com.nuvio.app.features.tracking.TrackingMembershipApplyResult
 import com.nuvio.app.features.tracking.TrackingProviderId
@@ -107,6 +110,7 @@ import nuvio.composeapp.generated.resources.tracking_lists_update_failed
 import org.jetbrains.compose.resources.stringResource
 
 private const val HoverPreviewCloseDelayMillis = 120L
+private const val HOVER_TRAILER_MAX_HEIGHT = 720
 private const val HoverPreviewEnterDurationMillis = 260
 private const val HoverPreviewExitDurationMillis = 170
 private const val HoverTrailerExtractionDebounceMillis = 1_000L
@@ -129,8 +133,23 @@ internal fun HomePosterHoverPreview(
     }
 
     val posterCardStyle = rememberPosterCardStyleUiState()
+    // Performance mode keeps the hover trailer but caps it at 480p
+    // hardware-decodable (the card is 420 dp wide, so this stays crisp)
+    // without touching hoverPreviewTrailerEnabled. Normal mode caps at
+    // 720p for the same reason: uncapped, the extractor picks the tallest
+    // stream offered (potentially 2160p60 AV1) for a 420 dp card.
+    val performanceModeEnabled by remember {
+        PerformanceSettingsRepository.ensureLoaded()
+        PerformanceSettingsRepository.effectiveEnabled
+    }
+        .collectAsStateWithLifecycle()
     val trailerPlaybackEnabled = AppFeaturePolicy.trailerPlaybackMode == TrailerPlaybackMode.IN_APP &&
         posterCardStyle.hoverPreviewTrailerEnabled
+    val trailerMaxHeight = if (performanceModeEnabled) {
+        PerformanceSettingsRepository.hoverTrailerMaxHeight
+    } else {
+        HOVER_TRAILER_MAX_HEIGHT
+    }
     if (!posterCardStyle.hoverPreviewEnabled) {
         content(modifier)
         return
@@ -149,10 +168,21 @@ internal fun HomePosterHoverPreview(
         previewDismissedByScroll = false
     }
 
-    val needsHoverHost = !navigating && !PosterZoomOverlayCoordinator.isVisible &&
+    val posterZoomVisible = PosterZoomOverlayCoordinator.isVisible
+    LaunchedEffect(posterZoomVisible) {
+        if (posterZoomVisible) popupMounted = false
+    }
+    val needsHoverHost = !navigating && !posterZoomVisible &&
         ((anchorHovered && !previewDismissedByScroll) || popupMounted)
 
-    Box(modifier = modifier) {
+    Box(
+        modifier = modifier.onPointerEvent(PointerEventType.Scroll) {
+            if (popupMounted) {
+                previewDismissedByScroll = true
+                popupMounted = false
+            }
+        },
+    ) {
         content(Modifier.hoverable(resolvedAnchor))
 
         if (needsHoverHost) {
@@ -167,6 +197,7 @@ internal fun HomePosterHoverPreview(
                 onPendingTrackingRemovalChange = { pendingTrackingRemoval = it },
                 openDelayMillis = posterCardStyle.hoverPreviewOpenDelayMillis,
                 trailerPlaybackEnabled = trailerPlaybackEnabled,
+                trailerMaxHeight = trailerMaxHeight,
                 trailerSoundEnabled = posterCardStyle.hoverPreviewTrailerSoundEnabled,
                 trailerStartSeconds = posterCardStyle.hoverPreviewTrailerStartSeconds,
                 onClick = onClick,
@@ -196,6 +227,7 @@ private fun HomePosterHoverPreviewActiveHost(
     onPendingTrackingRemovalChange: (PendingTrackingMembershipRemoval?) -> Unit,
     openDelayMillis: Int,
     trailerPlaybackEnabled: Boolean,
+    trailerMaxHeight: Int?,
     trailerSoundEnabled: Boolean,
     trailerStartSeconds: Int,
     onClick: (() -> Unit)?,
@@ -248,9 +280,9 @@ private fun HomePosterHoverPreviewActiveHost(
         }
     }
 
-    LaunchedEffect(anchorHovered, trailerPlaybackEnabled) {
+    LaunchedEffect(anchorHovered, previewHovered, trailerPlaybackEnabled) {
         if (
-            anchorHovered &&
+            (anchorHovered || previewHovered) &&
             trailerPlaybackEnabled &&
             trailerPlaybackSource == null &&
             !trailerResolutionPending
@@ -264,6 +296,7 @@ private fun HomePosterHoverPreviewActiveHost(
     LaunchedEffect(
         trailerRequestId,
         trailerPlaybackEnabled,
+        trailerMaxHeight,
         item.type,
         item.id,
     ) {
@@ -274,7 +307,7 @@ private fun HomePosterHoverPreviewActiveHost(
         }
         if (trailerRequestId == 0) return@LaunchedEffect
         try {
-            trailerPlaybackSource = resolveHomePosterHoverTrailerPlaybackSource(item)
+            trailerPlaybackSource = resolveHomePosterHoverTrailerPlaybackSource(item, trailerMaxHeight)
         } finally {
             trailerResolutionPending = false
         }
@@ -418,6 +451,7 @@ private fun HomePosterPreviewCard(
     val previewBackground = tokens.colors.background
     val clickInteractionSource = remember { MutableInteractionSource() }
     var logoLoadError by remember(item.type, item.id, item.logo) { mutableStateOf(false) }
+    var trailerOpaque by remember(item.type, item.id) { mutableStateOf(false) }
     val logoUrl = item.logo?.takeIf { it.isNotBlank() && !logoLoadError }
 
     Column(
@@ -450,7 +484,14 @@ private fun HomePosterPreviewCard(
                     contentDescription = item.name,
                     modifier = Modifier.fillMaxSize(),
                     contentScale = ContentScale.Crop,
-                    desktopAnimation = NuvioDesktopAnimation.Always,
+                    desktopImageScaling = NuvioDesktopImageScaling.Card,
+                    // Once the trailer covers the card, stop decoding
+                    // animated artwork nobody can see.
+                    desktopAnimation = if (trailerOpaque) {
+                        NuvioDesktopAnimation.Off
+                    } else {
+                        NuvioDesktopAnimation.Always
+                    },
                 )
             }
 
@@ -460,6 +501,7 @@ private fun HomePosterPreviewCard(
                     soundEnabled = trailerSoundEnabled,
                     startPositionSeconds = trailerStartSeconds,
                     modifier = Modifier.fillMaxSize(),
+                    onReadyChange = { trailerOpaque = it },
                 )
             }
 

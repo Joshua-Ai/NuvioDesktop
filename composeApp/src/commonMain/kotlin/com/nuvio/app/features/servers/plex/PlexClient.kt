@@ -6,6 +6,7 @@ import com.nuvio.app.core.sync.SyncClientIdentity
 import com.nuvio.app.features.servers.ServerException
 import com.nuvio.app.features.servers.ServerFailure
 import com.nuvio.app.features.servers.mediabrowser.buildUrl
+import com.nuvio.app.isDesktop
 import com.nuvio.app.isIos
 import io.ktor.client.HttpClient
 import io.ktor.client.request.header
@@ -34,7 +35,13 @@ internal class PlexClient(
 
     val headers: Map<String, String>
         get() {
-            val platform = if (isIos) "iOS" else "Android"
+            // Desktop mpv is not an Android phone; servers key profiles
+            // and remote-playback rules off this identity.
+            val platform = when {
+                isDesktop -> "Desktop"
+                isIos -> "iOS"
+                else -> "Android"
+            }
             return mapOf(
                 "X-Plex-Product" to PRODUCT,
                 "X-Plex-Version" to AppVersionConfig.VERSION_NAME.take(MAX_HEADER),
@@ -74,11 +81,14 @@ internal class PlexClient(
                 } else {
                     ""
                 }
-                PlexResponse(response.status.value, body)
+                PlexResponse(response.status.value, body, response.headers["Retry-After"])
             }
         } catch (error: CancellationException) {
             throw error
-        } catch (_: Exception) {
+        } catch (error: Exception) {
+            if (error.message?.contains("size limit", ignoreCase = true) == true) {
+                throw ServerException(ServerFailure.FAILED, "Server reply too large")
+            }
             throw ServerException(ServerFailure.UNREACHABLE)
         }
         val failure = when {
@@ -86,10 +96,12 @@ internal class PlexClient(
             response.status == 401 -> ServerFailure.AUTH_REQUIRED
             response.status == 403 -> ServerFailure.FORBIDDEN
             response.status == 404 -> ServerFailure.NOT_FOUND
+            response.status == 429 || response.status == 413 -> ServerFailure.FAILED
             response.status in 500..599 -> ServerFailure.UNREACHABLE
             else -> ServerFailure.FAILED
         }
-        throw ServerException(failure, "HTTP ${response.status}")
+        val suffix = response.retryAfter?.takeIf { it.isNotBlank() }?.let { " retry-after=$it" }.orEmpty()
+        throw ServerException(failure, "HTTP ${response.status}$suffix")
     }
 
     companion object {
@@ -99,7 +111,7 @@ internal class PlexClient(
     }
 }
 
-internal class PlexResponse(val status: Int, val body: String) {
+internal class PlexResponse(val status: Int, val body: String, val retryAfter: String? = null) {
     override fun toString(): String = "PlexResponse(status=$status)"
 }
 

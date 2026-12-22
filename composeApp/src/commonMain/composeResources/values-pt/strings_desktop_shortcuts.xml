@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="desktop_shortcut_help_title">Atalhos de teclado</string>
+    <string name="desktop_shortcut_section_anywhere">Em qualquer lugar</string>
+    <string name="desktop_shortcut_section_browsing">A navegar</string>
+    <string name="desktop_shortcut_action_help">Atalhos de teclado (esta ajuda)</string>
+    <string name="desktop_shortcut_action_back_close">Voltar / fechar painel</string>
+    <string name="desktop_shortcut_action_fullscreen">Alternar ecrã inteiro</string>
+    <string name="desktop_shortcut_action_fullscreen_macos">Alternar ecrã inteiro (combinação do macOS, funciona em todos os sistemas operativos)</string>
+    <string name="desktop_shortcut_action_move_focus">Mover o foco</string>
+    <string name="desktop_shortcut_action_open_focused">Abrir / ativar o item com foco</string>
+    <string name="desktop_shortcut_action_search">Pesquisar (Cmd no macOS)</string>
+    <string name="desktop_shortcut_action_toggle_navigation">Alternar a navegação (Cmd no macOS)</string>
+    <string name="desktop_shortcut_action_next_previous_tab">Separador seguinte / anterior</string>
+    <string name="desktop_shortcut_action_options_focused">Opções do item com foco</string>
+    <string name="desktop_shortcut_action_play_pause">Reproduzir / pausar (mantenha Espaço na sobreposição para acelerar)</string>
+    <string name="desktop_shortcut_action_skip_intro_or_play_pause">Saltar a introdução/resumo quando o aviso é mostrado, caso contrário reproduzir / pausar</string>
+    <string name="desktop_shortcut_action_seek_skip">Avançar/recuar os segundos de salto configurados</string>
+    <string name="desktop_shortcut_action_fine_seek">Salto fino de 1 segundo</string>
+    <string name="desktop_shortcut_action_mute">Silenciar / ativar o som</string>
+    <string name="desktop_shortcut_action_mini_player">Mini-leitor (imagem na imagem)</string>
+    <string name="desktop_shortcut_action_audio_tracks">Faixas de áudio</string>
+    <string name="desktop_shortcut_action_next_audio_track">Faixa de áudio seguinte</string>
+    <string name="desktop_shortcut_action_toggle_subtitles">Mostrar / ocultar legendas</string>
+    <string name="desktop_shortcut_action_subtitle_delay">Atraso das legendas mais cedo / mais tarde (100 ms)</string>
+    <string name="desktop_shortcut_action_subtitle_opacity_toggle">Esbater / restaurar a opacidade das legendas</string>
+    <string name="desktop_shortcut_action_subtitle_opacity_down">Reduzir a opacidade das legendas em 10%</string>
+    <string name="desktop_shortcut_action_live_channels">Canais em direto (fontes fora do Live TV)</string>
+    <string name="desktop_shortcut_action_quality">Qualidade (canais em direto no Live TV)</string>
+    <string name="desktop_shortcut_action_next_previous_channel">Canal em direto seguinte / anterior</string>
+    <string name="desktop_shortcut_action_next_episode">Episódio seguinte</string>
+    <string name="desktop_shortcut_action_speed_step">Velocidade para baixo / para cima</string>
+    <string name="desktop_shortcut_action_speed_reset">Repor a velocidade para 1x</string>
+</resources>

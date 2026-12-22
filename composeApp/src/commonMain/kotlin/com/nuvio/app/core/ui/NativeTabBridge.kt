@@ -24,6 +24,7 @@ internal enum class NativeNavigationTab {
     Home,
     Search,
     Library,
+    LiveTv,
     Settings,
     ;
 
@@ -61,9 +62,10 @@ internal object NativeTabBridge {
         home: String,
         search: String,
         library: String,
+        liveTv: String,
         profile: String,
     ) {
-        publishNativeTabTitles(home, search, library, profile)
+        publishNativeTabTitles(home, search, library, liveTv, profile)
     }
 
     fun publishProfileTabIcon(
@@ -210,6 +212,7 @@ internal expect fun publishNativeTabTitles(
     home: String,
     search: String,
     library: String,
+    liveTv: String,
     profile: String,
 )
 

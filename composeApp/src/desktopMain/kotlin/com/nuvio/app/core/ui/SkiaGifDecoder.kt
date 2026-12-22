@@ -21,6 +21,16 @@ import org.jetbrains.skia.SamplingMode
 
 private const val MAX_FRAME_DIMENSION = 512
 
+/** Oversized claimed GIF/animated-WebP: fails the Coil request instead of falling through to a looser decoder. */
+internal class OversizedAnimatedImageException(message: String) : Exception(message)
+
+// Arbitrary imported/synced URLs can point at huge GIFs. Cap compressed
+// bytes and source pixels before any full-source bitmap is allocated:
+// an 8000x8000 still is a ~256MB allocation on a 4GB Surface Go 2.
+private const val MAX_GIF_BYTES = 16L * 1024 * 1024
+private const val MAX_SOURCE_DIMENSION = 2048
+private const val MAX_SOURCE_PIXELS = 4_194_304L
+
 /**
  * Decodes GIFs (and, on request, animated WebPs) with Skia.
  *
@@ -35,13 +45,23 @@ class SkiaGifDecoder(
 
     override suspend fun decode(): DecodeResult? {
         // Peek so a decoder that declines (static WebP) leaves the source intact for the next decoder.
+        // Probe one byte past the cap first so an oversized GIF is never
+        // buffered whole just to be rejected.
         val bytes = withContext(Dispatchers.IO) {
-            source.source().peek().readByteArray()
-        }
+            val peek = source.source().peek()
+            if (peek.request(MAX_GIF_BYTES + 1)) {
+                null
+            } else {
+                peek.readByteArray()
+            }
+        } ?: throw OversizedAnimatedImageException(
+            "Animated image exceeds $MAX_GIF_BYTES bytes",
+        )
         if (bytes.isEmpty()) return null
 
         val data = Data.makeFromBytes(bytes)
         val codec = Codec.makeFromData(data)
+        var dataTransferred = false
         try {
             val count = codec.frameCount
             if (count <= 0) return null
@@ -51,15 +71,32 @@ class SkiaGifDecoder(
             val w = codec.width
             val h = codec.height
             if (w <= 0 || h <= 0) return null
+            if (w > MAX_SOURCE_DIMENSION || h > MAX_SOURCE_DIMENSION ||
+                w.toLong() * h > MAX_SOURCE_PIXELS
+            ) {
+                // Fail, don't decline: returning null hands the source to
+                // HighQualitySkiaImageDecoder, whose looser caps would
+                // buffer/decode exactly the bomb this cap exists to stop
+                // (collections-final2 C5, Surface Go 2 OOM path).
+                throw OversizedAnimatedImageException(
+                    "Animated image ${w}x$h exceeds source caps",
+                )
+            }
 
             val canAnimate = animate && count > 1 && w.toLong() * h <= MaxAnimatedImagePixels
             // Only GIFs are handled when not animating; other formats belong to Coil's default decoder.
             if (!isGif && !canAnimate) return null
 
-            if (canAnimate) return decodeAnimated(codec, data, bytes, count, w, h, repetitionCount)
+            if (canAnimate) {
+                val result = decodeAnimated(codec, data, bytes, count, w, h, repetitionCount)
+                // AnimatedSkiaImage owns [data] from here.
+                dataTransferred = true
+                return result
+            }
             return decodeStill(codec, w, h)
         } finally {
             codec.close()
+            if (!dataTransferred) data.close()
         }
     }
 

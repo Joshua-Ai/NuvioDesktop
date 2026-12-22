@@ -12,4 +12,10 @@ actual object LibraryDisplaySettingsStorage {
     actual fun savePayload(payload: String) {
         NSUserDefaults.standardUserDefaults.setObject(payload, forKey = ProfileScopedKey.of(payloadKey))
     }
+
+    actual fun removePayload(profileId: Int) {
+        NSUserDefaults.standardUserDefaults.removeObjectForKey(
+            ProfileScopedKey.of(payloadKey, profileId),
+        )
+    }
 }

@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="subtitle_customize_ass_description">将以下外观设置应用于 ASS/SSA 字幕，而不是保留其原始样式。</string>
+</resources>

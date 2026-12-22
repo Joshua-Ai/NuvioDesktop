@@ -4,6 +4,8 @@ import com.nuvio.app.core.ui.AppTheme
 import com.nuvio.app.core.ui.CustomThemeColors
 import com.nuvio.app.core.ui.NativeTabBridge
 import com.nuvio.app.core.ui.ThemeColors
+import com.nuvio.app.core.ui.formatHexColor
+import com.nuvio.app.core.ui.parseHexColor
 import com.nuvio.app.features.membership.MemberAccessRepository
 import com.nuvio.app.features.membership.availableAppThemes
 import com.nuvio.app.features.membership.resolveAppTheme
@@ -35,6 +37,14 @@ object ThemeSettingsRepository {
     private val _liquidGlassNativeTabBarEnabled = MutableStateFlow(false)
     val liquidGlassNativeTabBarEnabled: StateFlow<Boolean> = _liquidGlassNativeTabBarEnabled.asStateFlow()
 
+    private val _showCatalogAccentEnabled = MutableStateFlow(false)
+    val showCatalogAccentEnabled: StateFlow<Boolean> = _showCatalogAccentEnabled.asStateFlow()
+
+    /** Enhanced dynamic artwork background; default off, cheapened (not removed) in performance mode at render. */
+    private val _dynamicArtworkBackgroundEnabled = MutableStateFlow(false)
+    val dynamicArtworkBackgroundEnabled: StateFlow<Boolean> =
+        _dynamicArtworkBackgroundEnabled.asStateFlow()
+
     private val _desktopNavigationLayout = MutableStateFlow(DesktopNavigationLayout.Default)
     val desktopNavigationLayout: StateFlow<DesktopNavigationLayout> = _desktopNavigationLayout.asStateFlow()
 
@@ -46,6 +56,14 @@ object ThemeSettingsRepository {
 
     private val _navBarGlowEnabled = MutableStateFlow(true)
     val navBarGlowEnabled: StateFlow<Boolean> = _navBarGlowEnabled.asStateFlow()
+
+    // Enhanced default (unselected) nav icon colour; device-local.
+    private val _navBarDefaultIconColorEnabled = MutableStateFlow(false)
+    val navBarDefaultIconColorEnabled: StateFlow<Boolean> =
+        _navBarDefaultIconColorEnabled.asStateFlow()
+    private val _navBarDefaultIconColor = MutableStateFlow(DEFAULT_NAV_BAR_ICON_COLOR)
+    val navBarDefaultIconColor: StateFlow<Int> = _navBarDefaultIconColor.asStateFlow()
+    private var navBarDefaultIconColorDraftDirty = false
 
     private var hasLoaded = false
     private var observesMembership = false
@@ -68,11 +86,16 @@ object ThemeSettingsRepository {
         _customThemeColors.value = CustomThemeColors.solid(CustomThemeColors.Default.second)
         _amoledEnabled.value = false
         _liquidGlassNativeTabBarEnabled.value = false
+        _showCatalogAccentEnabled.value = false
+        _dynamicArtworkBackgroundEnabled.value = false
         _desktopNavigationLayout.value = DesktopNavigationLayout.Default
         NativeTabBridge.publishAccentColor(ThemeColors.White.nativeAccentHex)
         NativeTabBridge.publishLiquidGlassEnabled(false)
         _selectedAppLanguage.value = AppLanguage.DEVICE
         _navBarGlowEnabled.value = true
+        _navBarDefaultIconColorEnabled.value = false
+        _navBarDefaultIconColor.value = DEFAULT_NAV_BAR_ICON_COLOR
+        navBarDefaultIconColorDraftDirty = false
         _navBarStyle.value = NavBarStyle.ADAPTIVE
     }
 
@@ -90,6 +113,10 @@ object ThemeSettingsRepository {
         val liquidGlassEnabled = ThemeSettingsStorage.loadLiquidGlassNativeTabBarEnabled() ?: false
         _liquidGlassNativeTabBarEnabled.value = liquidGlassEnabled
         NativeTabBridge.publishLiquidGlassEnabled(liquidGlassEnabled)
+        _showCatalogAccentEnabled.value =
+            ThemeSettingsStorage.loadShowCatalogAccentEnabled() ?: false
+        _dynamicArtworkBackgroundEnabled.value =
+            ThemeSettingsStorage.loadDynamicArtworkBackgroundEnabled() ?: false
         _desktopNavigationLayout.value = DesktopNavigationLayout.fromName(
             ThemeSettingsStorage.loadDesktopNavigationLayout(),
         )
@@ -97,6 +124,11 @@ object ThemeSettingsRepository {
         ThemeSettingsStorage.applySelectedAppLanguage(appLanguage.code)
         _selectedAppLanguage.value = appLanguage
         _navBarGlowEnabled.value = ThemeSettingsStorage.loadNavBarGlowEnabled() ?: true
+        _navBarDefaultIconColorEnabled.value =
+            ThemeSettingsStorage.loadNavBarDefaultIconColorEnabled() ?: false
+        _navBarDefaultIconColor.value = ThemeSettingsStorage.loadNavBarDefaultIconColor()
+            ?.let(::parseHexColor) ?: DEFAULT_NAV_BAR_ICON_COLOR
+        navBarDefaultIconColorDraftDirty = false
         _navBarStyle.value = NavBarStyle.fromKey(ThemeSettingsStorage.loadNavBarStyle())
     }
 
@@ -112,11 +144,12 @@ object ThemeSettingsRepository {
 
     fun setCustomTheme(colors: CustomThemeColors) {
         ensureLoaded()
-        val access = MemberAccessRepository.access.value
-        val selectedColors = resolveCustomThemeColors(colors, access.tier)
-        ThemeSettingsStorage.saveCustomThemeColors(selectedColors.encode())
+        // Persist the unresolved preference: resolving here permanently
+        // destroyed a stored gradient when a lapsed member saved an edit.
+        // applyEffectiveTheme() resolves for display by current tier.
+        ThemeSettingsStorage.saveCustomThemeColors(colors.encode())
         ThemeSettingsStorage.saveSelectedTheme(AppTheme.CUSTOM.name)
-        _customThemePreference.value = selectedColors
+        _customThemePreference.value = colors
         _selectedThemePreference.value = AppTheme.CUSTOM
         applyEffectiveTheme()
     }
@@ -134,6 +167,20 @@ object ThemeSettingsRepository {
         _liquidGlassNativeTabBarEnabled.value = enabled
         ThemeSettingsStorage.saveLiquidGlassNativeTabBarEnabled(enabled)
         NativeTabBridge.publishLiquidGlassEnabled(enabled)
+    }
+
+    fun setShowCatalogAccent(enabled: Boolean) {
+        ensureLoaded()
+        if (_showCatalogAccentEnabled.value == enabled) return
+        _showCatalogAccentEnabled.value = enabled
+        ThemeSettingsStorage.saveShowCatalogAccentEnabled(enabled)
+    }
+
+    fun setDynamicArtworkBackground(enabled: Boolean) {
+        ensureLoaded()
+        if (_dynamicArtworkBackgroundEnabled.value == enabled) return
+        _dynamicArtworkBackgroundEnabled.value = enabled
+        ThemeSettingsStorage.saveDynamicArtworkBackgroundEnabled(enabled)
     }
 
     fun setDesktopNavigationLayout(layout: DesktopNavigationLayout) {
@@ -165,6 +212,31 @@ object ThemeSettingsRepository {
         ThemeSettingsStorage.saveNavBarGlowEnabled(enabled)
     }
 
+    fun setNavBarDefaultIconColorEnabled(enabled: Boolean) {
+        ensureLoaded()
+        if (_navBarDefaultIconColorEnabled.value == enabled) return
+        ThemeSettingsStorage.saveNavBarDefaultIconColorEnabled(enabled)
+        _navBarDefaultIconColorEnabled.value = enabled
+    }
+
+    /** Draft update while the picker drags; persisted on sheet dismiss. */
+    fun updateNavBarDefaultIconColor(color: Int) {
+        ensureLoaded()
+        val safeColor = color.coerceIn(0, 0xFFFFFF)
+        if (_navBarDefaultIconColor.value == safeColor) return
+        _navBarDefaultIconColor.value = safeColor
+        navBarDefaultIconColorDraftDirty = true
+    }
+
+    fun saveNavBarDefaultIconColorSettings() {
+        ensureLoaded()
+        if (!navBarDefaultIconColorDraftDirty) return
+        ThemeSettingsStorage.saveNavBarDefaultIconColor(
+            formatHexColor(_navBarDefaultIconColor.value),
+        )
+        navBarDefaultIconColorDraftDirty = false
+    }
+
     private fun observeMembership() {
         if (observesMembership) return
         observesMembership = true
@@ -189,3 +261,5 @@ object ThemeSettingsRepository {
         )
     }
 }
+
+internal const val DEFAULT_NAV_BAR_ICON_COLOR = 0x969CA3

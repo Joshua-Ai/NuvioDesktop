@@ -68,10 +68,12 @@ internal fun List<AddonStreamGroup>.toEmptyStateReason(anyLoading: Boolean): Str
         return null
     }
 
-    return if (isNotEmpty() && all { !it.error.isNullOrBlank() }) {
-        StreamsEmptyStateReason.StreamFetchFailed
-    } else {
-        StreamsEmptyStateReason.NoStreamsFound
+    return when {
+        isNotEmpty() && all { !it.error.isNullOrBlank() } ->
+            StreamsEmptyStateReason.StreamFetchFailed
+        any { !it.error.isNullOrBlank() } ->
+            StreamsEmptyStateReason.SomeSourcesFailed
+        else -> StreamsEmptyStateReason.NoStreamsFound
     }
 }
 
@@ -139,13 +141,17 @@ internal fun PluginRuntimeResult.toStreamItem(
 }
 
 internal fun List<StreamItem>.sortedForGroupedDisplay(): List<StreamItem> =
-    sortedWith(
-        compareBy<StreamItem>(
-            { it.sourceName.orEmpty().lowercase() },
-            { it.streamLabel.lowercase() },
-            { it.streamSubtitle.orEmpty().lowercase() },
-        ),
-    )
+    // Precompute lowercase keys once per stream instead of allocating them
+    // again on every sort comparison (streams-perf C2).
+    map { stream ->
+        Triple(
+            stream.sourceName.orEmpty().lowercase(),
+            stream.streamLabel.lowercase(),
+            stream.streamSubtitle.orEmpty().lowercase(),
+        ) to stream
+    }.sortedWith(
+        compareBy({ it.first.first }, { it.first.second }, { it.first.third }),
+    ).map { it.second }
 
 private fun String.fallbackRepositoryLabel(): String {
     val withoutQuery = substringBefore("?")

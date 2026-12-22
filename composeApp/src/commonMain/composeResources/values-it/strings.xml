@@ -282,12 +282,9 @@
   <string name="detail_tab_trailer">Trailer</string>
   <string name="detail_trailer_category_count">%1$s (%2$d)</string>
   <string name="detail_trailers_title">Trailer</string>
-  <string name="downloads_empty_episodes">Nessun episodio completato</string>
   <string name="downloads_empty_title">Ancora nessun download</string>
-  <string name="downloads_episode_count">%1$d episodi scaricati</string>
   <string name="downloads_section_active">Attivi</string>
   <string name="downloads_section_movies">Film</string>
-  <string name="downloads_section_shows">Serie TV</string>
   <string name="downloads_show_downloads">Mostra download</string>
   <string name="downloads_status_completed">Completato • %1$s</string>
   <string name="downloads_status_downloading">Download in corso • %1$s</string>
@@ -629,7 +626,7 @@
   <string name="settings_playback_threshold_mode_percentage">Percentuale</string>
   <string name="settings_playback_threshold_percentage">Percentuale di soglia</string>
   <string name="settings_playback_threshold_percentage_description">Mostra la scheda dell'episodio successivo quando la riproduzione raggiunge questa percentuale.</string>
-  <string name="settings_playback_threshold_percentage_value">%1$s%</string>
+  <string name="settings_playback_threshold_percentage_value">%1$s%%</string>
   <string name="settings_playback_timeout_instant">Istantaneo</string>
   <string name="settings_playback_timeout_seconds">%1$ss</string>
   <string name="settings_playback_timeout_unlimited">Illimitato</string>
@@ -706,13 +703,6 @@
   <string name="theme_rose">Rosa</string>
   <string name="theme_violet">Viola</string>
   <string name="theme_white">Bianco</string>
-  <string name="theme_color_crimson">Cremisi</string>
-  <string name="theme_color_ocean">Oceano</string>
-  <string name="theme_color_violet">Violetto</string>
-  <string name="theme_color_emerald">Smeraldo</string>
-  <string name="theme_color_amber">Ambra</string>
-  <string name="theme_color_rose">Rosa</string>
-  <string name="theme_color_white">Bianco</string>
   <string name="player_next_episode">Prossimo episodio</string>
   <string name="player_next_episode_finding_source">Ricerca sorgente…</string>
   <string name="player_next_episode_playing_via_countdown">In riproduzione tramite %1$s tra %2$ds…</string>
@@ -941,7 +931,7 @@
   <string name="streams_no_direct_link">Nessun link diretto disponibile</string>
   <string name="streams_no_metadata">Nessun metadato disponibile</string>
   <string name="streams_refresh">Aggiorna flussi</string>
-  <string name="streams_resume_from_percent">Riprendi dal %1$d%</string>
+  <string name="streams_resume_from_percent">Riprendi dal %1$d%%</string>
   <string name="streams_resume_from_time">Riprendi da %1$s</string>
   <string name="streams_size">DIMENSIONE %1$s</string>
   <string name="trailer_close">Chiudi trailer</string>
@@ -951,7 +941,7 @@
   <string name="updates_asset_line">%1$s • %2$s</string>
   <string name="updates_check_failed">Controllo aggiornamenti fallito</string>
   <string name="updates_download_failed">Download fallito</string>
-  <string name="updates_downloading_progress">Download in corso: %1$d%</string>
+  <string name="updates_downloading_progress">Download in corso: %1$d%%</string>
   <string name="updates_install_failed">Impossibile avviare l'installazione</string>
   <string name="updates_latest_version">Stai utilizzando l'ultima versione.</string>
   <string name="updates_message_allow_installs">Abilita l'installazione di app per Nuvio, quindi torna qui e continua.</string>
@@ -1559,10 +1549,6 @@
   <string name="settings_p2p_hide_stats_title">Nascondi le statistiche torrent</string>
   <string name="settings_p2p_hide_stats_subtitle">Nascondi buffer, seeds, peers e velocità download durante il caricamento e la riproduzione</string>
   <string name="compose_settings_root_advanced_description">Avvio e comportamento profili.</string>
-  <string name="supporters_contributors_donation_progress_title">Costi di manutenzione e server</string>
-  <string name="supporters_contributors_donation_progress_complete">Coperto. Qualsiasi supporto ulteriore andrà allo sviluppo.</string>
-  <string name="supporters_contributors_donation_progress_remaining">Dopo il 100%, eventuale supporto in più andrà allo sviluppo.</string>
-  <string name="supporters_contributors_donate_button">Dona a Nuvio</string>
   <string name="action_switch">Cambia</string>
   <string name="collections_editor_tmdb_genres_movie_placeholder">28,12</string>
   <string name="collections_editor_tmdb_genres_series_placeholder">18,35</string>
@@ -2553,8 +2539,8 @@
         <item quantity="other">%1$d stagioni</item>
     </plurals>
     <plurals name="entity_browse_title_count">
-        <item quantity="one">%d titolo</item>
-        <item quantity="other">%d titoli</item>
+        <item quantity="one">%1$d titolo</item>
+        <item quantity="other">%1$d titoli</item>
     </plurals>
     <string name="entity_browse_title_count_one">%1$d titolo</string>
     <string name="entity_browse_title_count_other">%1$d titoli</string>

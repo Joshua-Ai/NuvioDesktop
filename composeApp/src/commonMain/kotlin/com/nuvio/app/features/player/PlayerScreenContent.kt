@@ -63,6 +63,8 @@ import org.jetbrains.compose.resources.stringResource
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
 internal fun PlayerScreenContent(args: PlayerScreenArgs) {
+    val runtime = remember { PlayerScreenRuntime(args) }
+    runtime.args = args
     val playerSettingsUiState by remember {
         PlayerSettingsRepository.ensureLoaded()
         PlayerSettingsRepository.uiState
@@ -71,7 +73,21 @@ internal fun PlayerScreenContent(args: PlayerScreenArgs) {
         P2pSettingsRepository.ensureLoaded()
         P2pSettingsRepository.uiState
     }.collectAsStateWithLifecycle()
-    val p2pStreamingState by P2pStreamingEngine.state.collectAsStateWithLifecycle()
+    // Stats publish every 250 ms; collecting them raw here recomposed the
+    // whole player subtree 4x/s (performance mode off), defeating the
+    // quantized playback snapshot. playerUiStates() passes structural
+    // transitions through immediately, throttles stats to 1x/s while they
+    // are visible (initial loading / rebuffering), and holds them entirely
+    // during steady playback where no stats text is shown.
+    val p2pStreamingState by remember(runtime) {
+        P2pStreamingEngine.state.playerUiStates(
+            statsWanted = {
+                !runtime.initialLoadCompleted || runtime.playbackSnapshot.isLoading
+            },
+        )
+    }.collectAsStateWithLifecycle(
+        initialValue = P2pStreamingEngine.state.value.quantizedForPlayerUi(),
+    )
     val metaScreenSettingsUiState by remember {
         MetaScreenSettingsRepository.ensureLoaded()
         MetaScreenSettingsRepository.uiState
@@ -91,19 +107,28 @@ internal fun PlayerScreenContent(args: PlayerScreenArgs) {
     val addonSubtitles by SubtitleRepository.addonSubtitles.collectAsStateWithLifecycle()
     val isLoadingAddonSubtitles by SubtitleRepository.isLoading.collectAsStateWithLifecycle()
 
-    val runtime = remember { PlayerScreenRuntime(args) }
-    runtime.args = args
     val controllerScope = rememberCoroutineScope()
 
     // While the player is on screen, keyboard arrows and the gamepad drive playback (seek, volume,
     // play/pause, modals) instead of moving focus around the hidden app shell behind it.
     DisposableEffect(runtime, controllerScope) {
-        PlayerControllerBridge.register(controllerScope) { command ->
-            runtime.handlePlayerControllerCommand(command)
-        }
+        PlayerControllerBridge.register(
+            controllerScope,
+            handler = { command -> runtime.handlePlayerControllerCommand(command) },
+            panelOpen = { runtime.isPanelOpen || runtime.showPartyChat },
+            skipPromptVisible = {
+                runtime.activeSkipInterval != null && runtime.initialLoadCompleted &&
+                    !runtime.skipIntervalDismissed
+            },
+        )
         ControllerFocusEngine.setPlayerEventHandler { event ->
+            // With a panel/modal/chat open, D-pad + A move/activate panel focus (the engine
+            // falls through to the Compose focus bridge) instead of seeking/changing volume.
+            // B still goes through PlayerCommand.Back, which closes the panel first.
+            val panelOpen = runtime.isPanelOpen || runtime.showPartyChat
             when (event) {
                 is ControllerEvent.Navigate -> {
+                    if (panelOpen) return@setPlayerEventHandler false
                     val handled = when (event.direction) {
                         ControllerDirection.Left -> PlayerControllerBridge.dispatch(PlayerCommand.SeekBack)
                         ControllerDirection.Right -> PlayerControllerBridge.dispatch(PlayerCommand.SeekForward)
@@ -114,7 +139,11 @@ internal fun PlayerScreenContent(args: PlayerScreenArgs) {
                     handled
                 }
                 is ControllerEvent.ButtonPressed -> when (event.button) {
-                    XboxButton.A -> PlayerControllerBridge.dispatch(PlayerCommand.TogglePlayback)
+                    XboxButton.A -> if (panelOpen) {
+                        false
+                    } else {
+                        PlayerControllerBridge.dispatch(PlayerCommand.TogglePlayback)
+                    }
                     XboxButton.B -> PlayerControllerBridge.dispatch(PlayerCommand.Back)
                     XboxButton.X -> PlayerControllerBridge.dispatch(PlayerCommand.Audio)
                     XboxButton.Y -> PlayerControllerBridge.dispatch(PlayerCommand.Subtitles)
@@ -122,6 +151,10 @@ internal fun PlayerScreenContent(args: PlayerScreenArgs) {
                     XboxButton.RB, XboxButton.RT -> PlayerControllerBridge.dispatch(PlayerCommand.SeekForward)
                     XboxButton.Menu -> PlayerControllerBridge.dispatch(PlayerCommand.Episodes)
                     XboxButton.View -> PlayerControllerBridge.dispatch(PlayerCommand.Sources)
+                    // Stick clicks were unbound in the player: LS = mini-player, RS = quality
+                    // panel (live-channels panel on live streams without selectable quality).
+                    XboxButton.LS -> PlayerControllerBridge.dispatch(PlayerCommand.PictureInPicture)
+                    XboxButton.RS -> PlayerControllerBridge.dispatch(PlayerCommand.Quality)
                     else -> false
                 }
                 else -> false
@@ -200,7 +233,15 @@ internal fun PlayerScreenContent(args: PlayerScreenArgs) {
         runtime.episodeStreamsRepoState = episodeStreamsRepoState
         runtime.metaUiState = metaUiState
         runtime.addonsUiState = addonsUiState
-        runtime.addonSubtitles = mergeStreamAndAddonSubtitles(addonSubtitles, runtime.externalSubtitles)
+        // Identity-keyed: merging allocates a fresh list, and a fresh list
+        // identity every recomposition would defeat the subtitle builders'
+        // memoization downstream.
+        runtime.addonSubtitles = remember(
+            IdentityKey(addonSubtitles),
+            IdentityKey(runtime.externalSubtitles),
+        ) {
+            mergeStreamAndAddonSubtitles(addonSubtitles, runtime.externalSubtitles)
+        }
         runtime.isLoadingAddonSubtitles = isLoadingAddonSubtitles
         runtime.horizontalSafePadding = horizontalSafePadding
         runtime.metrics = metrics

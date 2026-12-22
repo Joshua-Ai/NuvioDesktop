@@ -108,4 +108,14 @@ class BackdropFocusTest {
         val profile = analyzeBackdropFocus(flatImageWithSubjectAt(subjectStartX = 70, subjectWidth = 20))
         assertEquals(0f, profile.horizontalBias(visibleFraction = 1f))
     }
+
+    @Test
+    fun performanceModeSamplesNarrowerButStaysOn() {
+        assertEquals(BackdropFocusSampleWidth, backdropFocusSampleWidth(performanceMode = false))
+        assertEquals(
+            BackdropFocusPerformanceSampleWidth,
+            backdropFocusSampleWidth(performanceMode = true),
+        )
+        assertTrue(BackdropFocusPerformanceSampleWidth in 32 until BackdropFocusSampleWidth)
+    }
 }

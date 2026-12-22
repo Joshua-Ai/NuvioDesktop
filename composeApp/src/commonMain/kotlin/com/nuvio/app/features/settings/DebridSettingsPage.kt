@@ -48,6 +48,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.nuvio.app.features.debrid.DEBRID_PREPARE_INSTANT_PLAYBACK_DEFAULT_LIMIT
+import com.nuvio.app.features.debrid.DEVICE_AUTH_MIN_INTERVAL_SECONDS
 import com.nuvio.app.features.debrid.DebridCredentialValidator
 import com.nuvio.app.features.debrid.DebridDeviceAuthorization
 import com.nuvio.app.features.debrid.DebridDeviceAuthorizationTokenResult
@@ -70,6 +71,7 @@ import com.nuvio.app.features.debrid.DebridStreamSortCriterion
 import com.nuvio.app.features.debrid.DebridStreamSortDirection
 import com.nuvio.app.features.debrid.DebridStreamSortKey
 import com.nuvio.app.features.debrid.DebridStreamVisualTag
+import com.nuvio.app.features.streams.epochMs
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.TimeSource
 import kotlinx.coroutines.CancellationException
@@ -204,6 +206,10 @@ import nuvio.composeapp.generated.resources.settings_debrid_rule_required_releas
 import nuvio.composeapp.generated.resources.settings_debrid_rule_required_release_groups_desc
 import nuvio.composeapp.generated.resources.settings_debrid_rule_excluded_release_groups
 import nuvio.composeapp.generated.resources.settings_debrid_rule_excluded_release_groups_desc
+import nuvio.composeapp.generated.resources.settings_debrid_formatter_detailed_action
+import nuvio.composeapp.generated.resources.settings_debrid_formatter_detailed_subtitle
+import nuvio.composeapp.generated.resources.settings_debrid_formatter_detailed_title
+import nuvio.composeapp.generated.resources.settings_debrid_use_api_key
 import org.jetbrains.compose.resources.getString
 import org.jetbrains.compose.resources.stringResource
 import kotlinx.coroutines.runBlocking
@@ -334,6 +340,16 @@ internal fun LazyListScope.debridSettingsContent(
                     onConnected = { token -> DebridSettingsRepository.setProviderApiKey(provider.id, token) },
                     onDisconnect = { DebridSettingsRepository.setProviderApiKey(provider.id, "") },
                     onDismiss = { activeDeviceAuthProviderId = null },
+                    // TorBox fallback (C25): manual API key if the device
+                    // flow fails, reusing the existing API-key dialog.
+                    onUseApiKey = if (provider.id == DebridProviders.TORBOX_ID) {
+                        {
+                            activeDeviceAuthProviderId = null
+                            activeApiKeyProviderId = provider.id
+                        }
+                    } else {
+                        null
+                    },
                 )
             }
 
@@ -513,6 +529,22 @@ internal fun LazyListScope.debridSettingsContent(
                     onClick = { activeTemplateField = DebridTemplateField.DESCRIPTION },
                 )
                 SettingsGroupDivider(isTablet = isTablet)
+                // Enhanced "Detailed preset" (C21): fills both templates
+                // via the existing setStreamTemplates storage path.
+                DebridPreferenceRow(
+                    isTablet = isTablet,
+                    title = stringResource(Res.string.settings_debrid_formatter_detailed_title),
+                    description = stringResource(Res.string.settings_debrid_formatter_detailed_subtitle),
+                    value = stringResource(Res.string.settings_debrid_formatter_detailed_action),
+                    enabled = settings.canResolvePlayableLinks,
+                    onClick = {
+                        DebridSettingsRepository.setStreamTemplates(
+                            nameTemplate = DETAILED_NAME_TEMPLATE,
+                            descriptionTemplate = DETAILED_DESCRIPTION_TEMPLATE,
+                        )
+                    },
+                )
+                SettingsGroupDivider(isTablet = isTablet)
                 DebridPreferenceRow(
                     isTablet = isTablet,
                     title = stringResource(Res.string.settings_debrid_formatter_reset_title),
@@ -611,7 +643,6 @@ private fun DebridPrepareCountDialog(
     onDismiss: () -> Unit,
 ) {
     val options = listOf(1, 2, 3, 5)
-
     DialogSurface(
         onDismissRequest = onDismiss,
         title = stringResource(Res.string.settings_debrid_prepare_stream_count),
@@ -1304,6 +1335,7 @@ private fun DebridDeviceAuthDialog(
     onConnected: (String) -> Unit,
     onDisconnect: () -> Unit,
     onDismiss: () -> Unit,
+    onUseApiKey: (() -> Unit)? = null,
 ) {
     val uriHandler = LocalUriHandler.current
     val clipboardManager = LocalClipboardManager.current
@@ -1364,8 +1396,9 @@ private fun DebridDeviceAuthDialog(
         // so if every redeem keeps throwing past this deadline the failure is persistent (e.g.
         // airplane mode / captive portal), not a brief background-network blip — give up then.
         val pollDeadline = TimeSource.Monotonic.markNow() + DEVICE_AUTH_MAX_POLL_DURATION
+        var pollIntervalSeconds = activeSession.intervalSeconds.coerceAtLeast(DEVICE_AUTH_MIN_INTERVAL_SECONDS)
         while (true) {
-            delay(activeSession.intervalSeconds.coerceAtLeast(1) * 1_000L)
+            delay(pollIntervalSeconds * 1_000L)
             isPolling = true
             val result = runCatching {
                 DebridProviderApis.apiFor(provider.id)
@@ -1400,6 +1433,13 @@ private fun DebridDeviceAuthDialog(
                     statusMessage = waitingMessage
                 }
 
+                DebridDeviceAuthorizationTokenResult.SlowDown -> {
+                    // slow_down / 429: double the interval (capped) instead
+                    // of inviting further rate-limiting at the same pace.
+                    pollIntervalSeconds = (pollIntervalSeconds * 2).coerceAtMost(60)
+                    statusMessage = waitingMessage
+                }
+
                 DebridDeviceAuthorizationTokenResult.Expired -> {
                     clearPendingDeviceAuthorization(provider.id)
                     statusMessage = expiredMessage
@@ -1421,8 +1461,14 @@ private fun DebridDeviceAuthDialog(
         }
     }
 
+    // Cancelling abandons the code: clear the pending session so a code
+    // approved after Cancel cannot silently connect on next dialog open.
+    val cancelAndDismiss = {
+        if (!isConnected) clearPendingDeviceAuthorization(provider.id)
+        onDismiss()
+    }
     DialogSurface(
-        onDismissRequest = onDismiss,
+        onDismissRequest = cancelAndDismiss,
         title = stringResource(
                 if (isConnected) Res.string.settings_debrid_disconnect_provider else Res.string.settings_debrid_connect_provider,
                 provider.displayName,
@@ -1504,7 +1550,7 @@ private fun DebridDeviceAuthDialog(
         DialogButtons {
             DialogButton(
                 text = stringResource(Res.string.action_cancel),
-                onClick = onDismiss,
+                onClick = cancelAndDismiss,
             )
             if (isConnected) {
                 DialogButton(
@@ -1526,12 +1572,26 @@ private fun DebridDeviceAuthDialog(
                     },
                 )
             }
+            if (!isConnected && onUseApiKey != null) {
+                DialogButton(
+                    text = stringResource(Res.string.settings_debrid_use_api_key),
+                    onClick = {
+                        clearPendingDeviceAuthorization(provider.id)
+                        onUseApiKey()
+                    },
+                )
+            }
             if (!isConnected) session?.let { activeSession ->
                 DialogButton(
                     text = stringResource(Res.string.settings_debrid_device_auth_open),
                     onClick = {
-                        runCatching { uriHandler.openUri(activeSession.verificationUrl) }
-                            .onFailure { statusMessage = failedMessage }
+                        // Server-supplied URL: only ever open https.
+                        if (activeSession.verificationUrl.startsWith("https://", ignoreCase = true)) {
+                            runCatching { uriHandler.openUri(activeSession.verificationUrl) }
+                                .onFailure { statusMessage = failedMessage }
+                        } else {
+                            statusMessage = failedMessage
+                        }
                     },
                     enabled = !isStarting,
                     style = DialogButtonStyle.Primary,
@@ -1557,11 +1617,24 @@ private fun loadPendingDeviceAuthorization(providerId: String): DebridDeviceAuth
             }.getOrNull()
         }
         ?.takeIf { it.providerId == providerId }
+        ?.takeIf { session ->
+            // Device codes expire server-side within minutes; a pending
+            // session older than the poll cap (or unstamped, from an older
+            // build) is dead and must not be resumed.
+            val ageMs = epochMs() - session.startedAtEpochMs
+            session.startedAtEpochMs > 0 && ageMs in 0..DEVICE_AUTH_MAX_POLL_DURATION.inWholeMilliseconds
+        }
+        ?: run {
+            clearPendingDeviceAuthorization(providerId)
+            null
+        }
 
 private fun savePendingDeviceAuthorization(session: DebridDeviceAuthorization) {
     DebridSettingsStorage.savePendingDeviceAuthorization(
         providerId = session.providerId,
-        payload = debridDeviceAuthorizationJson.encodeToString(session),
+        payload = debridDeviceAuthorizationJson.encodeToString(
+            session.copy(startedAtEpochMs = epochMs()),
+        ),
     )
 }
 
@@ -1710,3 +1783,27 @@ private fun DebridInfoRow(
         color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
 }
+
+// Enhanced detailed-preset templates (settings-final3 C21). Unknown
+// variables (e.g. stream.tier on debrid results) render empty.
+private val DETAILED_NAME_TEMPLATE =
+    "{stream.resolution::=2160p::or::stream.resolution::=1440p::or::stream.resolution::=1080p::or::stream.resolution::=720p" +
+        "::or::stream.quality::exists::or::stream.visualTags::exists::or::stream.tier::exists[\"▶ \"||\"\"]}" +
+        "{stream.resolution::=2160p[\"4K\"||\"\"]}{stream.resolution::=1440p[\"QHD\"||\"\"]}" +
+        "{stream.resolution::=1080p[\"FHD\"||\"\"]}{stream.resolution::=720p[\"HD\"||\"\"]}" +
+        "{stream.quality::exists[\" {stream.quality}\"||\"\"]}{stream.visualTags::exists[\" {stream.visualTags::join(' ')}\"||\"\"]}" +
+        "{stream.tier::exists[\" {stream.tier}\"||\"\"]}"
+
+private val DETAILED_DESCRIPTION_TEMPLATE = listOf(
+    "{stream.title::exists[\"🎬 {stream.title}\"||\"\"]}{stream.year::exists[\" ({stream.year})\"||\"\"]}" +
+        "{stream.seasonEpisode::exists[\" {stream.seasonEpisode::join(' ')}\"||\"\"]}{stream.edition::exists[\" · {stream.edition}\"||\"\"]}",
+    "{stream.quality::exists[\"📀 {stream.quality}\"||\"\"]}{stream.encode::exists[\" · {stream.encode}\"||\"\"]}" +
+        "{stream.network::exists[\" · 📺 {stream.network}\"||\"\"]}",
+    "{stream.audioTags::exists[\"🔊 {stream.audioTags::join(' ')}\"||\"\"]}" +
+        "{stream.audioChannels::exists[\" {stream.audioChannels::join(' ')}\"||\"\"]}" +
+        "{stream.languageEmojis::exists[\" 🌐 {stream.languageEmojis::join(' ')}\"||\"\"]}",
+    "{stream.size::>0[\"📦 {stream.size::bytes}\"||\"\"]}{stream.bitrate::exists[\" · {stream.bitrate}\"||\"\"]}" +
+        "{stream.age::exists[\" · ⏳ {stream.age}\"||\"\"]}",
+    "{service.shortName::exists[\"⚡ {service.shortName}\"||\"\"]}{stream.indexer::exists[\" · 🔎 {stream.indexer}\"||\"\"]}" +
+        "{stream.releaseGroup::exists[\" · 🏷️ {stream.releaseGroup}\"||\"\"]}",
+).joinToString("\n")

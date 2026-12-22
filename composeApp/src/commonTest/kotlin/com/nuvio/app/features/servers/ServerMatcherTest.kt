@@ -1,5 +1,6 @@
 package com.nuvio.app.features.servers
 
+import com.nuvio.app.features.debrid.DebridSettings
 import com.nuvio.app.features.tracking.TrackingExternalIds
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.test.runTest
@@ -110,5 +111,28 @@ class ServerMatcherTest {
         val empty = ServerStreams.sources("movie", "tt0068646", null, null).single().load()
         assertTrue(empty.streams.isEmpty())
         assertNull(empty.error)
+    } }
+
+    @Test
+    fun streamTemplatesNameServerSourcesWhenPassed() = runTest { withContext(Dispatchers.Default) {
+        val provider = FakeServerProvider().apply { indexedIds["42"] = TrackingExternalIds(imdb = "tt0111161") }
+        installFakeServer(provider)
+        val templates = DebridSettings(streamNameTemplate = "{service.shortName} {stream.type}",
+            streamDescriptionTemplate = "{stream.filename}")
+
+        // Without templates, results keep their usual text.
+        val off = ServerStreams.sources("movie", "tt0111161", null, null).single().load().streams.single()
+        assertEquals("Original", off.name)
+
+        val on = ServerStreams.sources("movie", "tt0111161", null, null, streamTemplates = templates)
+            .single().load().streams.single()
+        assertEquals("Fake server", on.name)
+        assertEquals("item-42.mkv", on.description)
+
+        // Templates that render nothing keep the usual text.
+        val blank = ServerStreams.sources("movie", "tt0111161", null, null,
+            streamTemplates = DebridSettings(streamNameTemplate = "", streamDescriptionTemplate = ""))
+            .single().load().streams.single()
+        assertEquals("Original", blank.name)
     } }
 }

@@ -29,12 +29,17 @@ internal fun configureDesktopQuickJsLibrary() {
     val libraryName = "libquickjs.$extension"
     val resourceFolder = "${osPrefix}_$archSuffix"
     val resource = "jni/$resourceFolder/$libraryName"
-    val bytes = requireNotNull(
-        DesktopQuickJsLibrary::class.java.classLoader?.getResourceAsStream(resource)?.use { it.readBytes() },
+    // Stamp-versioned install (jar entry size+CRC, existence check): the previous
+    // path read the whole library from the jar, SHA-256'd it, then read the
+    // installed copy back to byte-compare -- on the main thread, before the
+    // window, on every launch, for a library only plugins use. Now the common
+    // case is one jar-entry lookup and one stat; bytes move only on change.
+    val resourceUrl = requireNotNull(
+        DesktopQuickJsLibrary::class.java.classLoader?.getResource(resource),
     ) { "Missing QuickJS native library resource: $resource" }
-    val directory = DesktopCache.installVersionedFiles(
+    val directory = DesktopCache.installVersionedResources(
         namespace = "quickjs/$resourceFolder",
-        files = mapOf(libraryName to bytes),
+        resources = mapOf(libraryName to resourceUrl),
     )
     System.setProperty(QuickJsLibraryPathProperty, directory.toAbsolutePath().toString())
     System.setProperty(QuickJsLibraryNameProperty, libraryName)

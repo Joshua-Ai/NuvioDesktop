@@ -90,10 +90,17 @@ internal fun JellyTabRow(
     modifier: Modifier,
     horizontalLabels: Boolean = false,
     iconSize: Dp = if (compactSize) 24.dp else 28.dp,
+    inactiveColorOverride: Color? = null,
 ) {
     val tokens = MaterialTheme.nuvio
     val palette = MaterialTheme.themePalette
-    val color = if (horizontalLabels && active) tokens.colors.textPrimary else if (active) tokens.colors.accent else tokens.colors.textMuted
+    val color = if (horizontalLabels && active) {
+        tokens.colors.textPrimary
+    } else if (active) {
+        tokens.colors.accent
+    } else {
+        inactiveColorOverride ?: tokens.colors.textMuted
+    }
     val iconModifier = Modifier.size(if (horizontalLabels) iconSize - 10.dp else iconSize)
         .then(if (active && !horizontalLabels) Modifier.gradientMask(palette.accentBrush()) else Modifier)
     val iconTint = if (active) Color.White else color

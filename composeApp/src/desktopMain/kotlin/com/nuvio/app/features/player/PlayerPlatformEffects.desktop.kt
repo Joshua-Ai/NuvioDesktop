@@ -63,7 +63,18 @@ actual fun rememberIsInPictureInPicture(): Boolean {
 }
 
 @Composable
-internal actual fun rememberAudioOutputKey(enabled: Boolean): String? = null
+/**
+ * Desktop has no output-device enumeration yet, so the remembered audio
+ * delay is stored under one constant key: it persists across sessions
+ * (Bluetooth/HDMI latency is usually stable per setup) instead of the
+ * storage half being unreachable. Split per device when device selection
+ * lands.
+ */
+internal actual fun rememberAudioOutputKey(enabled: Boolean): String? =
+    if (enabled) "desktop" else null
+
+internal actual val manualPictureInPictureSupported: Boolean
+    get() = DesktopPlayerPictureInPicture.isSupportedHost
 
 actual fun togglePlayerPictureInPicture() {
     DesktopPlayerPictureInPicture.toggle()

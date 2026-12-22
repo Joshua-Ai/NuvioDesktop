@@ -7,7 +7,12 @@ private val isWindowsDesktop = System.getProperty("os.name")
 actual object AppFeaturePolicy {
     actual val pluginsEnabled: Boolean = true
     actual val downloadsEnabled: Boolean = true
-    actual val notificationsEnabled: Boolean = false
+    // Episode-release notifications are implemented on Windows (tray balloons,
+    // EpisodeReleaseNotificationPlatform.desktop); hiding the settings page
+    // there left desktop-only users unable to enable/disable/test them.
+    // macOS/Linux have no platform actual yet, so keep the page hidden there
+    // rather than showing controls that report unsupported.
+    actual val notificationsEnabled: Boolean = isWindowsDesktop
     actual val supportersContributorsPageEnabled: Boolean = true
     actual val donationActionsEnabled: Boolean = true
     actual val donationProgressEnabled: Boolean = false

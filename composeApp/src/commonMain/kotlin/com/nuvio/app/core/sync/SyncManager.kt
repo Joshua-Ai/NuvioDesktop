@@ -4,6 +4,7 @@ import co.touchlab.kermit.Logger
 import com.nuvio.app.core.auth.AuthRepository
 import com.nuvio.app.core.auth.AuthState
 import com.nuvio.app.core.build.AppFeaturePolicy
+import com.nuvio.app.core.concurrent.PlaybackWorkGate
 import com.nuvio.app.core.time.EpisodeReleaseDatePlatform
 import com.nuvio.app.features.addons.AddonRepository
 import com.nuvio.app.features.collection.CollectionSyncService
@@ -30,6 +31,8 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 
 private const val FOREGROUND_PULL_DELAY_MS = 2500L
 private const val FOREGROUND_ACTIVITY_PULL_MIN_INTERVAL_MS = 2 * 60_000L
@@ -75,19 +78,28 @@ internal data class ProfileSyncResult(
 internal data class ProfilePullFreshness(
     val profileId: Int? = null,
     val completedAtEpochMs: Long = 0L,
+    val userId: String? = null,
 ) {
-    fun isRecent(profileId: Int, nowEpochMs: Long, minIntervalMs: Long): Boolean =
-        this.profileId == profileId && nowEpochMs - completedAtEpochMs < minIntervalMs
+    fun isRecent(
+        profileId: Int,
+        nowEpochMs: Long,
+        minIntervalMs: Long,
+        userId: String? = null,
+    ): Boolean =
+        this.profileId == profileId && this.userId == userId &&
+            nowEpochMs - completedAtEpochMs < minIntervalMs
 
     fun recordIfSuccessful(
         profileId: Int,
         completedAtEpochMs: Long,
         result: ProfileSyncResult,
+        userId: String? = null,
     ): ProfilePullFreshness =
         if (result.succeeded) {
             ProfilePullFreshness(
                 profileId = profileId,
                 completedAtEpochMs = completedAtEpochMs,
+                userId = userId,
             )
         } else {
             this
@@ -99,6 +111,8 @@ internal suspend fun runOrderedProfileSync(
     pluginsEnabled: Boolean,
     operations: ProfileSyncOperations,
     onFailure: (ProfileSyncStep, Throwable) -> Unit = { _, _ -> },
+    // Playback cap: 1 runs the parallel tail sequentially behind the player.
+    maxParallelSteps: Int = Int.MAX_VALUE,
 ): ProfileSyncResult {
     val failureLock = SynchronizedObject()
     val failedSteps = mutableSetOf<ProfileSyncStep>()
@@ -126,21 +140,22 @@ internal suspend fun runOrderedProfileSync(
         runStep(ProfileSyncStep.Plugins, operations.pullPlugins)
     }
 
+    val parallelSlots = Semaphore(maxParallelSteps.coerceIn(1, 5))
     coroutineScope {
         launch {
-            runStep(ProfileSyncStep.Library, operations.pullLibrary)
+            parallelSlots.withPermit { runStep(ProfileSyncStep.Library, operations.pullLibrary) }
         }
         launch {
-            runStep(ProfileSyncStep.ActiveWatchSource, operations.refreshActiveWatchSource)
+            parallelSlots.withPermit { runStep(ProfileSyncStep.ActiveWatchSource, operations.refreshActiveWatchSource) }
         }
         launch {
-            runStep(ProfileSyncStep.Collections, operations.pullCollections)
+            parallelSlots.withPermit { runStep(ProfileSyncStep.Collections, operations.pullCollections) }
         }
         launch {
-            runStep(ProfileSyncStep.HomeCatalogSettings, operations.pullHomeCatalogSettings)
+            parallelSlots.withPermit { runStep(ProfileSyncStep.HomeCatalogSettings, operations.pullHomeCatalogSettings) }
         }
         launch {
-            runStep(ProfileSyncStep.MediaServers, operations.syncMediaServers)
+            parallelSlots.withPermit { runStep(ProfileSyncStep.MediaServers, operations.syncMediaServers) }
         }
     }
     return ProfileSyncResult(
@@ -154,6 +169,7 @@ internal suspend fun runActivityProfileSync(
     pullWatchActivity: Boolean = true,
     operations: ProfileActivitySyncOperations,
     onFailure: (ProfileSyncStep, Throwable) -> Unit = { _, _ -> },
+    maxParallelSteps: Int = Int.MAX_VALUE,
 ): ProfileSyncResult {
     val failureLock = SynchronizedObject()
     val failedSteps = mutableSetOf<ProfileSyncStep>()
@@ -174,15 +190,16 @@ internal suspend fun runActivityProfileSync(
         }
     }
 
+    val parallelSlots = Semaphore(maxParallelSteps.coerceIn(1, 2))
     coroutineScope {
         if (pullLibrary) {
             launch {
-                runStep(ProfileSyncStep.Library, operations.pullLibrary)
+                parallelSlots.withPermit { runStep(ProfileSyncStep.Library, operations.pullLibrary) }
             }
         }
         if (pullWatchActivity) {
             launch {
-                runStep(ProfileSyncStep.ActiveWatchSource, operations.pullWatchActivity)
+                parallelSlots.withPermit { runStep(ProfileSyncStep.ActiveWatchSource, operations.pullWatchActivity) }
             }
         }
     }
@@ -280,13 +297,18 @@ object SyncManager {
     private var periodicNuvioSyncProfileId: Int? = null
     private var activityPullFreshness = ProfilePullFreshness()
     private var fullPullFreshness = ProfilePullFreshness()
+    private var fullPullGeneration = 0L
+
+    private fun currentUserId(): String? =
+        (AuthRepository.state.value as? AuthState.Authenticated)
+            ?.takeUnless { it.isAnonymous }?.userId
 
     private val profileSyncOperations = ProfileSyncOperations(
-        pullAddons = { profileId -> AddonRepository.pullFromServer(profileId) },
+        pullAddons = { profileId -> AddonRepository.pullFromServer(profileId, propagateFailure = true) },
         pullPlugins = { profileId -> PluginRepository.pullFromServer(profileId) },
         pullProfileSettings = { profileId -> ProfileSettingsSync.pull(profileId) },
         syncProviderCredentials = { profileId -> ProviderCredentialSync.syncFromRemote(profileId) },
-        pullLibrary = { profileId -> LibraryRepository.pullFromServer(profileId) },
+        pullLibrary = { profileId -> LibraryRepository.pullFromServer(profileId, propagateFailure = true) },
         refreshActiveWatchSource = { profileId ->
             val result = WatchProgressSourceCoordinator.refreshActiveSource(profileId = profileId, force = true)
             check(result.succeeded) {
@@ -299,7 +321,7 @@ object SyncManager {
         syncMediaServers = { profileId -> MediaServerSync.syncFromRemote(profileId) },
     )
     private val profileActivitySyncOperations = ProfileActivitySyncOperations(
-        pullLibrary = { profileId -> LibraryRepository.pullFromServer(profileId) },
+        pullLibrary = { profileId -> LibraryRepository.pullFromServer(profileId, propagateFailure = true) },
         pullWatchActivity = { profileId ->
             val result = WatchProgressSourceCoordinator.refreshActiveSource(profileId = profileId, force = false)
             check(result.succeeded) {
@@ -385,6 +407,7 @@ object SyncManager {
         synchronized(pullStateLock) {
             activityPullFreshness.isRecent(
                 profileId = profileId,
+                userId = currentUserId(),
                 nowEpochMs = EpisodeReleaseDatePlatform.nowEpochMs(),
                 minIntervalMs = FOREGROUND_ACTIVITY_PULL_MIN_INTERVAL_MS,
             )
@@ -398,17 +421,28 @@ object SyncManager {
         if (authState !is AuthState.Authenticated || authState.isAnonymous) return
         if (ProfileRepository.activeProfileId != profileId) return
         if (hasRecentFullPull(profileId)) return
+        val userIdAtStart = authState.userId
 
         val result = syncRequestGate.launch(
             scope = accountScopeSnapshot(),
             profileId = profileId,
             kind = ProfileSyncRequestKind.Full,
         ) {
+            // First-minute stagger (C13), then performance-mode deferral:
+            // a full pull requested during playback waits out the buffering
+            // window / player close, then runs (auth/profile rechecked
+            // below). Other devices run it with a sequential tail.
+            PlaybackWorkGate.awaitBackgroundWorkSlot(
+                performanceMs = PlaybackWorkGate.STARTUP_STAGGER_SYNC_PERFORMANCE_MS,
+                normalMs = PlaybackWorkGate.STARTUP_STAGGER_SYNC_MS,
+            )
             val currentAuthState = AuthRepository.state.value
             if (currentAuthState !is AuthState.Authenticated || currentAuthState.isAnonymous) return@launch
+            if (currentAuthState.userId != userIdAtStart) return@launch
             if (ProfileRepository.activeProfileId != profileId) return@launch
 
             log.i { "Full profile sync started profile=$profileId reason=$reason" }
+            val generation = synchronized(pullStateLock) { ++fullPullGeneration }
             WatchProgressSourceCoordinator.pauseAutomaticTransitions()
             val syncResult = try {
                 runOrderedProfileSync(
@@ -418,20 +452,31 @@ object SyncManager {
                     onFailure = { step, error ->
                         log.e(error) { "Full profile sync step failed profile=$profileId step=$step" }
                     },
+                    // Cap the tail at 2 even off-playback (Go 2); 1 behind player.
+                    maxParallelSteps = if (PlaybackWorkGate.isPlaybackActive) 1 else 2,
                 )
             } finally {
-                WatchProgressSourceCoordinator.resumeAutomaticTransitions()
+                // A replaced pull must not resume transitions the
+                // replacement pull has since paused.
+                val isLatest = synchronized(pullStateLock) {
+                    generation == fullPullGeneration
+                }
+                if (isLatest) {
+                    WatchProgressSourceCoordinator.resumeAutomaticTransitions()
+                }
             }
             synchronized(pullStateLock) {
                 activityPullFreshness = activityPullFreshness.recordIfSuccessful(
                     profileId = profileId,
                     completedAtEpochMs = EpisodeReleaseDatePlatform.nowEpochMs(),
                     result = syncResult,
+                    userId = userIdAtStart,
                 )
                 fullPullFreshness = fullPullFreshness.recordIfSuccessful(
                     profileId = profileId,
                     completedAtEpochMs = EpisodeReleaseDatePlatform.nowEpochMs(),
                     result = syncResult,
+                    userId = userIdAtStart,
                 )
             }
             if (!syncResult.succeeded) {
@@ -458,6 +503,7 @@ object SyncManager {
         synchronized(pullStateLock) {
             fullPullFreshness.isRecent(
                 profileId = profileId,
+                userId = currentUserId(),
                 nowEpochMs = EpisodeReleaseDatePlatform.nowEpochMs(),
                 minIntervalMs = FULL_PULL_MIN_INTERVAL_MS,
             )
@@ -472,14 +518,25 @@ object SyncManager {
         val authState = AuthRepository.state.value
         if (authState !is AuthState.Authenticated || authState.isAnonymous) return
         if (ProfileRepository.activeProfileId != profileId) return
+        val userIdAtStart = authState.userId
 
         val result = syncRequestGate.launch(
             scope = accountScopeSnapshot(),
             profileId = profileId,
             kind = ProfileSyncRequestKind.Activity,
         ) {
+            // Foreground/periodic pulls are nonessential: stagger them out
+            // of the first minute of playback (C13) and let performance mode
+            // defer them until playback ends (the periodic loop's next tick
+            // coalesces into this job meanwhile); other devices run the two
+            // pulls sequentially during playback.
+            PlaybackWorkGate.awaitBackgroundWorkSlot(
+                performanceMs = PlaybackWorkGate.STARTUP_STAGGER_SYNC_PERFORMANCE_MS,
+                normalMs = PlaybackWorkGate.STARTUP_STAGGER_SYNC_MS,
+            )
             val currentAuthState = AuthRepository.state.value
             if (currentAuthState !is AuthState.Authenticated || currentAuthState.isAnonymous) return@launch
+            if (currentAuthState.userId != userIdAtStart) return@launch
             if (ProfileRepository.activeProfileId != profileId) return@launch
 
             log.i { "Activity sync started profile=$profileId reason=$reason" }
@@ -491,12 +548,14 @@ object SyncManager {
                 onFailure = { step, error ->
                     log.e(error) { "Activity sync step failed profile=$profileId step=$step" }
                 },
+                maxParallelSteps = if (PlaybackWorkGate.isPlaybackActive) 1 else 2,
             )
             synchronized(pullStateLock) {
                 activityPullFreshness = activityPullFreshness.recordIfSuccessful(
                     profileId = profileId,
                     completedAtEpochMs = EpisodeReleaseDatePlatform.nowEpochMs(),
                     result = syncResult,
+                    userId = userIdAtStart,
                 )
             }
             if (!syncResult.succeeded) {
@@ -521,13 +580,16 @@ object SyncManager {
         if (periodicNuvioSyncPullJob?.isActive == true && periodicNuvioSyncProfileId == profileId) return
 
         stopPeriodicNuvioSyncPull()
+        val userIdAtStart = authState.userId
         periodicNuvioSyncProfileId = profileId
         periodicNuvioSyncPullJob = accountScopeSnapshot().launch {
             while (isActive) {
                 delay(PERIODIC_NUVIO_SYNC_PULL_INTERVAL_MS)
 
                 val currentAuthState = AuthRepository.state.value
-                if (currentAuthState !is AuthState.Authenticated || currentAuthState.isAnonymous) {
+                if (currentAuthState !is AuthState.Authenticated || currentAuthState.isAnonymous ||
+                    currentAuthState.userId != userIdAtStart
+                ) {
                     continue
                 }
                 if (ProfileRepository.activeProfileId != profileId) {

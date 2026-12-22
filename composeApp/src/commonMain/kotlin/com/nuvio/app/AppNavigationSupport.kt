@@ -108,4 +108,5 @@ internal fun PlayerLaunch.toExternalPlayerPlaybackRequest(): ExternalPlayerPlayb
         season = seasonNumber,
         episode = episodeNumber,
         episodeTitle = episodeTitle,
+        keepTorrentEngineAlive = torrentInfoHash != null,
     )

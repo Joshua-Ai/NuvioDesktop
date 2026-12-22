@@ -5,4 +5,6 @@ internal expect object CalendarStorage {
     fun savePayload(profileId: Int, payload: String)
     fun loadViewMode(): String?
     fun saveViewMode(value: String)
+    /** Erases this profile's payload + view mode (profile deletion). */
+    fun removePayload(profileId: Int)
 }

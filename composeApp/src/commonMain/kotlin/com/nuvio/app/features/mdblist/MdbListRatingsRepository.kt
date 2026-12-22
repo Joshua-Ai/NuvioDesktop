@@ -2,6 +2,7 @@ package com.nuvio.app.features.mdblist
 
 import co.touchlab.kermit.Logger
 import com.nuvio.app.features.details.MetaExternalRating
+import com.nuvio.app.features.settings.PerformanceSettingsRepository
 import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
 import kotlinx.coroutines.CancellationException
@@ -11,6 +12,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.hours
+import kotlin.time.TimeMark
+import kotlin.time.TimeSource
 
 internal class MdbListRatingsRepository(
     private val client: MdbListRatingsClient,
@@ -22,9 +27,18 @@ internal class MdbListRatingsRepository(
         val credential: MdbListRatingsCredential,
     )
 
+    private data class CachedRatings(
+        val ratings: List<MetaExternalRating>,
+        val cachedAt: TimeMark,
+        val ttl: Duration,
+    )
+
     private val log = Logger.withTag("MdbListRatings")
     private val lock = SynchronizedObject()
-    private val cache = mutableMapOf<RequestKey, List<MetaExternalRating>>()
+    // Insertion-ordered + bounded + TTL'd: hero/details browsing otherwise
+    // accumulates every title's ratings for the whole session, and an
+    // empty-but-successful result would hide later-arriving ratings forever.
+    private val cache = linkedMapOf<RequestKey, CachedRatings>()
     private val inFlight = mutableMapOf<RequestKey, CompletableDeferred<List<MetaExternalRating>>>()
     private val pending = mutableMapOf<RequestKey, CompletableDeferred<List<MetaExternalRating>>>()
     private var batchScheduled = false
@@ -39,7 +53,12 @@ internal class MdbListRatingsRepository(
         client.checkCredential(credential)
         val key = RequestKey(mediaType, imdbId, credential)
         val deferred = synchronized(lock) {
-            cache[key]?.let { return selectRatings(it, providers) }
+            cache[key]?.let { cached ->
+                if (cached.cachedAt.elapsedNow() < cached.ttl) {
+                    return selectRatings(cached.ratings, providers)
+                }
+                cache.remove(key)
+            }
             inFlight[key] ?: CompletableDeferred<List<MetaExternalRating>>().also { created ->
                 inFlight[key] = created
                 pending[key] = created
@@ -55,6 +74,11 @@ internal class MdbListRatingsRepository(
         val ratings = deferred.await()
         client.checkCredential(credential)
         return selectRatings(ratings, providers)
+    }
+
+    /** Memory-relief hook: drop cached ratings (in-flight work is untouched). */
+    fun trimCache() {
+        synchronized(lock) { cache.clear() }
     }
 
     fun clearCache() {
@@ -91,7 +115,18 @@ internal class MdbListRatingsRepository(
                 batch.forEach { (key, deferred) ->
                     if (inFlight[key] === deferred) {
                         val result = ratings[key.imdbId].orEmpty()
-                        cache[key] = result
+                        cache.remove(key)
+                        cache[key] = CachedRatings(
+                            ratings = result,
+                            cachedAt = TimeSource.Monotonic.markNow(),
+                            ttl = if (result.isEmpty()) EMPTY_CACHE_TTL else CACHE_TTL,
+                        )
+                        val cap = if (PerformanceSettingsRepository.isEnabled) {
+                            PERFORMANCE_MAX_CACHE_ENTRIES
+                        } else {
+                            MAX_CACHE_ENTRIES
+                        }
+                        while (cache.size > cap) cache.remove(cache.keys.first())
                         inFlight.remove(key)
                         deferred.complete(result)
                     }
@@ -115,5 +150,9 @@ internal class MdbListRatingsRepository(
     private companion object {
         const val MAX_BATCH_SIZE = 200
         const val BATCH_WINDOW_MS = 50L
+        const val MAX_CACHE_ENTRIES = 512
+        const val PERFORMANCE_MAX_CACHE_ENTRIES = 256
+        val CACHE_TTL: Duration = 24.hours
+        val EMPTY_CACHE_TTL: Duration = 1.hours
     }
 }

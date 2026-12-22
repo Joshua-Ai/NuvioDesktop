@@ -3,6 +3,7 @@ package com.nuvio.app.core.ui
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import dev.chrisbanes.haze.HazeState
 
 internal actual val floatingNavigationGlowSupported: Boolean
@@ -17,6 +18,7 @@ internal actual fun FloatingNavigationBar(
     contentPadding: PaddingValues,
     compactSize: Boolean,
     glowEnabled: Boolean,
+    @Suppress("UNUSED_PARAMETER") defaultIconColorOverride: Color?,
 ) {
     NuvioNavigationBar(modifier, scrollState, hazeState, contentPadding, compactSize) {
         items.forEach { item ->

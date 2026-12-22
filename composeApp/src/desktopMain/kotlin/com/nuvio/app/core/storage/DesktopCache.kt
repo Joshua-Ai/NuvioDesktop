@@ -20,16 +20,30 @@ internal object DesktopCache {
 
     fun installVersionedResources(namespace: String, resources: Map<String, URL>): Path {
         require(resources.isNotEmpty())
+        val stamps = resources.mapValues { (_, url) -> resourceStamp(url) }
         val directory = versionedDirectory(
             namespace,
-            resources.mapValues { (_, url) -> resourceStamp(url).toByteArray(Charsets.UTF_8) },
+            stamps.mapValues { (_, stamp) -> stamp.toByteArray(Charsets.UTF_8) },
         )
         resources.forEach { (relativePath, url) ->
             val target = resolveTarget(directory, relativePath)
-            if (!Files.exists(target)) {
-                url.openStream().use { input ->
-                    writeAtomically(target) { pending -> Files.copy(input, pending, StandardCopyOption.REPLACE_EXISTING) }
-                }
+            // Verify size before skipping: a truncated/corrupted extraction
+            // (disk-full, AV interference) previously persisted forever for
+            // this content-hash directory. Size only, not CRC: re-reading
+            // the ~110 MB libmpv payload every launch to checksum it would
+            // punish low-end storage for a case size already catches.
+            val expectedSize = stamps.getValue(relativePath).substringBefore(':').toLongOrNull()
+            val intact = Files.isRegularFile(target) &&
+                (expectedSize == null || expectedSize < 0 || Files.size(target) == expectedSize)
+            if (!intact) {
+                // Best effort when repairing in place: another running
+                // instance may hold the DLL open, and failing startup is
+                // worse than keeping the (already broken) copy this launch.
+                runCatching {
+                    url.openStream().use { input ->
+                        writeAtomically(target) { pending -> Files.copy(input, pending, StandardCopyOption.REPLACE_EXISTING) }
+                    }
+                }.onFailure { if (!Files.exists(target)) throw it }
             }
         }
         pruneOtherVersions(namespace, directory)
@@ -41,13 +55,30 @@ internal object DesktopCache {
      * new one. Without this the previous native player payload (~110 MB) and player
      * UI copies stayed on disk forever. Best effort: files still held open by another
      * instance are skipped, and the leftover directory is retried on the next launch.
+     *
+     * Pruning runs on a delayed, low-priority daemon thread, never on the caller's
+     * thread: several installers run before the window exists (JNA, QuickJS), and
+     * recursively deleting the previous ~110 MB payload there made the first launch
+     * after an update take seconds on low-end storage (Surface Go 2). The delay
+     * also keeps the delete from competing with first-frame rendering; if the app
+     * exits first, the next launch retries, as before.
      */
     private fun pruneOtherVersions(namespace: String, keep: Path) {
         val cacheDir = DesktopStorage.cacheDir
         val root = cacheDir.resolve(namespace).normalize()
         if (!root.startsWith(cacheDir) || keep.parent != root) return
-        pruneVersionDirectories(root, keep)
+        Thread {
+            runCatching { Thread.sleep(PRUNE_DELAY_MS) }
+            pruneVersionDirectories(root, keep)
+        }.apply {
+            name = "nuvio-cache-prune"
+            isDaemon = true
+            priority = Thread.MIN_PRIORITY
+            start()
+        }
     }
+
+    private const val PRUNE_DELAY_MS = 10_000L
 
     private fun versionedDirectory(namespace: String, versionInputs: Map<String, ByteArray>): Path {
         require(namespace.isNotBlank())
@@ -76,7 +107,11 @@ internal object DesktopCache {
         }
 
     private fun writeIfChanged(target: Path, bytes: ByteArray) {
-        if (Files.exists(target) && Files.readAllBytes(target).contentEquals(bytes)) return
+        // The parent directory is content-addressed (its name is a hash of these
+        // exact bytes) and installs are atomic, so an existing file of the right
+        // size already holds these bytes. Reading it back to compare re-read the
+        // whole payload (QuickJS library, player-UI fonts) on every launch.
+        if (Files.isRegularFile(target) && Files.size(target) == bytes.size.toLong()) return
         writeAtomically(target) { pending -> Files.write(pending, bytes) }
     }
 

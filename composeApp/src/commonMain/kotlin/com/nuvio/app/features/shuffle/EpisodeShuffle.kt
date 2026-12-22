@@ -1,6 +1,7 @@
 package com.nuvio.app.features.shuffle
 
 import com.nuvio.app.features.details.MetaVideo
+import com.nuvio.app.features.watchprogress.CurrentDateProvider
 import com.nuvio.app.features.watchprogress.WatchProgressEntry
 import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
@@ -24,6 +25,15 @@ internal class EpisodeShuffle {
 
     private class Session {
         var picker: RandomEpisodePicker? = null
+        // Inputs the cached picker was built from. Callers re-run select()
+        // on every watch-progress save during playback; rebuilding the
+        // picker (filter/dedupe over all videos) each time is pure churn
+        // when nothing the picker depends on changed. Progress positions
+        // do not matter to it, only which episodes are completed.
+        var pickerVideos: List<MetaVideo>? = null
+        var pickerWatched: Set<Pair<Int, Int>>? = null
+        var pickerCompleted: Set<Pair<Int, Int>>? = null
+        var pickerDate: String? = null
         var selected: MetaVideo? = null
         var current: Pair<Int, Int>? = null
         var visit: Long = 0
@@ -48,8 +58,24 @@ internal class EpisodeShuffle {
         val session = sessions.remove(key) ?: Session()
         sessions[key] = session
         while (sessions.size > 96) sessions.remove(sessions.keys.first())
-        val picker = RandomEpisodePicker(contentId, videos, watched, progress)
-        picker.inheritHistoryFrom(session.picker)
+        val completed = progress.filterValues { it.isEffectivelyCompleted }.keys.toSet()
+        val cached = session.picker
+        val picker = if (cached != null &&
+            (session.pickerVideos === videos || session.pickerVideos == videos) &&
+            session.pickerWatched == watched &&
+            session.pickerCompleted == completed &&
+            session.pickerDate == CurrentDateProvider.todayIsoDate()
+        ) {
+            cached
+        } else {
+            RandomEpisodePicker(contentId, videos, watched, progress).also {
+                it.inheritHistoryFrom(cached)
+                session.pickerVideos = videos
+                session.pickerWatched = watched
+                session.pickerCompleted = completed
+                session.pickerDate = CurrentDateProvider.todayIsoDate()
+            }
+        }
         if (current != null && (session.picker == null || session.current != current)) picker.recordPlayed(current)
         session.picker = picker
         if (session.current != current || session.visit != visit) session.selected = null
@@ -62,6 +88,10 @@ internal class EpisodeShuffle {
     }
 
     fun clear() = synchronized(lock) { sessions.clear() }
+
+    fun clearProfile(profileId: Int) = synchronized(lock) {
+        sessions.keys.removeAll { it.profileId == profileId }
+    }
 
     fun clearSelection(profileId: Int, contentId: String, surface: ShuffleSurface) = synchronized(lock) {
         sessions.filterKeys {

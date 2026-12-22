@@ -288,6 +288,9 @@ internal class SpotAudioSyncEngine(
         asr.stopSession()
         session = null
         model = null
+        // Dialogue lists for every fetched reference/alternative must not
+        // stay resident for the engine's whole lifetime (4 GB machines).
+        synchronized(referenceLock) { parsedReferences.clear() }
     }
 
     fun onPlaybackPosition(positionMs: Long, durationMs: Long) {
@@ -315,6 +318,7 @@ internal class SpotAudioSyncEngine(
         session = null
         stopPool()
         model = null
+        synchronized(referenceLock) { parsedReferences.clear() }
         asr.release()
         scope.cancel()
         if (recognizer != null) {

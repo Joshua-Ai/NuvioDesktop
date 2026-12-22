@@ -15,6 +15,9 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.ContentScale
@@ -23,8 +26,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.nuvio.app.core.concurrent.PlaybackWorkGate
 import com.nuvio.app.core.ui.NuvioCardDepthSurface
 import com.nuvio.app.core.ui.LocalScreenActive
+import com.nuvio.app.core.ui.NuvioDesktopAnimation
 import com.nuvio.app.core.ui.NuvioShelfSection
 import com.nuvio.app.core.ui.PosterLandscapeAspectRatio
 import com.nuvio.app.core.ui.desktopCatalogShelfPosterBaseWidthDp
@@ -32,10 +37,13 @@ import com.nuvio.app.core.ui.landscapePosterWidth
 import com.nuvio.app.core.ui.nuvioCardDepth
 import com.nuvio.app.core.ui.nuvioFocusBorder
 import com.nuvio.app.core.ui.posterCardClickable
+import com.nuvio.app.core.ui.rememberAnimatedArtworkAnimation
 import com.nuvio.app.core.ui.rememberPosterCardStyleUiState
 import com.nuvio.app.features.collection.Collection
 import com.nuvio.app.features.collection.CollectionFolder
 import com.nuvio.app.features.home.PosterShape
+import com.nuvio.app.features.settings.PerformanceSettingsRepository
+import com.nuvio.app.isDesktop
 
 @Composable
 fun HomeCollectionRowSection(
@@ -76,6 +84,26 @@ private fun HomeCollectionRowSectionContent(
     animateGifs: Boolean,
     onFolderClick: ((collectionId: String, folderId: String) -> Unit)?,
 ) {
+    // Hoisted to row level: per-card flow collection + a fresh click
+    // lambda made every card non-skippable and recomposed the shelf
+    // on any settings/playback change.
+    val performanceModeEnabled by remember {
+        PerformanceSettingsRepository.ensureLoaded()
+        PerformanceSettingsRepository.effectiveEnabled
+    }.collectAsState()
+    val playbackActive by PlaybackWorkGate.playbackActive.collectAsState()
+    val desktopAnimation = rememberAnimatedArtworkAnimation()
+    val gifAnimation = when {
+        !isDesktop -> NuvioDesktopAnimation.Always
+        performanceModeEnabled -> NuvioDesktopAnimation.Off
+        else -> desktopAnimation
+    }
+    val screenActive = LocalScreenActive.current
+    val rowAnimateGifs = animateGifs &&
+        gifAnimation != NuvioDesktopAnimation.Off &&
+        screenActive &&
+        !playbackActive
+
     NuvioShelfSection(
         title = collection.title,
         entries = collection.folders,
@@ -84,10 +112,14 @@ private fun HomeCollectionRowSectionContent(
         rowContentPadding = PaddingValues(horizontal = sectionPadding),
         key = { folder -> "collection_${collection.id}_folder_${folder.id}" },
     ) { folder ->
+        val onClick = remember(collection.id, folder.id, onFolderClick) {
+            onFolderClick?.let { handler -> { handler(collection.id, folder.id) } }
+        }
         CollectionFolderCard(
             folder = folder,
-            animateGifs = animateGifs,
-            onClick = onFolderClick?.let { { it(collection.id, folder.id) } },
+            animateGifs = rowAnimateGifs,
+            animateOnHoverOnly = gifAnimation == NuvioDesktopAnimation.OnHover,
+            onClick = onClick,
         )
     }
 }
@@ -97,9 +129,13 @@ private fun CollectionFolderCard(
     folder: CollectionFolder,
     modifier: Modifier = Modifier,
     animateGifs: Boolean = true,
+    animateOnHoverOnly: Boolean = false,
     onClick: (() -> Unit)? = null,
 ) {
     val posterCardStyle = rememberPosterCardStyleUiState()
+    // Animation gating (animated-artwork setting, performance mode,
+    // screen-active, playback) is resolved once per row by the caller:
+    // Off/perf/playback = static cover and no GIF download/decode.
     val basePosterWidthDp = desktopCatalogShelfPosterBaseWidthDp(posterCardStyle.widthDp)
     val isLandscapeMode = posterCardStyle.catalogLandscapeModeEnabled
     val shape = if (isLandscapeMode) PosterShape.Landscape else folder.posterShape
@@ -160,8 +196,8 @@ private fun CollectionFolderCard(
                             modifier = Modifier.fillMaxSize(),
                             contentScale = ContentScale.Crop,
                             animateIfPossible = animateGifs &&
-                                isAnimatedCollectionFolderImage(folder, imageUrl) &&
-                                LocalScreenActive.current,
+                                isAnimatedCollectionFolderImage(folder, imageUrl),
+                            animateOnHoverOnly = animateOnHoverOnly,
                         )
                     }
                     !folder.coverEmoji.isNullOrBlank() -> {
@@ -196,7 +232,10 @@ private fun CollectionFolderCard(
 }
 
 private fun collectionFolderCardImageUrl(folder: CollectionFolder): String? {
-    return if (folder.mobileFocusGifEnabled) {
+    // Both flags must allow it: an imported/synced folder with the
+    // serialized focusGifEnabled=false must not animate just because the
+    // transient mobile override defaults to true.
+    return if (folder.focusGifEnabled && folder.mobileFocusGifEnabled) {
         firstNonBlank(folder.focusGifUrl, folder.coverImageUrl)
     } else {
         firstNonBlank(folder.coverImageUrl)
@@ -212,5 +251,5 @@ private fun isAnimatedCollectionFolderImage(
     imageUrl: String,
 ): Boolean {
     val gifUrl = firstNonBlank(folder.focusGifUrl) ?: return false
-    return folder.mobileFocusGifEnabled && imageUrl == gifUrl
+    return folder.focusGifEnabled && folder.mobileFocusGifEnabled && imageUrl == gifUrl
 }

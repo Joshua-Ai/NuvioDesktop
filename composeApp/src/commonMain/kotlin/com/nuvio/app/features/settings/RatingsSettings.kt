@@ -13,7 +13,11 @@ import nuvio.composeapp.generated.resources.layout_overall_ratings_sub_off
 import nuvio.composeapp.generated.resources.layout_overall_ratings_sub_on
 import nuvio.composeapp.generated.resources.layout_ratings_hide
 import nuvio.composeapp.generated.resources.layout_ratings_hide_unwatched
+import nuvio.composeapp.generated.resources.layout_rating_map
+import nuvio.composeapp.generated.resources.layout_rating_map_sub
 import nuvio.composeapp.generated.resources.layout_ratings_show
+import nuvio.composeapp.generated.resources.settings_tmdb_module_episode_ratings
+import nuvio.composeapp.generated.resources.settings_tmdb_module_episode_ratings_description
 import org.jetbrains.compose.resources.stringResource
 
 @Composable
@@ -30,6 +34,16 @@ internal fun RatingsSettings(
         checked = uiState.showOverallRatings,
         isTablet = isTablet,
         onCheckedChange = MetaScreenSettingsRepository::setShowOverallRatings,
+    )
+    SettingsGroupDivider(isTablet = isTablet)
+    // Enhanced kept this toggle on the TMDB page; on Desktop it gates the
+    // OMDb episode-ratings fetch (features/omdb) from the meta screen.
+    SettingsSwitchRow(
+        title = stringResource(Res.string.settings_tmdb_module_episode_ratings),
+        description = stringResource(Res.string.settings_tmdb_module_episode_ratings_description),
+        checked = uiState.useEpisodeRatings,
+        isTablet = isTablet,
+        onCheckedChange = MetaScreenSettingsRepository::setUseEpisodeRatings,
     )
     SettingsGroupDivider(isTablet = isTablet)
     SettingsChipRow(
@@ -51,4 +65,12 @@ internal fun RatingsSettings(
             )
         }
     }
+    SettingsGroupDivider(isTablet = isTablet)
+    SettingsSwitchRow(
+        title = stringResource(Res.string.layout_rating_map),
+        description = stringResource(Res.string.layout_rating_map_sub),
+        checked = uiState.showRatingMap,
+        isTablet = isTablet,
+        onCheckedChange = MetaScreenSettingsRepository::setShowRatingMap,
+    )
 }

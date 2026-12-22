@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
 import dev.chrisbanes.haze.HazeState
@@ -16,6 +17,8 @@ internal class FloatingNavigationItem(
     val icon: ImageVector? = null,
     val drawable: DrawableResource? = null,
     val content: (@Composable (onClick: () -> Unit) -> Unit)? = null,
+    /** Controller focus id (e.g. top_nav_live_tv); null = bar derives one from index. Last param: positional callers exist. */
+    val focusId: String? = null,
 )
 
 internal expect val floatingNavigationGlowSupported: Boolean
@@ -29,6 +32,7 @@ internal expect fun FloatingNavigationBar(
     contentPadding: PaddingValues = floatingNavigationBarPadding(),
     compactSize: Boolean = false,
     glowEnabled: Boolean = true,
+    defaultIconColorOverride: Color? = null,
 )
 
 @Composable

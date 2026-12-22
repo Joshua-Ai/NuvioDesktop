@@ -28,7 +28,9 @@ class SvgPosterLoaderTest {
 
         val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
         val port = server.address.port
-        val svg = """<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100" viewBox="0 0 100 100"><rect width="100" height="100" fill="#00FF00"/><image href="http://127.0.0.1:$port/logo.png" x="0" y="0" width="100" height="100"/></svg>"""
+        val pngBase64 = java.util.Base64.getEncoder().encodeToString(png)
+        // Embedded images may not point at loopback/LAN (SSRF); data: raster is allowed.
+        val svg = """<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100" viewBox="0 0 100 100"><rect width="100" height="100" fill="#00FF00"/><image href="data:image/png;base64,$pngBase64" x="0" y="0" width="100" height="100"/></svg>"""
         server.createContext("/poster.svg") { ex ->
             val body = svg.encodeToByteArray()
             ex.responseHeaders.add("Content-Type", "image/svg+xml")

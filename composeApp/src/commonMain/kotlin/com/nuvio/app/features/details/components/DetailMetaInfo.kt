@@ -39,6 +39,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.nuvio.app.core.build.AppFeaturePolicy
 import com.nuvio.app.core.ui.nuvioDesktopDragScroll
 import com.nuvio.app.core.ui.nuvioHorizontalScrollBleed
@@ -55,7 +56,9 @@ import com.nuvio.app.features.mdblist.MdbListMetadataService.PROVIDER_MAL
 import com.nuvio.app.features.mdblist.MdbListMetadataService.PROVIDER_TMDB
 import com.nuvio.app.features.mdblist.MdbListMetadataService.PROVIDER_TOMATOES
 import com.nuvio.app.features.mdblist.MdbListMetadataService.PROVIDER_TRAKT
+import com.nuvio.app.features.mdblist.MdbListSettingsRepository
 import com.nuvio.app.features.mdblist.RottenTomatoesStatus
+import com.nuvio.app.features.mdblist.orderRatingsForDisplay
 import com.nuvio.app.features.mdblist.rottenTomatoesStatus
 import nuvio.composeapp.generated.resources.*
 import nuvio.composeapp.generated.resources.rating_audience_score
@@ -80,6 +83,7 @@ fun DetailMetaInfo(
     horizontalScrollPadding: Dp = 0.dp,
     showOverallRatings: Boolean = true,
     isMdbListActive: Boolean = false,
+    ratingOrder: List<String> = emptyList(),
 ) {
     Column(
         modifier = modifier
@@ -162,6 +166,7 @@ fun DetailMetaInfo(
             DetailRatingsRow(
                 ratings = meta.externalRatings,
                 horizontalScrollPadding = horizontalScrollPadding,
+                ratingOrder = ratingOrder,
             )
         }
 
@@ -194,11 +199,13 @@ internal fun DetailRatingsRow(
     ratings: List<MetaExternalRating>,
     modifier: Modifier = Modifier,
     horizontalScrollPadding: Dp = 0.dp,
+    ratingOrder: List<String> = emptyList(),
 ) {
     val scrollState = rememberScrollState()
 
     RatingsRow(
         ratings = ratings,
+        order = ratingOrder,
         modifier = modifier
             .nuvioHorizontalScrollBleed(horizontalScrollPadding)
             .fillMaxWidth()
@@ -213,12 +220,23 @@ internal fun RatingsRow(
     ratings: List<MetaExternalRating>,
     modifier: Modifier = Modifier,
     maxItems: Int = Int.MAX_VALUE,
+    order: List<String> = emptyList(),
 ) {
-    val orderedRatings = remember(ratings, maxItems) {
-        val bySource = ratings.associateBy { it.source }
-        ratingVisuals.mapNotNull { visuals ->
-            bySource[visuals.source]?.let { rating -> visuals to rating }
-        }.take(maxItems)
+    // Call sites that do not plumb an explicit order (desktop/tablet hero,
+    // home hero) follow the live MDBList rating-order setting.
+    val settingsRatingOrder by remember {
+        MdbListSettingsRepository.ensureLoaded()
+        MdbListSettingsRepository.uiState
+    }.collectAsStateWithLifecycle()
+    val effectiveOrder = order.ifEmpty { settingsRatingOrder.ratingOrder }
+    val orderedRatings = remember(ratings, effectiveOrder, maxItems) {
+        orderRatingsForDisplay(
+            ratings = ratings,
+            order = effectiveOrder,
+            maxItems = maxItems,
+        ).mapNotNull { rating ->
+            ratingVisualsBySource[rating.source]?.let { visuals -> visuals to rating }
+        }
     }
 
     if (orderedRatings.isEmpty()) return
@@ -433,6 +451,10 @@ private val ratingVisuals = listOf(
         format = ::formatWhole,
     ),
 )
+
+private val ratingVisualsBySource by lazy {
+    ratingVisuals.associateBy { it.source }
+}
 
 internal fun formatOneDecimal(value: Double): String {
     val rounded = (value * 10.0).roundToInt()

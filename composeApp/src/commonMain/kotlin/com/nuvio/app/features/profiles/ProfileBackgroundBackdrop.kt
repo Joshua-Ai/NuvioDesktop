@@ -14,8 +14,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import coil3.compose.AsyncImage
+import com.nuvio.app.core.ui.NuvioAsyncImage
+import com.nuvio.app.core.ui.NuvioDesktopImageScaling
 import com.nuvio.app.core.ui.NuvioTokens
+import com.nuvio.app.core.ui.background.rememberLiveBlurEnabled
 import com.nuvio.app.core.ui.ProfileMeshBackground
 import com.nuvio.app.features.membership.MemberAccessRepository
 import com.nuvio.app.features.membership.ProfileBackgroundRepository
@@ -70,18 +72,23 @@ fun ProfileBackgroundBackdrop(
             profileColor = profileColor,
             modifier = Modifier.fillMaxSize(),
         )
-        Crossfade(
-            targetState = backgroundModel,
-            animationSpec = tween(NuvioTokens.Motion.slowMillis),
-            modifier = Modifier.fillMaxSize(),
-            label = "profile_background",
-        ) { model ->
+        // Route through NuvioAsyncImage so desktop decode caps apply
+        // (2048px via Auto, or 1280px in performance mode via the Disabled hero tier) instead of
+        // decoding at full window/4K size; perf mode also skips the
+        // crossfade's double full-screen residency. Image stays.
+        val performanceMode = !rememberLiveBlurEnabled()
+        val backdrop: @Composable (Any?) -> Unit = { model ->
             if (model != null) {
-                AsyncImage(
+                NuvioAsyncImage(
                     model = model,
                     contentDescription = null,
                     modifier = Modifier.fillMaxSize(),
                     contentScale = ContentScale.Crop,
+                    desktopImageScaling = if (performanceMode) {
+                        NuvioDesktopImageScaling.Disabled
+                    } else {
+                        NuvioDesktopImageScaling.Auto
+                    },
                 )
                 Box(
                     modifier = Modifier
@@ -89,6 +96,16 @@ fun ProfileBackgroundBackdrop(
                         .background(Color.Black.copy(alpha = 0.28f)),
                 )
             }
+        }
+        if (performanceMode) {
+            Box(modifier = Modifier.fillMaxSize()) { backdrop(backgroundModel) }
+        } else {
+            Crossfade(
+                targetState = backgroundModel,
+                animationSpec = tween(NuvioTokens.Motion.slowMillis),
+                modifier = Modifier.fillMaxSize(),
+                label = "profile_background",
+            ) { model -> backdrop(model) }
         }
     }
 }

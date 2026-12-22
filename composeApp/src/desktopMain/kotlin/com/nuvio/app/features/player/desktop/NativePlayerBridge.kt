@@ -3,6 +3,8 @@ package com.nuvio.app.features.player.desktop
 import co.touchlab.kermit.Logger
 import com.nuvio.app.core.storage.DesktopCache
 import java.io.File
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.ExecutionException
 import java.util.concurrent.atomic.AtomicBoolean
 
 internal interface NativePlayerEventSink {
@@ -22,7 +24,7 @@ internal object NativePlayerBridge {
         "concrt140.dll",
         "WebView2Loader.dll",
     )
-    // Declared before loadFailure so the value recorded while loading is not reset by a later initializer.
+    // Set by loadNativeLibrary() on the background load thread; read after ensureLoaded().
     @Volatile
     var nativeLibraryDirectory: File? = null
         private set
@@ -30,20 +32,61 @@ internal object NativePlayerBridge {
 
     private val log = Logger.withTag("NativePlayerBridge")
 
-    private val loadFailure: Throwable? = try {
-        loadNativeLibrary()
-        null
-    } catch (error: Throwable) {
-        log.e(error) { "native player library failed to load" }
-        error
-    }
+    /**
+     * The native library (~110 MB of DLLs incl. libmpv on Windows) is NOT loaded
+     * from this object's initializer: that made merely referencing the bridge --
+     * e.g. the old pre-window `preloadAsync()` call in main() -- synchronously
+     * extract and `System.load` the whole payload on the main thread before any
+     * window existed. Loading now starts on a low-priority background thread via
+     * [preloadAsync] (called after the window is composed) or on first
+     * [ensureLoaded], which joins the in-flight load. Callers of the external
+     * functions must have gone through [ensureLoaded] (player entry, seek
+     * thumbnails, audio-sync) or tolerate UnsatisfiedLinkError via runCatching
+     * (window chrome/fullscreen/video-handler probes) if they race the preload.
+     * Linux is the exception: main() calls [ensureLoaded] synchronously before
+     * [initGtkEarly], which must precede AWT.
+     */
+    @Volatile
+    private var loadFuture: CompletableFuture<Unit>? = null
 
     fun ensureLoaded() {
-        val failure = loadFailure ?: return
-        throw IllegalStateException(
-            "Native player failed to load: ${failure.javaClass.simpleName}: ${failure.message}",
-            failure,
-        )
+        try {
+            startLoadIfNeeded().get()
+        } catch (error: ExecutionException) {
+            val failure = error.cause ?: error
+            throw IllegalStateException(
+                "Native player failed to load: ${failure.javaClass.simpleName}: ${failure.message}",
+                failure,
+            )
+        } catch (error: InterruptedException) {
+            Thread.currentThread().interrupt()
+            throw IllegalStateException("Interrupted while loading the native player", error)
+        }
+    }
+
+    private fun startLoadIfNeeded(): CompletableFuture<Unit> {
+        loadFuture?.let { return it }
+        return synchronized(this) {
+            loadFuture ?: CompletableFuture<Unit>().also { future ->
+                loadFuture = future
+                Thread {
+                    try {
+                        loadNativeLibrary()
+                        future.complete(Unit)
+                    } catch (error: Throwable) {
+                        log.e(error) { "native player library failed to load" }
+                        future.completeExceptionally(error)
+                    }
+                }.apply {
+                    name = "nuvio-native-player-load"
+                    isDaemon = true
+                    // Below normal so DLL mapping/Defender scanning does not fight
+                    // first-frame rendering on 2-core hardware (Surface Go 2).
+                    priority = Thread.NORM_PRIORITY - 2
+                    start()
+                }
+            }
+        }
     }
 
     /**
@@ -79,10 +122,17 @@ internal object NativePlayerBridge {
     external fun setWindowResizable(windowHwnd: Long, enabled: Boolean)
     external fun setWindowAspectRatio(windowHwnd: Long, ratio: Float)
     external fun layoutNativeSubviews(handle: Long)
-    private external fun reparentSurfaceNative(handle: Long, hostViewPtr: Long)
+    /**
+     * Moves the native surface into [hostViewPtr] synchronously and reports
+     * whether it actually landed there. False on Linux (no reparentable
+     * container; mpv embeds via `wid`), on an invalid/shutting-down player,
+     * and when the native move times out or is rejected — callers must not
+     * dispose the old host window on false, the surface is still in it.
+     */
+    private external fun reparentSurfaceNative(handle: Long, hostViewPtr: Long): Boolean
 
     fun reparentSurface(handle: Long, hostViewPtr: Long): Boolean =
-        runCatching { reparentSurfaceNative(handle, hostViewPtr) }.isSuccess
+        runCatching { reparentSurfaceNative(handle, hostViewPtr) }.getOrDefault(false)
     external fun setPaused(handle: Long, paused: Boolean)
     external fun seekTo(handle: Long, positionMs: Long)
     external fun seekBy(handle: Long, offsetMs: Long)
@@ -101,6 +151,16 @@ internal object NativePlayerBridge {
     external fun audioTracksJson(handle: Long): String
     external fun subtitleTracksJson(handle: Long): String
     external fun stringProperty(handle: Long, name: String): String
+    /** Generic mpv property setter (mpv_set_property_string); false when mpv rejects it. */
+    external fun setStringProperty(handle: Long, name: String, value: String): Boolean
+
+    /**
+     * mpv log floor for a live player: verbose=true requests info (in-app
+     * debug capture), false restores the native env floor (warn normally,
+     * info under NUVIO_DEBUG). Players are created at that env floor, so
+     * info lines never cross JNI in a normal run.
+     */
+    external fun setLogLevel(handle: Long, verbose: Boolean)
     external fun selectAudioTrack(handle: Long, trackId: Int)
     external fun setAudioLanguages(handle: Long, languages: String)
     external fun selectSubtitleTrack(handle: Long, trackId: Int)
@@ -154,12 +214,22 @@ internal object NativePlayerBridge {
     val controlsPageUrl: String get() = controlsPageAssets.url
     private val controlsPageAssets: ControlsPageAssets by lazy { exportControlsPageAssets() }
 
-    fun preloadAsync() {
+    /**
+     * Starts the native load (background, low priority) and, once it lands,
+     * exports the controls page and optionally warms WebView2/WebKitGTK.
+     * [warmUpWebView] is skipped in performance mode: the warmup spawns a whole
+     * browser engine that competes with home rendering on low-end hardware, and
+     * the player creates it on demand anyway.
+     */
+    fun preloadAsync(warmUpWebView: Boolean = true) {
         if (!preloadStarted.compareAndSet(false, true)) return
         Thread {
+            // Join (or start) the background DLL load; never load on the caller.
+            if (runCatching { ensureLoaded() }.isFailure) return@Thread
             val controlsPage = runCatching { controlsPageAssets }
                 .getOrNull()
                 ?: return@Thread
+            if (!warmUpWebView) return@Thread
             // Linux warms the WebKitGTK engine through the same entry point
             // (the bridge maps warmupWebView2 to a hidden WebKitGTK view).
             if (DesktopHostOs.current == DesktopHostOs.WINDOWS ||
@@ -173,6 +243,7 @@ internal object NativePlayerBridge {
         }.apply {
             name = "nuvio-native-player-preload"
             isDaemon = true
+            priority = Thread.NORM_PRIORITY - 2
             start()
         }
         if (DesktopHostOs.current == DesktopHostOs.LINUX) {
@@ -383,13 +454,13 @@ internal object NativePlayerBridge {
     )
 }
 
-internal fun preloadNativePlayerBridgeAsync() {
+internal fun preloadNativePlayerBridgeAsync(warmUpWebView: Boolean = true) {
     if (DesktopHostOs.current == DesktopHostOs.MACOS ||
         DesktopHostOs.current == DesktopHostOs.WINDOWS ||
         DesktopHostOs.current == DesktopHostOs.LINUX
     ) {
         runCatching {
-            NativePlayerBridge.preloadAsync()
+            NativePlayerBridge.preloadAsync(warmUpWebView = warmUpWebView)
         }
     }
 }

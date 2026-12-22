@@ -12,6 +12,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import com.nuvio.app.core.ui.glass.GlassBarSurface
 import com.nuvio.app.core.ui.jelly.JellyNavigationBar
@@ -30,6 +31,7 @@ internal actual fun FloatingNavigationBar(
     contentPadding: PaddingValues,
     compactSize: Boolean,
     glowEnabled: Boolean,
+    defaultIconColorOverride: Color?,
 ) {
     if (items.isEmpty()) return
     val showGlow = !floatingNavigationGlowSupported || glowEnabled
@@ -63,6 +65,7 @@ internal actual fun FloatingNavigationBar(
             labelFraction = labelFraction,
             compactSize = compactSize,
             glowStrength = glowStrength,
+            defaultIconColorOverride = defaultIconColorOverride,
             modifier = Modifier.widthIn(max = 400.dp).fillMaxWidth().height(trackHeight),
         ) {
             GlassBarSurface(hazeState, Modifier.matchParentSize(), glowStrength)

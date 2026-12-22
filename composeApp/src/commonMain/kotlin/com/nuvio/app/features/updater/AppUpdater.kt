@@ -4,8 +4,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import com.nuvio.app.core.build.AppFeaturePolicy
+import com.nuvio.app.core.concurrent.PlaybackWorkGate
 import com.nuvio.app.core.i18n.localizedByteUnit
+import com.nuvio.app.core.ui.AppPresenceState
 import com.nuvio.app.core.ui.NuvioToastController
+import com.nuvio.app.core.ui.PresenceSnapshot
+import io.ktor.util.date.GMTDate
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
@@ -15,7 +19,10 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import nuvio.composeapp.generated.resources.*
 import org.jetbrains.compose.resources.getString
@@ -28,6 +35,8 @@ data class AppUpdate(
     val assetName: String,
     val assetUrl: String,
     val assetSizeBytes: Long?,
+    /** Normalized SHA-256 hex from the GitHub asset digest; "" = malformed (refuse), null = not published. */
+    val assetDigestSha256: String? = null,
 )
 
 data class AppUpdaterUiState(
@@ -36,6 +45,7 @@ data class AppUpdaterUiState(
     val update: AppUpdate? = null,
     val isUpdateAvailable: Boolean = false,
     val isDownloading: Boolean = false,
+    val isInstalling: Boolean = false,
     val downloadProgress: Float? = null,
     val downloadedUpdatePath: String? = null,
     val showDialog: Boolean = false,
@@ -53,6 +63,7 @@ class AppUpdaterController internal constructor(
     val uiState: StateFlow<AppUpdaterUiState> = _uiState.asStateFlow()
 
     private var autoCheckStarted = false
+    private var autoCheckJob: Job? = null
     private var updateCheckJob: Job? = null
     private var downloadJob: Job? = null
 
@@ -79,7 +90,52 @@ class AppUpdaterController internal constructor(
             return
         }
         autoCheckStarted = true
-        checkForUpdates(force = false, showNoUpdateFeedback = false)
+        // Perf (Surface Go 2): don't compete with home hydration on the
+        // first frame, don't burn unauthenticated GitHub quota
+        // (60 req/hr/IP) on every launch, and never check during
+        // playback. The loop re-arms itself, so a tray-resident app
+        // still re-checks when the throttle expires instead of only
+        // ever checking once per launch. Manual checks stay immediate
+        // and simply push the next auto-check out via the timestamp.
+        autoCheckJob = scope.launch {
+            var first = true
+            while (isActive) {
+                val lastCheck = runCatching {
+                    AppUpdaterPlatform.getLastUpdateCheckEpochMs()
+                }.getOrNull()
+                val remainingMs = if (lastCheck == null) {
+                    0L
+                } else {
+                    autoCheckThrottleMs - (GMTDate().timestamp - lastCheck)
+                }
+                delay(
+                    maxOf(
+                        if (first) autoCheckDelayMs else autoCheckRecheckPollMs,
+                        remainingMs,
+                    ),
+                )
+                first = false
+                // Defer while a player session is open (private viewing
+                // included via the session hook, presence as fallback).
+                combine(
+                    PlaybackWorkGate.playbackActive,
+                    AppPresenceState.current,
+                ) { sessionActive, presence ->
+                    sessionActive ||
+                        (presence as? PresenceSnapshot.Player)?.isPlaying == true
+                }.first { playbackActive -> !playbackActive }
+                val lastAfterWait = runCatching {
+                    AppUpdaterPlatform.getLastUpdateCheckEpochMs()
+                }.getOrNull()
+                if (lastAfterWait != null &&
+                    GMTDate().timestamp - lastAfterWait < autoCheckThrottleMs
+                ) {
+                    continue
+                }
+                if (_uiState.value.isChecking || _uiState.value.isDownloading) continue
+                checkForUpdates(force = false, showNoUpdateFeedback = false)
+            }
+        }
     }
 
     fun checkForUpdates(force: Boolean, showNoUpdateFeedback: Boolean) {
@@ -93,6 +149,8 @@ class AppUpdaterController internal constructor(
         }
 
         if (_uiState.value.isDownloading) return
+        // Note: the auto-check scheduler is deliberately not cancelled;
+        // it re-reads the last-check timestamp and defers itself.
         updateCheckJob?.cancel()
         val channel = preferences.channel.value
         updateCheckJob = scope.launch {
@@ -111,6 +169,7 @@ class AppUpdaterController internal constructor(
             if (channel != preferences.channel.value) return@launch
 
             result.onSuccess { update ->
+                runCatching { AppUpdaterPlatform.setLastUpdateCheckEpochMs(GMTDate().timestamp) }
                 val remoteNewer = if (channel == UpdateChannel.ALL_RELEASES) {
                     VersionUtils.isRemoteNewerLegacy(update.tag, AppUpdaterPlatform.currentVersionName)
                 } else {
@@ -126,8 +185,15 @@ class AppUpdaterController internal constructor(
                         isUpdateAvailable = remoteNewer,
                         isDownloading = false,
                         downloadProgress = null,
+                        // Bind the downloaded file to the exact asset it
+                        // was verified against: same tag but a swapped
+                        // URL/digest/size under it invalidates the path.
                         downloadedUpdatePath = state.downloadedUpdatePath.takeIf {
-                            remoteNewer && state.update?.tag == update.tag
+                            remoteNewer &&
+                                state.update?.tag == update.tag &&
+                                state.update?.assetUrl == update.assetUrl &&
+                                state.update?.assetDigestSha256 == update.assetDigestSha256 &&
+                                state.update?.assetSizeBytes == update.assetSizeBytes
                         },
                         showDialog = shouldShowDialog,
                         showInstallPermissionDialog = false,
@@ -139,6 +205,20 @@ class AppUpdaterController internal constructor(
                     NuvioToastController.show(noUpdateMessage(channel))
                 }
             }.onFailure { error ->
+                // Record the attempt (backed off, not the full throttle)
+                // so an offline/rate-limited launch does not retry the
+                // auto-check on every start, while still retrying soon.
+                if (error !is NoChannelReleaseException) {
+                    runCatching {
+                        AppUpdaterPlatform.setLastUpdateCheckEpochMs(
+                            GMTDate().timestamp - autoCheckThrottleMs + autoCheckFailureBackoffMs,
+                        )
+                    }
+                } else {
+                    runCatching {
+                        AppUpdaterPlatform.setLastUpdateCheckEpochMs(GMTDate().timestamp)
+                    }
+                }
                 _uiState.update { state ->
                     state.copy(
                         isChecking = false,
@@ -213,9 +293,12 @@ class AppUpdaterController internal constructor(
                 )
             }
 
+            var lastReportedProgress = -1f
             val result = AppUpdaterPlatform.downloadUpdateAsset(
                 assetUrl = update.assetUrl,
                 assetName = update.assetName,
+                expectedSizeBytes = update.assetSizeBytes,
+                expectedDigestSha256 = update.assetDigestSha256,
             ) { downloadedBytes, totalBytes ->
                 downloadContext.ensureActive()
                 val progress = if (totalBytes != null && totalBytes > 0L) {
@@ -223,8 +306,15 @@ class AppUpdaterController internal constructor(
                 } else {
                     null
                 }
-                _uiState.update { state ->
-                    if (state.updateChannel == channel) state.copy(downloadProgress = progress) else state
+                // Coalesce: a StateFlow copy + recomposition per chunk is
+                // ~19k updates for a 150 MB installer on low-end hardware.
+                if (progress == null || progress >= 1f ||
+                    kotlin.math.abs(progress - lastReportedProgress) >= 0.005f
+                ) {
+                    lastReportedProgress = progress ?: lastReportedProgress
+                    _uiState.update { state ->
+                        if (state.updateChannel == channel) state.copy(downloadProgress = progress) else state
+                    }
                 }
             }
             currentCoroutineContext().ensureActive()
@@ -253,15 +343,29 @@ class AppUpdaterController internal constructor(
         }
     }
 
+    /** Cancels an in-flight download; the partial file is discarded. */
+    fun cancelDownload() {
+        if (!_uiState.value.isDownloading) return
+        downloadJob?.cancel()
+        _uiState.update { state ->
+            state.copy(isDownloading = false, downloadProgress = null)
+        }
+    }
+
     fun installDownloadedUpdate() {
+        // Re-entrancy guard: a double-tap must not launch two installers.
+        if (_uiState.value.isInstalling) return
         val updatePath = _uiState.value.downloadedUpdatePath ?: return
         if (!AppUpdaterPlatform.canInstallDownloadedUpdate()) {
             _uiState.update { state -> state.copy(showInstallPermissionDialog = true, showDialog = true) }
             return
         }
 
+        _uiState.update { state -> state.copy(isInstalling = true) }
         AppUpdaterPlatform.installDownloadedUpdate(updatePath).onSuccess {
-            _uiState.update { state -> state.copy(showInstallPermissionDialog = false) }
+            _uiState.update { state ->
+                state.copy(showInstallPermissionDialog = false, isInstalling = false)
+            }
         }.onFailure { error ->
             scope.launch {
                 val fallbackMessage = error.message ?: getString(Res.string.updates_install_failed)
@@ -269,6 +373,7 @@ class AppUpdaterController internal constructor(
                     state.copy(
                         errorMessage = fallbackMessage,
                         showDialog = true,
+                        isInstalling = false,
                     )
                 }
             }
@@ -336,6 +441,11 @@ class AppUpdaterController internal constructor(
         }
     }
 }
+
+private const val autoCheckDelayMs = 45_000L
+private const val autoCheckThrottleMs = 12L * 60L * 60L * 1000L
+private const val autoCheckFailureBackoffMs = 60L * 60L * 1000L
+private const val autoCheckRecheckPollMs = 60_000L
 
 @Composable
 fun rememberAppUpdaterController(): AppUpdaterController {

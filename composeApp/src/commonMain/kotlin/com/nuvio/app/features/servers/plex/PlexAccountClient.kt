@@ -84,7 +84,11 @@ internal class PlexAccountClient(
                 "server" in resource.provides.split(',').map(String::trim) && resource.clientIdentifier.isNotBlank()
             }
             .mapNotNull { resource ->
-                val serverToken = resource.accessToken?.takeIf { it.isNotBlank() } ?: token.takeIf { resource.owned }
+                // Never fall back to the plex.tv account token: it would be
+                // saved (and synced) as the server token and grants far more
+                // than this one server. A resource without its own token is
+                // not offered.
+                val serverToken = resource.accessToken?.takeIf { it.isNotBlank() }
                     ?: return@mapNotNull null
                 PlexServer(
                     machineId = resource.clientIdentifier,
@@ -153,17 +157,31 @@ internal class PlexAccountClient(
     }
 
     /**
-     * Tries every address of [server] at once and keeps the best one that answers as that server: the internet address
-     * first, since a phone takes it out of the house, then the home network, then Plex Relay. Unencrypted addresses are
-     * only used on the home network.
+     * Tries every address of [server] at once and keeps the best one that answers as that server: the home network
+     * over HTTPS first (no hairpinning, no remote bitrate caps), then the internet address, then unencrypted home,
+     * then Plex Relay. Every candidate is probed and machine-id-verified, so preferring LAN is safe. Unencrypted
+     * addresses are only used on the home network.
      */
     suspend fun reach(server: PlexServer, machineId: suspend (String) -> String?): PlexServer {
-        val candidates = server.addresses.filter { it.uri.startsWith("https://", ignoreCase = true) || it.local }
+        val candidates = server.addresses
+            .filter { it.uri.startsWith("https://", ignoreCase = true) || it.local }
+            .sortedBy { rank(it) }
+            .take(MAX_CANDIDATES)
+        // The per-probe timeout runs inside the permit: a single deadline
+        // covering the permit queue let MAX_PROBES dead addresses consume
+        // the whole budget, so queued candidates (e.g. the one live remote
+        // address behind 8 dead LAN ones) timed out before ever probing.
+        // The outer budget still bounds the total wait, scaled by the
+        // number of probe batches the candidate cap can require.
+        val batches = (candidates.size + MAX_PROBES - 1) / MAX_PROBES
+        val budgetMs = REACH_TIMEOUT_MS * batches.coerceAtLeast(1)
         val answered = coroutineScope {
             candidates.map { address ->
                 async {
                     val answer = try {
-                        probes.withPermit { withTimeoutOrNull(REACH_TIMEOUT_MS) { machineId(address.uri) } }
+                        withTimeoutOrNull(budgetMs) {
+                            probes.withPermit { withTimeoutOrNull(REACH_TIMEOUT_MS) { machineId(address.uri) } }
+                        }
                     } catch (_: ServerException) {
                         null
                     }
@@ -171,7 +189,7 @@ internal class PlexAccountClient(
                 }
             }.awaitAll().filterNotNull()
         }
-        val best = answered.minWithOrNull(compareBy({ rank(it) }, { !it.uri.startsWith("https://", ignoreCase = true) }))
+        val best = answered.minByOrNull { rank(it) }
             ?: return server.reached(PlexReach.OFFLINE, null)
         val reach = when {
             best.relay -> PlexReach.RELAY
@@ -181,10 +199,14 @@ internal class PlexAccountClient(
         return server.reached(reach, best.uri)
     }
 
-    private fun rank(address: PlexAddress): Int = when {
-        address.relay -> 2
-        address.local -> 1
-        else -> 0
+    private fun rank(address: PlexAddress): Int {
+        val https = address.uri.startsWith("https://", ignoreCase = true)
+        return when {
+            address.relay -> 3
+            address.local && https -> 0
+            !address.local && https -> 1
+            else -> 2 // unencrypted home network (remote http is filtered out above)
+        }
     }
 
     private suspend fun <T> send(
@@ -228,6 +250,7 @@ internal class PlexAccountClient(
         private const val HOME_USERS_PATH = "/api/v2/home/users"
         private const val REACH_TIMEOUT_MS = 8_000L
         private const val MAX_PROBES = 5
+        private const val MAX_CANDIDATES = 12
         private const val MIN_PIN_SECONDS = 60L
         private val NO_HOME = setOf(400, 404)
         private val WRONG_PIN = setOf(403, 422)

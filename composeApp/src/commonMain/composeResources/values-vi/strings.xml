@@ -1280,7 +1280,7 @@
     <string name="settings_playback_threshold_mode_percentage">Phần trăm</string>
     <string name="settings_playback_threshold_percentage">Ngưỡng phần trăm</string>
     <string name="settings_playback_threshold_percentage_description">Dự phòng nếu không có mốc thời gian đoạn kết.</string>
-    <string name="settings_playback_threshold_percentage_value">%1$s%</string>
+    <string name="settings_playback_threshold_percentage_value">%1$s%%</string>
     <string name="settings_playback_timeout_instant">Ngay lập tức</string>
     <string name="settings_playback_timeout_seconds">%1$ss</string>
     <string name="settings_playback_timeout_unlimited">Không giới hạn</string>
@@ -1780,7 +1780,7 @@
     <string name="streams_no_direct_link">Không có sẵn liên kết phát trực tiếp nào</string>
     <string name="streams_no_metadata">Không có thông tin</string>
     <string name="streams_refresh">Làm mới luồng</string>
-    <string name="streams_resume_from_percent">Xem tiếp từ %1$d%</string>
+    <string name="streams_resume_from_percent">Xem tiếp từ %1$d%%</string>
     <string name="streams_resume_from_time">Xem tiếp từ %1$s</string>
     <string name="streams_size">DUNG LƯỢNG %1$s</string>
     <string name="streams_torrent_not_supported">Loại luồng này không được hỗ trợ</string>
@@ -1807,7 +1807,7 @@
     <string name="updates_download_failed">Tải xuống thất bại</string>
     <string name="updates_download_empty_body">Dữ liệu tải về trống</string>
     <string name="updates_download_file_missing">Không tìm thấy tệp cập nhật đã tải xuống</string>
-    <string name="updates_downloading_progress">Đang tải %1$d%</string>
+    <string name="updates_downloading_progress">Đang tải %1$d%%</string>
     <string name="updates_debug_test_complete">Biểu ngữ kiểm tra hoàn tất</string>
     <string name="updates_debug_test_description">Xem trước biểu ngữ và tiến trình tải xuống mô phỏng.</string>
     <string name="updates_debug_test_title">Biểu ngữ kiểm tra cập nhật</string>
@@ -2479,8 +2479,8 @@
     <string name="player_external_loading_subtitles">Đang tải xuống phụ đề từ tiện ích...</string>
     <string name="player_external_downloading_subtitles">Đang tải xuống phụ đề...</string>
     <plurals name="entity_browse_title_count">
-        <item quantity="one">%d tiêu đề</item>
-        <item quantity="other">%d tiêu đề</item>
+        <item quantity="one">%1$d tiêu đề</item>
+        <item quantity="other">%1$d tiêu đề</item>
     </plurals>
     <string name="entity_browse_title_count_one">%1$d tiêu đề</string>
     <string name="entity_browse_title_count_other">%1$d tiêu đề</string>
@@ -2652,4 +2652,11 @@
     </plurals>
     <string name="player_android_libmpv_output_gpu_next_desc">Trình kết xuất libmpv hiện đại với xử lý chất lượng cao hơn.</string>
     <string name="player_android_libmpv_output_gpu_desc">Trình kết xuất tương thích cho thiết bị gặp sự cố với GPU next.</string>
+    <string name="downloads_torrent_waiting">Đang chờ tải xuống khác từ torrent này</string>
+    <string name="settings_playback_remember_brightness">Ghi nhớ Độ sáng</string>
+    <string name="settings_playback_remember_brightness_description">Khi tắt, phát lại sẽ bắt đầu với độ sáng hiện tại của thiết bị.</string>
+    <string name="profile_create_failed">Không thể tạo hồ sơ. Vui lòng thử lại.</string>
+    <string name="profile_create_limit_reached">Tất cả hồ sơ đều đang được sử dụng. Vui lòng xóa một hồ sơ trước khi tạo hồ sơ khác.</string>
+    <string name="profile_create_sign_in_required">Đăng nhập để tạo hồ sơ.</string>
+    <string name="downloads_enqueue_p2p_disabled">Bật phát trực tuyến P2P trong cài đặt để tải xuống torrent</string>
 </resources>

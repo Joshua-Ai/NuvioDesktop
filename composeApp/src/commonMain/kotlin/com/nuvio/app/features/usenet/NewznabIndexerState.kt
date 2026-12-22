@@ -55,6 +55,23 @@ internal class NewznabIndexerStates(private val storage: NewznabStateStorage, pr
 
     fun get(indexer: UsenetIndexer): NewznabIndexerState? = synchronized(lock) { states[key(indexer)] }
 
+    /** An edited/removed indexer: its caps/cooldown entry goes now, not at retention expiry (U3). */
+    fun remove(indexer: UsenetIndexer): Unit = synchronized(lock) {
+        if (states.remove(key(indexer)) != null) {
+            storage.save(json.encodeToString(states.toMap()))
+            changes.value += 1
+        }
+    }
+
+    /** Profile deletion / wipe: every entry goes. Storage clear is the caller's, for wipe. */
+    fun clear(): Unit = synchronized(lock) {
+        if (states.isNotEmpty()) {
+            states.clear()
+            storage.save(json.encodeToString(states.toMap()))
+            changes.value += 1
+        }
+    }
+
     fun update(indexer: UsenetIndexer, change: (NewznabIndexerState) -> NewznabIndexerState) = synchronized(lock) {
         val key = key(indexer)
         states[key] = change(states[key] ?: NewznabIndexerState()).copy(touchedAt = now())

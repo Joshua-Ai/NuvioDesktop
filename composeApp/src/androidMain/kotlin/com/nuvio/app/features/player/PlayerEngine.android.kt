@@ -166,6 +166,35 @@ actual fun PlatformPlayerSurface(
         playbackMediaItemFromUrl(sourceUrl, sanitizePlaybackResponseHeaders(sourceResponseHeaders), normalizeStreamType(streamType))
             .localConfiguration?.mimeType == MimeTypes.APPLICATION_M3U8
     }
+    // Android Chromecast (ported from Enhanced): the bridge intercepts the
+    // snapshot/controller/error sinks and pauses local playback while a
+    // receiver session is connected. Disabled for YouTube-chunked playback,
+    // whose local chunk URLs a receiver cannot fetch.
+    val castBridge = rememberPlayerCastBridge(enabled = !useYoutubeChunkedPlayback)
+    if (castBridge != null) {
+        SideEffect {
+            castBridge.bind(
+                source = PlayerCastSource(
+                    url = sourceUrl,
+                    audioUrl = sourceAudioUrl,
+                    responseHeaders = sanitizePlaybackResponseHeaders(sourceResponseHeaders),
+                    streamType = streamType,
+                    initialPositionMs = initialPositionMs,
+                    hasClearKeys = !clearKeys.isNullOrBlank(),
+                ),
+                snapshotSink = onSnapshot,
+                controllerSink = onControllerReady,
+            )
+        }
+    }
+    val surfaceOnControllerReady: (PlayerEngineController) -> Unit =
+        if (castBridge != null) castBridge::onLocalControllerReady else onControllerReady
+    val surfaceOnSnapshot: (PlayerPlaybackSnapshot) -> Unit =
+        if (castBridge != null) castBridge::onLocalSnapshot else onSnapshot
+    val surfaceOnError: (String?) -> Unit = { message ->
+        if (message == null || castBridge?.isCasting != true) onError(message)
+    }
+
     val requestedEngine = if (clearKeysNeedExoPlayer) {
         AndroidPlaybackEngine.ExoPlayer
     } else {
@@ -186,16 +215,16 @@ actual fun PlatformPlayerSurface(
             streamType = streamType,
             useYoutubeChunkedPlayback = useYoutubeChunkedPlayback,
             modifier = modifier,
-            playWhenReady = playWhenReady,
+            playWhenReady = playWhenReady && castBridge?.isCasting != true,
             initialPositionMs = initialPositionMs,
             initialProgressFraction = initialProgressFraction,
             initialPositionRequestKey = initialPositionRequestKey,
             resizeMode = resizeMode,
             useNativeController = useNativeController,
             onInitialPositionHandled = onInitialPositionHandled,
-            onControllerReady = onControllerReady,
-            onSnapshot = onSnapshot,
-            onError = onError,
+            onControllerReady = surfaceOnControllerReady,
+            onSnapshot = surfaceOnSnapshot,
+            onError = surfaceOnError,
         )
         ResolvedAndroidPlaybackEngine.Libmpv -> {
             val libmpvStartPositionMs = initialPositionMs?.takeIf { it > 0L } ?: 0L
@@ -212,7 +241,7 @@ actual fun PlatformPlayerSurface(
                 clearKeys = clearKeys,
                 externalSubtitles = externalSubtitles,
                 modifier = modifier,
-                playWhenReady = playWhenReady,
+                playWhenReady = playWhenReady && castBridge?.isCasting != true,
                 resizeMode = resizeMode,
                 videoOutput = playerSettings.androidLibmpvVideoOutput,
                 hardwareDecodingEnabled = playerSettings.androidLibmpvHardwareDecodingEnabled,
@@ -220,11 +249,14 @@ actual fun PlatformPlayerSurface(
                 preferredSubtitleLanguage = playerSettings.preferredSubtitleLanguage,
                 startPositionMs = libmpvStartPositionMs,
                 startFraction = libmpvStartFraction,
-                onControllerReady = onControllerReady,
-                onSnapshot = onSnapshot,
-                onError = onError,
+                onControllerReady = surfaceOnControllerReady,
+                onSnapshot = surfaceOnSnapshot,
+                onError = surfaceOnError,
             )
         }
+    }
+    if (castBridge != null) {
+        PlayerCastOverlay(bridge = castBridge, modifier = modifier)
     }
 }
 
@@ -2180,10 +2212,12 @@ private class NuvioLibmpvView(
         useInitialStart: Boolean = false,
     ) {
         val sourceUrl = currentSourceUrl ?: return
+        // Scheme allowlist before mpv (security S6).
+        if (!isAllowedMpvPlaybackSource(sourceUrl)) return
         startupAttemptId.incrementAndGet()
         applyRequestHeadersNow(currentRequestHeaders)
         // Global like the headers, so it is set again (or cleared) before every file.
-        mpv.setPropertyString("demuxer-lavf-o", currentClearKeys?.let(::clearKeyLavfOptions).orEmpty())
+        mpv.setPropertyString("demuxer-lavf-o", mpvDemuxerLavfOptions(currentClearKeys, sourceUrl))
         setPausedNow(!playWhenReady)
         mpv.setPropertyString("aid", "auto")
         fileLoaded = false
@@ -2200,9 +2234,10 @@ private class NuvioLibmpvView(
         } else {
             mpv.command("loadfile", sourceUrl.toMpvSource(), "replace")
         }
-        currentSourceAudioUrl?.takeIf { it.isNotBlank() }?.let { sourceAudioUrl ->
-            mpv.command("audio-add", sourceAudioUrl.toMpvSource(), "auto")
-        }
+        currentSourceAudioUrl?.takeIf { it.isNotBlank() && isAllowedMpvPlaybackSource(it) }
+            ?.let { sourceAudioUrl ->
+                mpv.command("audio-add", sourceAudioUrl.toMpvSource(), "auto")
+            }
         setPausedNow(!playWhenReady)
     }
 
@@ -2245,6 +2280,7 @@ private class NuvioLibmpvView(
     fun attachStartupSubtitles() {
         executeMpv {
             currentExternalSubtitles.forEachIndexed { index, subtitle ->
+                if (!isAllowedMpvPlaybackSource(subtitle.url)) return@forEachIndexed
                 val flag = if (index == 0) "auto" else "cached"
                 mpv.command("sub-add", subtitle.url.toMpvSource(), flag, subtitle.name ?: subtitle.language, subtitle.language)
             }
@@ -2804,7 +2840,9 @@ internal fun extractMpvUserAgentAndHeaders(
     headers.forEach { (rawKey, rawValue) ->
         val key = rawKey.trim()
         val value = rawValue.trim()
-        if (key.isEmpty() || value.isEmpty()) return@forEach
+        // CRLF/control/framing-header guard (security S6), defense in depth
+        // behind sanitizePlaybackHeaders at the call sites.
+        if (!isSafePlaybackHeader(key, value)) return@forEach
         if (key.equals("User-Agent", ignoreCase = true)) {
             userAgent = value
         } else {

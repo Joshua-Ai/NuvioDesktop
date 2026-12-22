@@ -31,6 +31,8 @@ import nuvio.composeapp.generated.resources.settings_tmdb_enable_enrichment_desc
 import nuvio.composeapp.generated.resources.settings_tmdb_language_code_label
 import nuvio.composeapp.generated.resources.settings_tmdb_module_artwork
 import nuvio.composeapp.generated.resources.settings_tmdb_module_artwork_description
+import nuvio.composeapp.generated.resources.settings_tmdb_original_artwork
+import nuvio.composeapp.generated.resources.settings_tmdb_original_artwork_description
 import nuvio.composeapp.generated.resources.settings_tmdb_module_basic_info
 import nuvio.composeapp.generated.resources.settings_tmdb_module_basic_info_description
 import nuvio.composeapp.generated.resources.settings_tmdb_module_collections
@@ -126,6 +128,17 @@ internal fun LazyListScope.tmdbSettingsContent(
                     checked = settings.useArtwork,
                     enabled = enrichmentControlsEnabled,
                     onCheckedChange = TmdbSettingsRepository::setUseArtwork,
+                )
+                SettingsGroupDivider(isTablet = isTablet)
+                TmdbToggleRow(
+                    isTablet = isTablet,
+                    title = stringResource(Res.string.settings_tmdb_original_artwork),
+                    description = stringResource(
+                        Res.string.settings_tmdb_original_artwork_description,
+                    ),
+                    checked = settings.preferOriginalArtwork,
+                    enabled = enrichmentControlsEnabled && settings.useArtwork,
+                    onCheckedChange = TmdbSettingsRepository::setPreferOriginalArtwork,
                 )
                 SettingsGroupDivider(isTablet = isTablet)
                 TmdbToggleRow(

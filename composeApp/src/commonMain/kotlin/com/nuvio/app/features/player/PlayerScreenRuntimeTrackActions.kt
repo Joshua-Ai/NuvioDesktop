@@ -200,8 +200,21 @@ internal fun PlayerScreenRuntime.restorePersistedTrackPreferenceIfNeeded(): Bool
 internal fun PlayerScreenRuntime.refreshTracks() {
     val ctrl = playerController ?: return
     val previousAudioIndex = selectedAudioIndex
-    audioTracks = ctrl.getAudioTracks()
-    subtitleTracks = ctrl.getSubtitleTracks()
+    // Preserve list identity when the fetched tracks are unchanged: engines
+    // return a fresh list per fetch, and a fresh identity would defeat the
+    // controls builders' memoization (and re-invalidate readers) on every
+    // poll for the whole film. The lists are a handful of tracks, so the
+    // equality check is far cheaper than the rebuilds it prevents. (The
+    // raw-JSON cache that would also skip the native decode lives in the
+    // desktop bridge; this keeps the downstream benefit regardless.)
+    val fetchedAudioTracks = ctrl.getAudioTracks()
+    if (fetchedAudioTracks !== audioTracks && fetchedAudioTracks != audioTracks) {
+        audioTracks = fetchedAudioTracks
+    }
+    val fetchedSubtitleTracks = ctrl.getSubtitleTracks()
+    if (fetchedSubtitleTracks !== subtitleTracks && fetchedSubtitleTracks != subtitleTracks) {
+        subtitleTracks = fetchedSubtitleTracks
+    }
     val selectedAudio = audioTracks.firstOrNull { it.isSelected }
     if (selectedAudio != null) selectedAudioIndex = selectedAudio.index
     val selectedSub = subtitleTracks.firstOrNull { it.isSelected }

@@ -2,6 +2,9 @@ package com.nuvio.app.features.audiosync
 
 import co.touchlab.kermit.Logger
 import com.nuvio.app.core.storage.DesktopStorage
+import com.nuvio.app.features.player.isAllowedMpvPlaybackSource
+import com.nuvio.app.features.player.mpvDemuxerLavfOptions
+import com.nuvio.app.features.player.sanitizePlaybackHeaders
 import com.nuvio.app.features.player.desktop.DesktopHostOs
 import com.nuvio.app.features.player.desktop.NativePlayerBridge
 import com.sun.jna.Library
@@ -144,7 +147,8 @@ internal object LibmpvSpotReader : AudioSyncSpotReader {
                 add("start" to seconds(spotStartMs))
                 add("end" to seconds(spotStartMs + request.spotMs))
                 request.audioLanguage?.takeIf { it.isNotBlank() }?.let { add("alang" to it) }
-                request.headers.forEach { (name, value) ->
+                add("demuxer-lavf-o" to mpvDemuxerLavfOptions(null, request.url))
+                sanitizePlaybackHeaders(request.headers).forEach { (name, value) ->
                     when {
                         name.equals("User-Agent", ignoreCase = true) -> add("user-agent" to value)
                         name.equals("Referer", ignoreCase = true) -> add("referrer" to value)
@@ -154,6 +158,7 @@ internal object LibmpvSpotReader : AudioSyncSpotReader {
             }
             options.forEach { (name, value) -> library.mpv_set_option_string(handle, name, value) }
             if (library.mpv_initialize(handle) < 0) return Spot(0, "audio decoder unavailable")
+            if (!isAllowedMpvPlaybackSource(request.url)) return Spot(0, "unsupported stream scheme")
             library.mpv_command(handle, arrayOf("loadfile", request.url, null))
             var lengthMs = request.spotMs
             var started = false

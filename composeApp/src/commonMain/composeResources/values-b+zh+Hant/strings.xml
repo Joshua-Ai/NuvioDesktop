@@ -1278,7 +1278,7 @@
     <string name="settings_playback_threshold_mode_percentage">百分比</string>
     <string name="settings_playback_threshold_percentage">閾值百分比</string>
     <string name="settings_playback_threshold_percentage_description">沒有片尾時間戳時的備援。</string>
-    <string name="settings_playback_threshold_percentage_value">%1$s%</string>
+    <string name="settings_playback_threshold_percentage_value">%1$s%%</string>
     <string name="settings_playback_timeout_instant">立即</string>
     <string name="settings_playback_timeout_seconds">%1$s 秒</string>
     <string name="settings_playback_timeout_unlimited">無限制</string>
@@ -1778,7 +1778,7 @@
     <string name="streams_no_direct_link">沒有可用的直接串流連結</string>
     <string name="streams_no_metadata">沒有可用的中繼資料</string>
     <string name="streams_refresh">重新整理串流</string>
-    <string name="streams_resume_from_percent">從 %1$d% 繼續</string>
+    <string name="streams_resume_from_percent">從 %1$d%% 繼續</string>
     <string name="streams_resume_from_time">從 %1$s 繼續</string>
     <string name="streams_size">大小 %1$s</string>
     <string name="streams_torrent_not_supported">不支援此串流類型</string>
@@ -1805,7 +1805,7 @@
     <string name="updates_download_failed">下載失敗</string>
     <string name="updates_download_empty_body">空白下載內容</string>
     <string name="updates_download_file_missing">找不到已下載的更新檔案。</string>
-    <string name="updates_downloading_progress">正在下載 %1$d%</string>
+    <string name="updates_downloading_progress">正在下載 %1$d%%</string>
     <string name="updates_debug_test_complete">橫幅測試完成</string>
     <string name="updates_debug_test_description">預覽橫幅與模擬下載進度。</string>
     <string name="updates_debug_test_title">測試更新橫幅</string>
@@ -2477,8 +2477,8 @@
     <string name="player_external_loading_subtitles">正在從附加元件載入字幕…</string>
     <string name="player_external_downloading_subtitles">正在下載字幕...</string>
     <plurals name="entity_browse_title_count">
-        <item quantity="one">%d 個標題</item>
-        <item quantity="other">%d 個標題</item>
+        <item quantity="one">%1$d 個標題</item>
+        <item quantity="other">%1$d 個標題</item>
     </plurals>
     <string name="settings_playback_auto_skip_segments">自動跳過</string>
     <string name="settings_playback_auto_skip_none">無</string>

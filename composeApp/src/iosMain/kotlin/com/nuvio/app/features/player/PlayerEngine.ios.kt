@@ -367,7 +367,7 @@ actual fun PlatformPlayerSurface(
             audioUrl = sourceAudioUrl,
             headersJson = encodePlaybackHeadersForBridge(sourceHeaders),
             subtitlesJson = encodeExternalSubtitlesForBridge(externalSubtitles),
-            lavfOptions = clearKeys?.let(::clearKeyLavfOptions).orEmpty(),
+            lavfOptions = mpvDemuxerLavfOptions(clearKeys, sourceUrl),
         )
         if (playWhenReady) {
             bridge.play()

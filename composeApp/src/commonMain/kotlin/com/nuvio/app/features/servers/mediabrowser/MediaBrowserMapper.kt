@@ -7,6 +7,7 @@ import com.nuvio.app.features.home.MetaPreview
 import com.nuvio.app.features.home.PosterShape
 import com.nuvio.app.features.servers.ServerCandidate
 import com.nuvio.app.features.servers.ServerItemRef
+import com.nuvio.app.features.servers.ServerMediaFacts
 import com.nuvio.app.features.servers.ServerMediaKind
 import com.nuvio.app.features.servers.ServerPlaybackTarget
 import com.nuvio.app.features.servers.ServerTitle
@@ -29,8 +30,8 @@ internal class MediaBrowserMapper(
             type = kind.contentType,
             name = item.name.orEmpty(),
             poster = item.primaryImage(),
-            banner = item.backdropImage(),
-            logo = item.logoImage(),
+            banner = item.backdropImage(detail = false),
+            logo = item.logoImage(detail = false),
             posterShape = PosterShape.Poster,
             description = item.overview,
             releaseInfo = item.productionYear?.toString(),
@@ -56,8 +57,8 @@ internal class MediaBrowserMapper(
             type = ServerMediaKind.SERIES.contentType,
             name = item.seriesName ?: item.name.orEmpty(),
             poster = item.seriesPrimaryImageTag?.let { image(seriesId, "Primary", it, maxHeight = 600) },
-            banner = item.backdropImage(),
-            logo = item.logoImage(),
+            banner = item.backdropImage(detail = false),
+            logo = item.logoImage(detail = false),
             description = item.overview,
         )
     }
@@ -70,8 +71,8 @@ internal class MediaBrowserMapper(
             name = item.name.orEmpty(),
             imdbId = item.externalIds().imdb,
             poster = item.primaryImage(),
-            background = item.backdropImage(),
-            logo = item.logoImage(),
+            background = item.backdropImage(detail = true),
+            logo = item.logoImage(detail = true),
             description = item.overview,
             releaseInfo = item.releaseInfo(kind),
             status = item.status,
@@ -127,7 +128,8 @@ internal class MediaBrowserMapper(
         val sources = item.mediaSources.filterNot { it.isPlaceholder }
         return sources.map { source ->
             val video = source.mediaStreams.firstOrNull { it.type.equals("Video", ignoreCase = true) }
-            val audio = source.mediaStreams.firstOrNull { it.type.equals("Audio", ignoreCase = true) }
+            val audios = source.mediaStreams.filter { it.type.equals("Audio", ignoreCase = true) }
+            val audio = audios.firstOrNull()
             ServerCandidate(
                 target = ServerPlaybackTarget(item = itemRef, mediaSourceId = source.id),
                 title = source.name?.takeIf { it.isNotBlank() && sources.size > 1 }
@@ -140,6 +142,18 @@ internal class MediaBrowserMapper(
                 ).joinToString(" • ").ifBlank { null },
                 filename = source.path?.substringAfterLast('/')?.substringAfterLast('\\'),
                 sizeBytes = source.size,
+                media = ServerMediaFacts(
+                    resolution = video?.let { ServerMediaFacts.lines(it.width, it.height) },
+                    videoCodec = ServerMediaFacts.codecLabel(video?.codec),
+                    // DisplayTitle starts with the track's title, its owner's free text, when it has one; what that
+                    // title already says is left out of the rest, so the format comes from the standard fields too.
+                    labels = listOfNotNull(ServerMediaFacts.withoutTitle(video?.displayTitle, video?.title)) +
+                        audios.flatMap {
+                            listOfNotNull(ServerMediaFacts.withoutTitle(it.displayTitle, it.title), it.codec, it.profile,
+                                it.channelLayout, it.language)
+                        },
+                    bitrateKbps = source.bitrate?.takeIf { it > 0 }?.div(1000),
+                ),
             )
         }
     }
@@ -159,15 +173,21 @@ internal class MediaBrowserMapper(
     private fun BaseItem.primaryImage(): String? =
         imageTags["Primary"]?.let { image(id, "Primary", it, maxHeight = 600) }
 
-    private fun BaseItem.backdropImage(): String? =
-        backdropImageTags.firstOrNull()?.let { image(id, "Backdrop/0", it, maxWidth = 1920) }
+    // List rows get smaller art than the details hero (kept at 1920 for
+    // beauty): a grid of 1920 backdrops is decode/memory pressure on Go 2.
+    private fun BaseItem.backdropImage(detail: Boolean): String? {
+        val width = if (detail) 1920 else 1280
+        return backdropImageTags.firstOrNull()?.let { image(id, "Backdrop/0", it, maxWidth = width) }
             ?: parentBackdropItemId?.let { parentId ->
-                parentBackdropImageTags.firstOrNull()?.let { image(parentId, "Backdrop/0", it, maxWidth = 1920) }
+                parentBackdropImageTags.firstOrNull()?.let { image(parentId, "Backdrop/0", it, maxWidth = width) }
             }
+    }
 
-    private fun BaseItem.logoImage(): String? =
-        imageTags["Logo"]?.let { image(id, "Logo", it, maxWidth = 800) }
-            ?: parentLogoItemId?.let { parentId -> parentLogoImageTag?.let { image(parentId, "Logo", it, maxWidth = 800) } }
+    private fun BaseItem.logoImage(detail: Boolean): String? {
+        val width = if (detail) 800 else 400
+        return imageTags["Logo"]?.let { image(id, "Logo", it, maxWidth = width) }
+            ?: parentLogoItemId?.let { parentId -> parentLogoImageTag?.let { image(parentId, "Logo", it, maxWidth = width) } }
+    }
 
     private fun BaseItem.releaseInfo(kind: ServerMediaKind): String? {
         val start = productionYear ?: return null

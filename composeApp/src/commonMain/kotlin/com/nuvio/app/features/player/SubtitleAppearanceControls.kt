@@ -98,6 +98,11 @@ internal fun SubtitleAppearanceControls(
             stringResource(Res.string.subtitle_background_roundness), style.appearance.backgroundRadius, 0..24, 2,
             enabled = backgroundOpacity > 0,
         ) { onStyleChanged(style.copy(appearance = style.appearance.copy(backgroundRadius = it))) }
+        if (backgroundOpacity > 0) {
+            SubtitleToggleControl(stringResource(Res.string.subtitle_background_per_line), style.appearance.backgroundPerLine) {
+                onStyleChanged(style.copy(appearance = style.appearance.copy(backgroundPerLine = it)))
+            }
+        }
         SubtitleToggleControl(stringResource(Res.string.compose_player_outline), style.outlineEnabled) {
             onStyleChanged(style.copy(outlineEnabled = it))
         }
@@ -108,6 +113,12 @@ internal fun SubtitleAppearanceControls(
             SubtitleValueControl(
                 stringResource(Res.string.subtitle_outline_width), style.outlineWidth, subtitleOutlineWidthRange, 1,
             ) { onStyleChanged(style.copy(outlineWidth = it)) }
+            SubtitleValueControl(
+                stringResource(Res.string.subtitle_outline_blur),
+                style.appearance.outlineBlur,
+                SUBTITLE_OUTLINE_BLUR_MIN..SUBTITLE_OUTLINE_BLUR_MAX,
+                1,
+            ) { onStyleChanged(style.copy(appearance = style.appearance.copy(outlineBlur = it))) }
         }
         SubtitleToggleControl(stringResource(Res.string.subtitle_shadow), style.appearance.shadowEnabled) {
             onStyleChanged(style.copy(appearance = style.appearance.copy(shadowEnabled = it)))
@@ -182,12 +193,18 @@ private fun SubtitleColorControl(title: String, color: Color, onColorSelected: (
         ) {
             SubtitleColorSwatches.forEach { swatch ->
                 val selected = swatch.copy(alpha = 1f) == color.copy(alpha = 1f)
+                // 48dp touch target; the swatch itself stays 32dp.
                 Box(
-                    Modifier.size(32.dp).clip(CircleShape).background(swatch)
-                        .border(2.dp, Color.White.copy(alpha = if (selected) 1f else 0.22f), CircleShape)
+                    Modifier.size(48.dp)
                         .semantics { contentDescription = "$title ${swatch.toStorageHexString()}" }
                         .selectable(selected, role = Role.RadioButton, onClick = { onColorSelected(swatch) }),
-                )
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Box(
+                        Modifier.size(32.dp).clip(CircleShape).background(swatch)
+                            .border(2.dp, Color.White.copy(alpha = if (selected) 1f else 0.22f), CircleShape),
+                    )
+                }
             }
         }
     }

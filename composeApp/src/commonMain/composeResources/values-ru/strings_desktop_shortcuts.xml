@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="desktop_shortcut_help_title">Сочетания клавиш</string>
+    <string name="desktop_shortcut_section_anywhere">Везде</string>
+    <string name="desktop_shortcut_section_browsing">Просмотр</string>
+    <string name="desktop_shortcut_action_help">Сочетания клавиш (эта справка)</string>
+    <string name="desktop_shortcut_action_back_close">Назад / закрыть панель</string>
+    <string name="desktop_shortcut_action_fullscreen">Включить/выключить полноэкранный режим</string>
+    <string name="desktop_shortcut_action_fullscreen_macos">Включить/выключить полноэкранный режим (сочетание macOS, работает в любой ОС)</string>
+    <string name="desktop_shortcut_action_move_focus">Переместить фокус</string>
+    <string name="desktop_shortcut_action_open_focused">Открыть / активировать элемент в фокусе</string>
+    <string name="desktop_shortcut_action_search">Поиск (Cmd в macOS)</string>
+    <string name="desktop_shortcut_action_toggle_navigation">Показать/скрыть навигацию (Cmd в macOS)</string>
+    <string name="desktop_shortcut_action_next_previous_tab">Следующая / предыдущая вкладка</string>
+    <string name="desktop_shortcut_action_options_focused">Параметры элемента в фокусе</string>
+    <string name="desktop_shortcut_action_play_pause">Воспроизведение / пауза (удерживайте пробел в оверлее для ускорения)</string>
+    <string name="desktop_shortcut_action_skip_intro_or_play_pause">Пропустить вступление/краткое содержание, когда показан запрос, иначе воспроизведение / пауза</string>
+    <string name="desktop_shortcut_action_seek_skip">Перемотка на настроенное число секунд пропуска</string>
+    <string name="desktop_shortcut_action_fine_seek">Точная перемотка на 1 секунду</string>
+    <string name="desktop_shortcut_action_mute">Выключить / включить звук</string>
+    <string name="desktop_shortcut_action_mini_player">Мини-плеер (картинка в картинке)</string>
+    <string name="desktop_shortcut_action_audio_tracks">Аудиодорожки</string>
+    <string name="desktop_shortcut_action_next_audio_track">Следующая аудиодорожка</string>
+    <string name="desktop_shortcut_action_toggle_subtitles">Показать / скрыть субтитры</string>
+    <string name="desktop_shortcut_action_subtitle_delay">Задержка субтитров раньше / позже (100 мс)</string>
+    <string name="desktop_shortcut_action_subtitle_opacity_toggle">Приглушить / восстановить непрозрачность субтитров</string>
+    <string name="desktop_shortcut_action_subtitle_opacity_down">Уменьшить непрозрачность субтитров на 10%</string>
+    <string name="desktop_shortcut_action_live_channels">Прямые каналы (источники вне Live TV)</string>
+    <string name="desktop_shortcut_action_quality">Качество (прямые каналы в Live TV)</string>
+    <string name="desktop_shortcut_action_next_previous_channel">Следующий / предыдущий прямой канал</string>
+    <string name="desktop_shortcut_action_next_episode">Следующая серия</string>
+    <string name="desktop_shortcut_action_speed_step">Скорость ниже / выше</string>
+    <string name="desktop_shortcut_action_speed_reset">Сбросить скорость до 1x</string>
+</resources>

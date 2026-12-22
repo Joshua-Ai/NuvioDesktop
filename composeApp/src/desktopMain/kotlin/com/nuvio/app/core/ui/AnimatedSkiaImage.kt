@@ -174,6 +174,15 @@ private val activePlayers = AtomicInteger(0)
 /** Animations that wanted to start while every slot was taken. The oldest waiter gets the next free slot. */
 private val waitingPlayers = ArrayDeque<WeakReference<FramePlayer>>()
 
+/**
+ * Live player counts, for tests and diagnostics. The cap and the wait queue
+ * are process-global, so a test that asserts on the cap must first wait for
+ * players left over from earlier compositions to stop (they do so within
+ * [StaleAfterMs] of their last draw) instead of assuming a clean slate.
+ */
+internal fun animatedPlayerCounts(): Pair<Int, Int> =
+    activePlayers.get() to synchronized(waitingPlayers) { waitingPlayers.size }
+
 @OptIn(ExperimentalCoroutinesApi::class)
 private val playbackScope = CoroutineScope(
     SupervisorJob() + Dispatchers.Default.limitedParallelism(PlaybackThreads),
@@ -192,6 +201,9 @@ internal class FramePlayer(private val source: AnimatedSkiaImage) {
     @Volatile private var targetWidth = 0
     @Volatile private var targetHeight = 0
     @Volatile private var failed = false
+    // Written by the drawing thread (enqueue) and the playback thread
+    // (startNextWaiting), so it must be volatile and only mutated under
+    // the waitingPlayers lock.
     @Volatile private var queued = false
 
     private val lock = Any()
@@ -237,19 +249,24 @@ internal class FramePlayer(private val source: AnimatedSkiaImage) {
     }
 
     private fun enqueue() {
-        if (queued) return
-        queued = true
-        synchronized(waitingPlayers) { waitingPlayers.addLast(WeakReference(this)) }
+        synchronized(waitingPlayers) {
+            if (queued) return
+            queued = true
+            waitingPlayers.addLast(WeakReference(this))
+        }
     }
 
     /** Hands a freed slot to the longest-waiting animation. */
     private fun startNextWaiting() {
         while (true) {
-            val next = synchronized(waitingPlayers) { waitingPlayers.removeFirstOrNull() }?.get() ?: return
-            next.queued = false
+            val next = synchronized(waitingPlayers) {
+                waitingPlayers.removeFirstOrNull()?.also { it.get()?.queued = false }
+            }?.get() ?: return
+            var eligible = false
             val started = synchronized(next.lock) {
                 if (next.failed || next.finished || next.job?.isActive == true) false
                 else {
+                    eligible = true
                     // Grace period: it is only redrawn once it plays, and a draw refreshes this again. If it
                     // is not on screen any more nothing draws it and it stops after the usual delay.
                     next.lastDrawnAtMs = nowMs()
@@ -257,6 +274,22 @@ internal class FramePlayer(private val source: AnimatedSkiaImage) {
                 }
             }
             if (started) return
+            if (eligible) {
+                // Eligible but the cap was already full again: another player
+                // took the freed slot between the decrement in run()'s
+                // finally and this call. Put the waiter back at the front
+                // instead of dropping it -- a waiting image is not redrawn
+                // until it plays, so nothing would ever re-enqueue it and
+                // it would stay frozen even after later slots free up.
+                synchronized(waitingPlayers) {
+                    if (!next.queued) {
+                        next.queued = true
+                        waitingPlayers.addFirst(WeakReference(next))
+                    }
+                }
+                return
+            }
+            // Failed/finished/already playing: drop it and try the next waiter.
         }
     }
 

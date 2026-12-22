@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="player_quality_current">Текущее качество</string>
+    <string name="player_quality_currently_playing">Сейчас воспроизводится</string>
+    <string name="player_quality_no_variants_stream">Этот поток не предоставляет выбираемых вариантов качества.</string>
+    <string name="player_quality_no_variants_channel">Этот канал не предоставляет выбираемых вариантов качества.</string>
+    <string name="player_quality_auto">Авто</string>
+    <string name="player_quality_auto_with_label">Авто (%1$s)</string>
+    <string name="player_quality_recommended_compatible">Рекомендуемое совместимое качество</string>
+    <string name="player_quality_recommended_with_label">Рекомендуется: %1$s</string>
+    <string name="player_quality_recommended_for_device">Рекомендуется для этого устройства</string>
+    <string name="player_quality_selected">Выбрано</string>
+    <string name="player_quality_inspect_failed">Не удалось проверить варианты качества HLS.</string>
+    <string name="player_quality_prepare_failed">Не удалось подготовить варианты качества HLS.</string>
+</resources>

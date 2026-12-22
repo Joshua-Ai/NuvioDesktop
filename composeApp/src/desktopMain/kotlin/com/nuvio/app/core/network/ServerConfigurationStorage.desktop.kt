@@ -3,7 +3,7 @@ package com.nuvio.app.core.network
 import com.nuvio.app.core.storage.DesktopStorage
 
 internal actual object ServerConfigurationStorage {
-    private val store = DesktopStorage.store("server_configuration")
+    private val store = DesktopStorage.secureStore("server_configuration")
     private const val customEnabledKey = "custom_enabled"
     private const val backendUrlKey = "backend_url"
     private const val publishableKey = "publishable_key"

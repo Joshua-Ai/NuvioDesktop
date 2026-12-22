@@ -56,6 +56,27 @@ object TrackingScrobbleCoordinator {
         }
         return failures
     }
+
+    suspend fun preparePlayback(
+        media: TrackingMediaReference,
+        progressPercent: Double = 0.0,
+        profileId: Int? = null,
+    ) {
+        // Same guard as scrobble when the caller knows its session profile: a profile
+        // switch with the player runtime alive must not pre-arm rewatch state (Simkl
+        // consent pinning) under the wrong profile.
+        if (profileId != null && profileId != ProfileRepository.activeProfileId) return
+        TrackingProviderRegistry.ensureLoaded()
+        for (scrobbler in TrackingProviderRegistry.connectedScrobblers()) {
+            try {
+                scrobbler.preparePlayback(media, progressPercent)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Throwable) {
+                log.w(error) { "${scrobbler.providerId.storageId} preparePlayback failed" }
+            }
+        }
+    }
 }
 
 internal suspend fun dispatchTrackingSeekScrobble(
@@ -78,16 +99,21 @@ internal suspend fun dispatchTrackingScrobble(
     action: TrackingScrobbleAction,
     event: TrackingScrobbleEvent,
 ): List<TrackingScrobbleFailure> = supervisorScope {
-    scrobblers.map { scrobbler ->
-        async {
-            try {
-                scrobbler.scrobble(profileId = profileId, action = action, event = event)
-                null
-            } catch (error: CancellationException) {
-                throw error
-            } catch (error: Throwable) {
-                TrackingScrobbleFailure(providerId = scrobbler.providerId, cause = error)
+    scrobblers
+        // A playback no session owns goes only to the trackers that keep a watching state of their
+        // own: for Trakt a pause is a stop and a stop above the bar records a watch, so such an event
+        // would write a viewing that never happened.
+        .filter { scrobbler -> !event.sessionless || scrobbler.acceptsSessionlessScrobbles }
+        .map { scrobbler ->
+            async {
+                try {
+                    scrobbler.scrobble(profileId = profileId, action = action, event = event)
+                    null
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (error: Throwable) {
+                    TrackingScrobbleFailure(providerId = scrobbler.providerId, cause = error)
+                }
             }
-        }
-    }.awaitAll().filterNotNull()
+        }.awaitAll().filterNotNull()
 }

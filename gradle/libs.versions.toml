@@ -20,9 +20,10 @@ androidx-testExt = "1.3.0"
 composeMultiplatform = "1.13.0"
 compottie = "2.3.3"
 coil = "3.6.3"
+kotlinxDatetime = "0.8.0"
 kermit = "2.0.5"
 junit = "4.13.2"
-kotlin = "2.4.10"
+kotlin = "2.5.0"
 kotlinx-coroutines = "1.10.2"
 kotlinx-serialization = "1.10.0"
 atomicfu = "0.32.1"
@@ -41,6 +42,8 @@ desugarJdkLibs = "2.1.5"
 sentry = "8.47.0"
 sentryDesktop = "8.52.0"
 sentryGradle = "6.18.0"
+play-services-cast-framework = "22.1.0"
+androidx-mediarouter = "1.7.0"
 
 [libraries]
 androidx-benchmark-macro-junit4 = { module = "androidx.benchmark:benchmark-macro-junit4", version.ref = "androidx-benchmark" }
@@ -75,6 +78,7 @@ coil-gif = { module = "io.coil-kt.coil3:coil-gif", version.ref = "coil" }
 coil-network-ktor3 = { module = "io.coil-kt.coil3:coil-network-ktor3", version.ref = "coil" }
 coil-network-cache-control = { module = "io.coil-kt.coil3:coil-network-cache-control", version.ref = "coil" }
 coil-svg = { module = "io.coil-kt.coil3:coil-svg", version.ref = "coil" }
+kotlinx-datetime = { module = "org.jetbrains.kotlinx:kotlinx-datetime", version.ref = "kotlinxDatetime" }
 kotlinx-coroutines-core = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-core", version.ref = "kotlinx-coroutines" }
 kotlinx-serialization-json = { module = "org.jetbrains.kotlinx:kotlinx-serialization-json", version.ref = "kotlinx-serialization" }
 kotlinx-coroutines-swing = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-swing", version.ref = "kotlinx-coroutines" }
@@ -111,6 +115,8 @@ dbus-java-transport-native-unixsocket = { module = "com.github.hypfvieh:dbus-jav
 reorderable = { module = "sh.calvin.reorderable:reorderable", version.ref = "reorderable" }
 desugar-jdk-libs = { module = "com.android.tools:desugar_jdk_libs", version.ref = "desugarJdkLibs" }
 sentry-android = { module = "io.sentry:sentry-android", version.ref = "sentry" }
+play-services-cast-framework = { module = "com.google.android.gms:play-services-cast-framework", version.ref = "play-services-cast-framework" }
+androidx-mediarouter = { module = "androidx.mediarouter:mediarouter", version.ref = "androidx-mediarouter" }
 sentry-jvm = { module = "io.sentry:sentry", version.ref = "sentryDesktop" }
 
 [plugins]

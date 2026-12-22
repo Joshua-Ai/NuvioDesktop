@@ -10,6 +10,7 @@ import com.nuvio.app.features.servers.ServerFailure
 import com.nuvio.app.features.servers.ServerIndexEntry
 import com.nuvio.app.features.servers.ServerItemDetails
 import com.nuvio.app.features.servers.ServerLibrary
+import com.nuvio.app.features.servers.ServerMediaFacts
 import com.nuvio.app.features.servers.ServerMediaKind
 import com.nuvio.app.features.servers.ServerPage
 import com.nuvio.app.features.servers.ServerPlayMethod
@@ -18,6 +19,7 @@ import com.nuvio.app.features.servers.ServerPlaybackEventType
 import com.nuvio.app.features.servers.ServerPlaybackRequest
 import com.nuvio.app.features.servers.ServerPlaybackSession
 import com.nuvio.app.features.servers.ServerPlaybackTarget
+import com.nuvio.app.features.servers.ServerDirectPlayProfile
 import com.nuvio.app.features.servers.ServerPlayerCapabilities
 import com.nuvio.app.features.servers.ServerProvider
 import com.nuvio.app.features.servers.ServerSession
@@ -37,6 +39,8 @@ import kotlinx.atomicfu.locks.synchronized
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.serialization.SerializationException
 import kotlin.random.Random
 import kotlin.time.Clock
@@ -123,16 +127,20 @@ internal class PlexProvider(
         query: String,
         limit: Int,
     ): List<ServerTitle> {
+        val boundedLimit = limit.coerceIn(1, MAX_PAGE_SIZE)
+        val permits = Semaphore(MAX_SEARCH_LIBRARIES)
         val found = coroutineScope {
             libraries.filter { it.holds(kind) }.map { library ->
                 async {
-                    get(session, sectionPath(library), sectionQuery(library) + page(0, limit) + ("title" to query.trim()))
-                        .metadata
+                    permits.withPermit {
+                        get(session, sectionPath(library), sectionQuery(library) + page(0, boundedLimit) + ("title" to query.trim()))
+                            .metadata
+                    }
                 }
             }.awaitAll().flatten()
         }
         val mapper = mapper(session)
-        return found.mapNotNull(mapper::title).distinctBy { it.preview.id }.take(limit)
+        return found.mapNotNull(mapper::title).distinctBy { it.preview.id }.take(boundedLimit)
     }
 
     override suspend fun details(session: ServerSession, itemId: String): ServerItemDetails {
@@ -148,7 +156,8 @@ internal class PlexProvider(
 
     /** Items started and not finished. Plex's On Deck also lists the next unwatched episode, which the app works out itself. */
     override suspend fun resumeItems(session: ServerSession, limit: Int): List<ServerTitle> {
-        val query = page(0, limit * 2) + ("includeGuids" to "1")
+        val boundedLimit = limit.coerceIn(1, MAX_PAGE_SIZE)
+        val query = page(0, boundedLimit * 2) + ("includeGuids" to "1")
         val reply = try {
             get(session, CONTINUE_WATCHING_PATH, query)
         } catch (error: ServerException) {
@@ -162,7 +171,7 @@ internal class PlexProvider(
             .filter { item -> item.librarySectionId == null || item.librarySectionId.toString() in sections }
             .mapNotNull(mapper::resumeTitle)
             .distinctBy { it.preview.id }
-            .take(limit)
+            .take(boundedLimit)
     }
 
     override suspend fun setPlayed(session: ServerSession, itemId: String, played: Boolean) {
@@ -231,11 +240,23 @@ internal class PlexProvider(
     override suspend fun preparePlayback(session: ServerSession, request: ServerPlaybackRequest): ServerPlaybackSession {
         val ratingKey = request.target.item.itemId
         val item = item(session, ratingKey)
-        val mediaIndex = item.media.indexOfFirst { media ->
-            media.parts.any { it.id.toString() == request.target.mediaSourceId }
-        }.coerceAtLeast(0)
+        val requestedPartId = request.target.mediaSourceId
+        val capped = request.capabilities.profile == ServerDirectPlayProfile.DESKTOP_MPV_CAPPED
+        val mediaIndex = when {
+            requestedPartId != null -> item.media.indexOfFirst { media ->
+                media.parts.any { it.id.toString() == requestedPartId }
+            }.takeIf { it >= 0 } ?: throw ServerException(ServerFailure.NOT_FOUND)
+            capped && item.media.size > 1 -> item.media.indices.minByOrNull { item.media[it].cappedPenalty() } ?: 0
+            else -> 0
+        }
         val media = item.media.getOrNull(mediaIndex) ?: throw ServerException(ServerFailure.NOT_FOUND)
-        val part = media.parts.firstOrNull() ?: throw ServerException(ServerFailure.NOT_FOUND)
+        val partIndex = if (requestedPartId != null) {
+            media.parts.indexOfFirst { it.id.toString() == requestedPartId }
+                .takeIf { it >= 0 } ?: throw ServerException(ServerFailure.NOT_FOUND)
+        } else {
+            0
+        }
+        val part = media.parts.getOrNull(partIndex) ?: throw ServerException(ServerFailure.NOT_FOUND)
         if (request.audioStreamIndex != null || request.subtitleStreamIndex != null) {
             chooseStreams(session, part.id, request.audioStreamIndex, request.subtitleStreamIndex)
         }
@@ -250,7 +271,7 @@ internal class PlexProvider(
             )
         }
         val target = ServerPlaybackTarget(request.target.item, part.id.toString())
-        val playback = if (request.capabilities.allowDirectPlay && canDirectPlay(media, request.capabilities)) {
+        val playback = if (request.capabilities.allowDirectPlay && canDirectPlay(media, part, request.audioStreamIndex, request.capabilities)) {
             val path = part.key.takeIf { it.startsWith("/") } ?: "$PARTS_PATH/${part.id}/file"
             checkReadable(session, path)
             ServerPlaybackSession(
@@ -264,8 +285,19 @@ internal class PlexProvider(
                 audioTracks = audioTracks,
             )
         } else {
-            val query = transcodeQuery(item, mediaIndex, playSession, burnSubtitles = request.subtitleStreamIndex != null)
-            val decision = decide(session, query)
+            val profileExtra = profileExtra(request.capabilities)
+            val query = transcodeQuery(
+                item,
+                mediaIndex,
+                partIndex,
+                playSession,
+                // External text subtitles are already delivered as sidecars (externalSubtitles);
+                // burning them in would force a full video transcode for an SRT/ASS file.
+                burnSubtitles = request.subtitleStreamIndex != null &&
+                    part.streams.none { it.id.toInt() == request.subtitleStreamIndex && isTextSubtitle(it) },
+                capabilities = request.capabilities,
+            )
+            val decision = decide(session, query, profileExtra)
             val decided = decision.metadata.firstOrNull()?.media?.firstOrNull()?.parts?.firstOrNull()?.streams.orEmpty()
             val video = decided.filter { it.streamType == STREAM_VIDEO }
             val method = if (video.isNotEmpty() && video.all { it.decision == "copy" }) {
@@ -277,12 +309,14 @@ internal class PlexProvider(
                 target = target,
                 mediaSourceId = part.id.toString(),
                 url = buildUrl(session.connection.address, TRANSCODE_START_PATH, query),
-                headers = headers + (PROFILE_EXTRA_HEADER to PROFILE_EXTRA),
+                headers = headers + (PROFILE_EXTRA_HEADER to profileExtra),
                 subtitles = externalSubtitles(session, part),
                 playSessionId = playSession,
                 playMethod = method,
                 audioTracks = audioTracks,
-                burnInSubtitles = part.streams.filter { it.streamType == STREAM_SUBTITLE }.map { stream ->
+                burnInSubtitles = part.streams.filter {
+                    it.streamType == STREAM_SUBTITLE && !isTextSubtitle(it)
+                }.map { stream ->
                     ServerTrack(
                         index = stream.id.toInt(),
                         label = stream.label(),
@@ -307,6 +341,7 @@ internal class PlexProvider(
         synchronized(lock) {
             plays[playSession] = play
             plays.entries.removeAll { (_, entry) -> now() - entry.preparedAtMs > PLAY_EXPIRY_MS }
+            while (plays.size > MAX_PLAYS) plays.remove(plays.keys.first())
         }
         return playback
     }
@@ -314,15 +349,80 @@ internal class PlexProvider(
     /**
      * ExoPlayer only plays some formats itself; anything else goes straight to Plex's conversion instead of failing
      * first. A file Plex hasn't analysed yet is tried as it is, and the player falls back if it can't play it.
+     * Desktop mpv takes the broad container/audio lists (DTS/TrueHD/avi/ts direct-play instead of remuxing);
+     * the capped desktop profile additionally refuses AV1 and anything over 1080p, so low-end hardware gets a
+     * server conversion instead of software-decoding 4K/AV1. The audio codec checked is the selected/requested
+     * stream's, not the media-level summary, which can name a different track.
      */
-    private fun canDirectPlay(media: MediaWire, capabilities: ServerPlayerCapabilities): Boolean {
-        if (capabilities.directPlayAll) return true
+    private fun canDirectPlay(
+        media: MediaWire,
+        part: PartWire,
+        audioStreamIndex: Int?,
+        capabilities: ServerPlayerCapabilities,
+    ): Boolean {
         fun fits(value: String?, supported: Set<String>) = value.isNullOrBlank() ||
             value.split(',').all { it.trim().lowercase() in supported }
-        return fits(media.container, DIRECT_CONTAINERS) &&
-            fits(media.videoCodec, DIRECT_VIDEO_CODECS) &&
-            fits(media.audioCodec, DIRECT_AUDIO_CODECS)
+        val audioStreams = part.streams.filter { it.streamType == STREAM_AUDIO }
+        val audioCodec = audioStreams.firstOrNull { it.id.toInt() == audioStreamIndex }?.codec
+            ?: audioStreams.firstOrNull { it.selected }?.codec
+            ?: media.audioCodec
+        return when (capabilities.profile) {
+            ServerDirectPlayProfile.MPV,
+            ServerDirectPlayProfile.DESKTOP_MPV,
+            -> true
+            ServerDirectPlayProfile.DESKTOP_MPV_CAPPED -> {
+                val video = part.streams.firstOrNull { it.streamType == STREAM_VIDEO }
+                val codec = media.videoCodec?.trim()?.lowercase()
+                val lines = ServerMediaFacts.lines(media.videoResolution)
+                val knownSize = (media.width ?: 0) > 0 || (media.height ?: 0) > 0 || lines != null
+                fits(media.container, DESKTOP_DIRECT_CONTAINERS) &&
+                    fits(media.videoCodec, CAPPED_DIRECT_VIDEO_CODECS) &&
+                    fits(audioCodec, DESKTOP_DIRECT_AUDIO_CODECS) &&
+                    (media.width ?: 0) <= 1920 &&
+                    (media.height ?: 0) <= 1080 &&
+                    (lines == null || lines <= 1080) &&
+                    // Unknown size is only trusted for plain H.264 (an
+                    // unanalysed 1080p file); unknown HEVC/VP9 may be 4K HDR.
+                    (knownSize || codec == "h264") &&
+                    // ~40 Mbps ceiling: a 1080p remux still direct-plays.
+                    (media.bitrate == null || media.bitrate <= CAPPED_MAX_BITRATE_KBPS) &&
+                    !media.isHdr(video)
+            }
+            ServerDirectPlayProfile.EXOPLAYER ->
+                fits(media.container, DIRECT_CONTAINERS) &&
+                    fits(media.videoCodec, DIRECT_VIDEO_CODECS) &&
+                    fits(audioCodec, DIRECT_AUDIO_CODECS)
+        }
     }
+
+    private fun MediaWire.isHdr(video: StreamWire?): Boolean {
+        val trc = video?.colorTrc?.lowercase()
+        if (trc == "smpte2084" || trc == "arib-std-b67") return true
+        val label = listOfNotNull(video?.displayTitle, video?.extendedDisplayTitle).joinToString(" ")
+        return label.contains("HDR", ignoreCase = true) ||
+            label.contains("DoVi", ignoreCase = true) ||
+            label.contains("Dolby Vision", ignoreCase = true)
+    }
+
+    /** Lower is better for the capped profile: SDR <=1080p first, then lowest bitrate. */
+    private fun MediaWire.cappedPenalty(): Long {
+        val video = parts.firstOrNull()?.streams?.firstOrNull { it.streamType == STREAM_VIDEO }
+        val lines = ServerMediaFacts.lines(videoResolution)
+        var penalty = 0L
+        if ((width ?: 0) > 1920 || (height ?: 0) > 1080 || (lines ?: 0) > 1080) penalty += 4_000_000_000L
+        if (isHdr(video)) penalty += 2_000_000_000L
+        if (videoCodec?.lowercase() == "av1") penalty += 1_000_000_000L
+        return penalty + (bitrate ?: 0).coerceIn(0, 999_999).toLong() * 1_000L
+    }
+
+    private fun profileExtra(capabilities: ServerPlayerCapabilities): String =
+        if (capabilities.profile == ServerDirectPlayProfile.DESKTOP_MPV_CAPPED) {
+            // No wildcard direct-play profile: it would tell Plex the
+            // conversion may copy 4K AV1 straight through, undoing the cap.
+            PROFILE_EXTRA_CAPPED
+        } else {
+            PROFILE_EXTRA
+        }
 
     /** Plex refuses the file itself, not the browsing, when it blocks playback away from home without a pass. */
     private suspend fun checkReadable(session: ServerSession, path: String) {
@@ -333,7 +433,11 @@ internal class PlexProvider(
         }
     }
 
-    private suspend fun decide(session: ServerSession, query: Map<String, String?>): MediaContainerWire {
+    private suspend fun decide(
+        session: ServerSession,
+        query: Map<String, String?>,
+        profileExtra: String,
+    ): MediaContainerWire {
         val reply = try {
             client.execute(
                 HttpMethod.Get,
@@ -341,7 +445,7 @@ internal class PlexProvider(
                 TRANSCODE_DECISION_PATH,
                 session.token,
                 query,
-                extraHeaders = mapOf(PROFILE_EXTRA_HEADER to PROFILE_EXTRA),
+                extraHeaders = mapOf(PROFILE_EXTRA_HEADER to profileExtra),
             )
         } catch (error: ServerException) {
             if (error.failure == ServerFailure.FORBIDDEN) throw ServerException(ServerFailure.REMOTE_PLAYBACK_BLOCKED)
@@ -357,25 +461,35 @@ internal class PlexProvider(
     private fun transcodeQuery(
         item: MetadataWire,
         mediaIndex: Int,
+        partIndex: Int,
         playSession: String,
         burnSubtitles: Boolean,
-    ): Map<String, String?> = mapOf(
-        "path" to item.key.ifBlank { "$METADATA_PATH/${item.ratingKey}" },
-        "mediaIndex" to mediaIndex.toString(),
-        "partIndex" to "0",
-        "protocol" to "hls",
-        "fastSeek" to "1",
-        "directPlay" to "0",
-        "directStream" to "1",
-        "directStreamAudio" to "1",
-        "subtitleSize" to "100",
-        "audioBoost" to "100",
-        "subtitles" to if (burnSubtitles) "burn" else "none",
-        "session" to playSession,
-        SESSION_HEADER to playSession,
-        "copyts" to "1",
-        "hasMDE" to "1",
-    )
+        capabilities: ServerPlayerCapabilities,
+    ): Map<String, String?> {
+        val capped = capabilities.profile == ServerDirectPlayProfile.DESKTOP_MPV_CAPPED
+        return mapOf(
+            "path" to item.key.ifBlank { "$METADATA_PATH/${item.ratingKey}" },
+            "mediaIndex" to mediaIndex.toString(),
+            "partIndex" to partIndex.toString(),
+            "protocol" to "hls",
+            "fastSeek" to "1",
+            "directPlay" to "0",
+            "directStream" to "1",
+            "directStreamAudio" to "1",
+            "subtitleSize" to "100",
+            "audioBoost" to "100",
+            "subtitles" to if (burnSubtitles) "burn" else "none",
+            "session" to playSession,
+            SESSION_HEADER to playSession,
+            "copyts" to "1",
+            "hasMDE" to "1",
+            // Transcode-only ceilings for low-end hardware: without them Plex
+            // converts 4K to 4K HLS for a 1080p iGPU. Direct play is decided
+            // separately above, so these never force a conversion by themselves.
+            "videoResolution" to if (capped) "1920x1080" else null,
+            "maxVideoBitrate" to if (capped) "20000" else null,
+        )
+    }
 
     /** Plex keeps the chosen audio and subtitle on the file for the user, so both are set before asking for a stream. */
     private suspend fun chooseStreams(session: ServerSession, partId: Long, audio: Int?, subtitle: Int?) {
@@ -390,9 +504,13 @@ internal class PlexProvider(
 
     override suspend fun download(session: ServerSession, target: ServerPlaybackTarget): ServerDownload {
         val media = item(session, target.item.itemId).media
-        val part = media.flatMap { it.parts }.firstOrNull { it.id.toString() == target.mediaSourceId }
-            ?: media.firstOrNull()?.parts?.firstOrNull()
-            ?: throw ServerException(ServerFailure.NOT_FOUND)
+        val part = if (target.mediaSourceId != null) {
+            media.flatMap { it.parts }.firstOrNull { it.id.toString() == target.mediaSourceId }
+                ?: throw ServerException(ServerFailure.NOT_FOUND)
+        } else {
+            media.firstOrNull()?.parts?.firstOrNull()
+                ?: throw ServerException(ServerFailure.NOT_FOUND)
+        }
         val path = part.key.takeIf { it.startsWith("/") } ?: "$PARTS_PATH/${part.id}/file"
         return ServerDownload(
             url = buildUrl(session.connection.address, path, mapOf(DOWNLOAD_PARAM to "1")),
@@ -401,14 +519,19 @@ internal class PlexProvider(
         )
     }
 
+    private fun isTextSubtitle(stream: StreamWire): Boolean =
+        stream.streamType == STREAM_SUBTITLE &&
+            stream.codec?.lowercase() in TEXT_SUBTITLES
+
     private fun externalSubtitles(session: ServerSession, part: PartWire): List<StreamSubtitle> =
-        part.streams.filter { stream ->
-            stream.streamType == STREAM_SUBTITLE &&
-                stream.key?.startsWith("/") == true &&
-                stream.codec?.lowercase() in TEXT_SUBTITLES
-        }.map { stream ->
+        part.streams.filter(::isTextSubtitle).map { stream ->
+            // Embedded text tracks have no key; Plex serves them as sidecars
+            // from /library/streams/{id}.{ext}, so they need not burn in
+            // (which would force a full video transcode).
+            val path = stream.key?.takeIf { it.startsWith("/") }
+                ?: "/library/streams/${stream.id}.${stream.codec?.lowercase()?.takeIf { it in TEXT_SUBTITLES } ?: "srt"}"
             StreamSubtitle(
-                url = buildUrl(session.connection.address, stream.key!!),
+                url = buildUrl(session.connection.address, path),
                 language = stream.languageCode?.takeIf { it.isNotBlank() } ?: "und",
                 name = stream.label(),
                 headers = mapOf(PlexClient.TOKEN_HEADER to session.token),
@@ -418,6 +541,24 @@ internal class PlexProvider(
     override suspend fun report(session: ServerSession, playback: ServerPlaybackSession, event: ServerPlaybackEvent) {
         val playSession = playback.playSessionId ?: return
         val play = synchronized(lock) { plays[playSession] } ?: return
+        if (event.type == ServerPlaybackEventType.TEARDOWN) {
+            // Private viewing: stop the conversion, send no timeline position.
+            synchronized(lock) { plays.remove(playSession) }
+            forget(session)
+            if (play.transcoded) {
+                runCatching {
+                    client.execute(
+                        HttpMethod.Get,
+                        session.connection.address,
+                        TRANSCODE_STOP_PATH,
+                        session.token,
+                        mapOf("session" to playSession),
+                        extraHeaders = mapOf(SESSION_HEADER to playSession),
+                    )
+                }
+            }
+            return
+        }
         val state = when {
             event.type == ServerPlaybackEventType.STOP -> "stopped"
             event.isPaused || event.type == ServerPlaybackEventType.PAUSE -> "paused"
@@ -466,7 +607,7 @@ internal class PlexProvider(
     // Requests
 
     private suspend fun item(session: ServerSession, ratingKey: String, fresh: Boolean = false): MetadataWire {
-        val key = "${session.connection.id}|$ratingKey"
+        val key = "${session.connection.id}|${session.connection.remoteUserId}|$ratingKey"
         if (!fresh) {
             synchronized(lock) { items[key] }?.takeIf { now() - it.atMs < ITEM_TTL_MS }?.let { return it.value }
         }
@@ -484,15 +625,30 @@ internal class PlexProvider(
 
     /** Every episode of a show in one call, kept briefly for the next-episode and matching lookups around a play. */
     private suspend fun allLeaves(session: ServerSession, showKey: String, fresh: Boolean = false): List<MetadataWire> {
-        val key = "${session.connection.id}|$showKey"
+        val key = "${session.connection.id}|${session.connection.remoteUserId}|$showKey"
         if (!fresh) {
             synchronized(lock) { leaves[key] }?.takeIf { now() - it.atMs < LEAVES_TTL_MS }?.let { return it.value }
         }
-        val episodes = get(
-            session,
-            "$METADATA_PATH/${pathSegment(showKey)}/allLeaves",
-            mapOf("excludeElements" to LEAVES_EXCLUDED, "excludeFields" to "tagline"),
-        ).metadata.filter { it.ratingKey.isNotBlank() }
+        // Page allLeaves: one unbounded reply for a huge show hits the
+        // response-size cap and fails details/findEpisode outright.
+        val episodes = mutableListOf<MetadataWire>()
+        val seen = mutableSetOf<String>()
+        while (episodes.size < MAX_EPISODES) {
+            val reply = get(
+                session,
+                "$METADATA_PATH/${pathSegment(showKey)}/allLeaves",
+                mapOf("excludeElements" to LEAVES_EXCLUDED, "excludeFields" to "tagline") +
+                    page(episodes.size, EPISODE_PAGE_SIZE),
+            )
+            val fresh = reply.metadata.filter { it.ratingKey.isNotBlank() && seen.add(it.ratingKey) }
+            episodes += fresh
+            val total = reply.totalSize
+            if (fresh.isEmpty() || reply.metadata.size < EPISODE_PAGE_SIZE ||
+                (total != null && episodes.size >= total)
+            ) {
+                break
+            }
+        }
         synchronized(lock) {
             if (leaves.size >= MAX_CACHED) leaves.clear()
             leaves[key] = Cached(now(), episodes)
@@ -501,7 +657,7 @@ internal class PlexProvider(
     }
 
     private fun forget(session: ServerSession) {
-        val prefix = "${session.connection.id}|"
+        val prefix = "${session.connection.id}|${session.connection.remoteUserId}|"
         synchronized(lock) {
             items.keys.removeAll { it.startsWith(prefix) }
             leaves.keys.removeAll { it.startsWith(prefix) }
@@ -515,7 +671,7 @@ internal class PlexProvider(
 
     private fun page(start: Int, size: Int): Map<String, String?> = mapOf(
         "X-Plex-Container-Start" to start.coerceAtLeast(0).toString(),
-        "X-Plex-Container-Size" to size.coerceAtLeast(1).toString(),
+        "X-Plex-Container-Size" to size.coerceIn(1, MAX_INDEX_PAGE_SIZE).toString(),
     )
 
     private fun mapper(session: ServerSession) = PlexMapper(session.connection.address, session.connection.id)
@@ -587,10 +743,37 @@ internal class PlexProvider(
         const val LEAVES_TTL_MS = 60_000L
         const val MAX_CACHED = 32
         const val TITLE_LOOKUP_LIMIT = 50
-        val TEXT_SUBTITLES = setOf("srt", "ass", "ssa", "vtt", "webvtt", "smi")
+        const val MAX_PAGE_SIZE = 200
+        const val MAX_INDEX_PAGE_SIZE = 500
+        const val MAX_SEARCH_LIBRARIES = 3
+        const val EPISODE_PAGE_SIZE = 500
+        const val MAX_EPISODES = 5_000
+        const val MAX_PLAYS = 32
+        const val CAPPED_MAX_BITRATE_KBPS = 40_000
+        val TEXT_SUBTITLES = setOf("srt", "ass", "ssa", "vtt", "webvtt", "smi", "mov_text")
         val DIRECT_CONTAINERS = setOf("mp4", "m4v", "mkv", "webm", "mov")
         val DIRECT_VIDEO_CODECS = setOf("h264", "hevc", "vp8", "vp9", "av1")
         val DIRECT_AUDIO_CODECS = setOf("aac", "mp3", "ac3", "eac3", "flac", "opus", "vorbis")
+        val DESKTOP_DIRECT_CONTAINERS = setOf(
+            "mp4", "m4v", "mkv", "webm", "mov", "avi", "ts", "m2ts", "mpegts", "wmv", "flv", "mpg", "mpeg",
+        )
+        val CAPPED_DIRECT_VIDEO_CODECS = setOf("h264", "hevc", "vp9", "vp8", "mpeg2video", "mpeg4", "vc1")
+        val DESKTOP_DIRECT_AUDIO_CODECS = setOf(
+            // Plex names DTS "dca"/"dca-ma"; without the aliases every capped
+            // DTS file needlessly converted.
+            "aac", "mp3", "ac3", "eac3", "flac", "opus", "vorbis", "dts", "dca", "dca-ma",
+            "truehd", "mlp", "pcm", "pcm_s16le", "pcm_s24le", "pcm_s16be", "pcm_s24be",
+            "wma", "alac", "ape",
+        )
+        const val PROFILE_EXTRA_CAPPED =
+            "add-transcode-target(type=videoProfile&context=streaming&protocol=hls&container=mpegts&videoCodec=h264,hevc&audioCodec=aac,ac3,eac3,mp3&replace=true)" +
+                "+add-transcode-target-audio-codec(type=videoProfile&context=streaming&protocol=hls&audioCodec=ac3,eac3)" +
+                // Aligned with canDirectPlay's capped lists, so a restart
+                // direct-streams (copies) what direct play would have taken
+                // instead of fully transcoding VC-1/WMV/DTS.
+                "+add-direct-play-profile(type=videoProfile&container=mkv,mp4,m4v,mov,ts,avi,webm,m2ts,mpegts,wmv,flv,mpg,mpeg" +
+                "&videoCodec=h264,hevc,vp9,vp8,mpeg2video,mpeg4,vc1" +
+                "&audioCodec=aac,mp3,ac3,eac3,flac,opus,vorbis,dts,dca,dca-ma,truehd,mlp,pcm,wma,alac,ape)"
         const val LEAVES_EXCLUDED = "Media,Genre,Country,Director,Writer,Role,Producer,Similar,Collection,Field,Mood,Style,Rating"
     }
 }

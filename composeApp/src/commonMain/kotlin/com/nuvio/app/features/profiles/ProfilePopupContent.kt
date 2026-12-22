@@ -56,6 +56,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.nuvio.app.core.ui.background.appGlassBackdrop
+import com.nuvio.app.core.ui.background.isGlassUiActive
+import com.nuvio.app.core.ui.background.rememberLiveBlurEnabled
 import com.nuvio.app.core.ui.nuvio
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.HazeTint
@@ -83,6 +86,11 @@ internal fun ProfilePopupContent(
 ) {
     val tokens = MaterialTheme.nuvio
     val shape = RoundedCornerShape(22.dp)
+    // Performance mode / static glass: skip live Haze, keep the frosted
+    // look via the static slice (0.45 tint, like the nav bars) below.
+    val liveBlurEnabled = rememberLiveBlurEnabled()
+    val glassActive = isGlassUiActive()
+    val liveHazeState = hazeState?.takeIf { liveBlurEnabled && !glassActive }
     val panelAlignment = if (opensBelow) Alignment.TopCenter else Alignment.BottomCenter
     val dismissPopup by rememberUpdatedState(onDismissRequest)
     var panelBounds by remember { mutableStateOf(Rect.Zero) }
@@ -108,9 +116,10 @@ internal fun ProfilePopupContent(
                     .onGloballyPositioned { panelBounds = it.boundsInParent() }
                     .shadow(12.dp, shape)
                     .clip(shape)
+                    .appGlassBackdrop(shape)
                     .then(
-                        if (hazeState != null) {
-                            Modifier.hazeEffect(hazeState) {
+                        if (liveHazeState != null) {
+                            Modifier.hazeEffect(liveHazeState) {
                                 blurRadius = 24.dp
                                 backgroundColor = Color(0xFF1C1C1E)
                                 tints = listOf(HazeTint(Color(0xFF1C1C1E).copy(alpha = 0.55f)))
@@ -118,7 +127,11 @@ internal fun ProfilePopupContent(
                                 noiseFactor = 0f
                             }
                         } else {
-                            Modifier.background(tokens.colors.background)
+                            // Glass slice is already drawn underneath; a 0.94
+                            // fill would cover it. Match nav bars (0.45).
+                            Modifier.background(
+                                Color(0xFF1C1C1E).copy(alpha = if (glassActive) 0.45f else 0.94f),
+                            )
                         },
                     )
                     .border(0.5.dp, tokens.colors.borderDefault, shape)
@@ -146,6 +159,9 @@ internal fun ProfilePopupContent(
                                 onVerified = { onPinVerified(lockedProfile) },
                                 onCancel = onPinCancelled,
                                 verifyPin = { ProfileRepository.verifyPin(lockedProfile.profileIndex, it) },
+                                onRecoverWithPassword = {
+                                    ProfileRepository.clearPinWithPassword(lockedProfile.profileIndex, it)
+                                },
                             )
                         } else {
                             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {

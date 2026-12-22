@@ -11,6 +11,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.ClipOp
@@ -42,6 +43,7 @@ internal fun JellyNavigationBar(
     iconSize: Dp = if (compactSize) 24.dp else 28.dp,
     /** Optional spatial-focus ids (one per item) used by the controller navigation engine. */
     focusIdForIndex: ((Int) -> String)? = null,
+    defaultIconColorOverride: Color? = null,
     surface: @Composable BoxScope.() -> Unit,
 ) {
     if (items.isEmpty()) return
@@ -127,7 +129,7 @@ internal fun JellyNavigationBar(
                             }
                         },
                     ) {
-                        JellyTabRow(items, labelHeight, labelFraction, motion, active = false, compactSize = compactSize, modifier = Modifier.matchParentSize(), horizontalLabels = horizontalLabels, iconSize = iconSize)
+                        JellyTabRow(items, labelHeight, labelFraction, motion, active = false, compactSize = compactSize, modifier = Modifier.matchParentSize(), horizontalLabels = horizontalLabels, iconSize = iconSize, inactiveColorOverride = defaultIconColorOverride)
                     }
                     if (selectedIndex >= 0) {
                         Box(

@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_anilist_paste_link">サインインリンクを貼り付け</string>
+    <string name="settings_anilist_paste_title">AniListへのサインインを完了</string>
+    <string name="settings_anilist_paste_description">デスクトップでは、ブラウザからNuvioに自動で戻れない場合があります。承認後、ブラウザのアドレス全体（nuvio://auth/anilistで始まり、access_tokenを含みます）をコピーしてここに貼り付けてください。アクセストークンだけを貼り付けることもできます。</string>
+    <string name="settings_anilist_paste_label">サインインリンクまたはアクセストークン</string>
+    <string name="settings_anilist_paste_action">接続</string>
+    <string name="settings_anilist_paste_invalid">AniListのサインインリンクではないようです。ブラウザで承認した後、アドレス全体をコピーしてもう一度お試しください。</string>
+</resources>

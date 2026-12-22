@@ -1,4 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="player_picture_in_picture">Nuvio is playing in Picture in Picture mode.</string>
+    <string name="settings_playback_desktop_mini_player">Mini player</string>
+    <string name="settings_playback_desktop_mini_player_description">Allow the always-on-top picture-in-picture window</string>
 </resources>

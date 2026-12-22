@@ -10,4 +10,14 @@ import kotlinx.coroutines.IO
 internal val pluginDispatcher: CoroutineDispatcher =
     Dispatchers.IO.limitedParallelism(MAX_CONCURRENT_PLUGINS)
 
-internal fun QuickJs.configurePluginRuntime() = Unit
+internal fun QuickJs.configurePluginRuntime() {
+    // Backstop only — PluginRuntime re-arms it to the remaining scrape
+    // budget before every evaluate().
+    evaluationTimeoutMillis = PLUGIN_SCRAPE_TIMEOUT_NORMAL_MS
+    memoryLimit = PLUGIN_MEMORY_LIMIT_BYTES
+}
+
+/** Interrupt pending JS jobs when the scrape deadline/cancellation fires. */
+internal fun QuickJs.interruptPluginEvaluation() {
+    runCatching { interruptEvaluation() }
+}

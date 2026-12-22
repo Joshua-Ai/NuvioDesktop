@@ -1,5 +1,9 @@
 package com.nuvio.app.features.player
 
+import com.nuvio.app.core.concurrent.PlaybackConcurrencyLimiter
+import com.nuvio.app.core.concurrent.PlaybackWorkGate
+import com.nuvio.app.core.network.isBlockedUntrustedHost
+import com.nuvio.app.core.network.untrustedUrlHost
 import com.nuvio.app.features.addons.AddonRepository
 import com.nuvio.app.features.addons.AddonResource
 import com.nuvio.app.features.addons.buildAddonResourceUrl
@@ -108,32 +112,92 @@ internal fun addonSubtitleRequests(
     }
 }
 
+private const val MAX_ADDON_SUBTITLES_PER_ADDON = 200
+private const val MAX_ADDON_SUBTITLE_URL_CHARS = 4096
+private const val MAX_CONCURRENT_SUBTITLE_REQUESTS = 4
+private const val MAX_CONCURRENT_SUBTITLE_REQUESTS_PLAYBACK = 3
+private const val MAX_CONCURRENT_SUBTITLE_REQUESTS_PERF = 2
+
+/**
+ * Subtitle fan-out cap (C12): each response is materialised + parsed, so
+ * concurrency is transient memory/CPU beside the decoder. Halved in
+ * performance mode, tightened during any playback, full width only when
+ * fetching outside the player (offline preparation).
+ */
+internal fun subtitleFanOutCap(playbackActive: Boolean, performanceMode: Boolean): Int = when {
+    performanceMode -> MAX_CONCURRENT_SUBTITLE_REQUESTS_PERF
+    playbackActive -> MAX_CONCURRENT_SUBTITLE_REQUESTS_PLAYBACK
+    else -> MAX_CONCURRENT_SUBTITLE_REQUESTS
+}
+
+/**
+ * Outcome of an addon subtitle fan-out. [failedRequests] distinguishes
+ * "addon errored/timed out" from "addon legitimately has no subtitles",
+ * which callers that persist a completeness flag (offline subtitle
+ * preparation) need: treating a discovery failure as "none exist"
+ * marked the manifest complete and was never retried.
+ */
+internal data class AddonSubtitleLoadResult(
+    val subtitles: List<AddonSubtitle>,
+    val failedRequests: Int,
+)
+
 internal suspend fun loadAddonSubtitles(
     requests: List<SubtitleAddonRequest>,
-    onLoaded: (SubtitleAddonRequest, List<AddonSubtitle>) -> Unit = { _, _ -> },
-): List<AddonSubtitle> = supervisorScope {
-    requests.map { request ->
+    // Suspending so callers can serialise the concurrent per-addon callbacks.
+    onLoaded: suspend (SubtitleAddonRequest, List<AddonSubtitle>) -> Unit = { _, _ -> },
+): List<AddonSubtitle> = loadAddonSubtitlesResult(requests, onLoaded).subtitles
+
+internal suspend fun loadAddonSubtitlesResult(
+    requests: List<SubtitleAddonRequest>,
+    onLoaded: suspend (SubtitleAddonRequest, List<AddonSubtitle>) -> Unit = { _, _ -> },
+): AddonSubtitleLoadResult = supervisorScope {
+    // Dynamic limiter, not a fixed semaphore: the cap is re-read while
+    // requests queue, so entering playback (or toggling performance mode)
+    // mid-fan-out tightens admission instead of grandfathering it.
+    val gate = PlaybackConcurrencyLimiter {
+        subtitleFanOutCap(
+            playbackActive = PlaybackWorkGate.isPlaybackActive,
+            performanceMode = PlaybackWorkGate.isPerformanceMode,
+        )
+    }
+    val perRequest = requests.map { request ->
         async {
-            val subtitles = try {
-                withTimeoutOrNull(10_000L) {
-                    parseAddonSubtitles(fetchAddonResponseText(request.url), request)
-                }.orEmpty()
-            } catch (error: Exception) {
-                if (error is CancellationException) throw error
-                emptyList()
+            gate.withPermit {
+                var failed = false
+                val subtitles = try {
+                    withTimeoutOrNull(10_000L) {
+                        parseAddonSubtitles(fetchAddonResponseText(request.url), request)
+                    } ?: run {
+                        failed = true
+                        emptyList()
+                    }
+                } catch (error: Exception) {
+                    if (error is CancellationException) throw error
+                    failed = true
+                    emptyList()
+                }
+                currentCoroutineContext().ensureActive()
+                onLoaded(request, subtitles)
+                subtitles to failed
             }
-            currentCoroutineContext().ensureActive()
-            onLoaded(request, subtitles)
-            subtitles
         }
-    }.awaitAll().flatten()
+    }.awaitAll()
+    AddonSubtitleLoadResult(
+        // The same track offered by several addons is one choice, not
+        // several identical rows (and one download, not N).
+        subtitles = perRequest.flatMap { it.first }
+            .distinctBy { it.url to it.language },
+        failedRequests = perRequest.count { it.second },
+    )
 }
 
 private suspend fun parseAddonSubtitles(response: String, request: SubtitleAddonRequest): List<AddonSubtitle> {
     val subtitles = Json.parseToJsonElement(response).jsonObject["subtitles"]?.jsonArray.orEmpty()
-    return subtitles.mapIndexedNotNull { index, element ->
+    return subtitles.take(MAX_ADDON_SUBTITLES_PER_ADDON).mapIndexedNotNull { index, element ->
         val obj = element as? JsonObject ?: return@mapIndexedNotNull null
-        val url = obj.stringValue("url") ?: return@mapIndexedNotNull null
+        val url = obj.stringValue("url")?.takeIf { isAllowedAddonSubtitleUrl(it, request.url) }
+            ?: return@mapIndexedNotNull null
         val language = listOf("lang", "language", "languageCode", "locale", "label")
             .firstNotNullOfOrNull(obj::stringValue) ?: "unknown"
         val addonProvidedId = obj.stringValue("id")
@@ -164,3 +228,18 @@ private fun AddonResource.supportsSubtitleType(type: String, videoId: String): B
 
 private fun JsonObject.stringValue(name: String): String? =
     this[name]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotBlank() }
+
+/**
+ * Subtitle URLs come from addon responses and are handed to mpv `sub-add`,
+ * so only http(s) may reach the player: `file:`/exotic schemes and
+ * private/LAN hosts are rejected, except the addon origin itself (a
+ * user-installed LAN/localhost addon may serve its own subtitles).
+ */
+private fun isAllowedAddonSubtitleUrl(url: String, requestUrl: String): Boolean {
+    if (url.length > MAX_ADDON_SUBTITLE_URL_CHARS) return false
+    val scheme = url.substringBefore("://", missingDelimiterValue = "").lowercase()
+    if (scheme != "http" && scheme != "https") return false
+    val host = untrustedUrlHost(url) ?: return false
+    if (!isBlockedUntrustedHost(host)) return true
+    return host == untrustedUrlHost(requestUrl)
+}

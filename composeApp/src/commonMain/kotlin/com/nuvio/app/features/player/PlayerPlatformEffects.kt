@@ -38,6 +38,17 @@ expect fun ManagePlayerPictureInPicture(
     videoSize: IntSize,
 )
 
+/**
+ * Whether [togglePlayerPictureInPicture] actually does something on this
+ * platform/host, i.e. whether a PiP button, settings row, or shortcut should
+ * be offered at all. Desktop Windows/macOS reparent the native surface into
+ * an always-on-top window; Linux cannot (mpv renders into the host window
+ * via `wid`, there is no container surface to move), and Android/iOS use OS
+ * PiP with no manual toggle. Offering the affordance where this is false
+ * ships a dead button.
+ */
+internal expect val manualPictureInPictureSupported: Boolean
+
 expect fun togglePlayerPictureInPicture()
 
 @Composable

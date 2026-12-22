@@ -18,4 +18,9 @@ internal actual object EpisodeShuffleStorage {
         checkNotNull(preferences).edit()
             .putString(ProfileScopedKey.of("episode_shuffle", profileId), payload).apply()
     }
+
+    actual fun remove(profileId: Int) {
+        preferences?.edit()
+            ?.remove(ProfileScopedKey.of("episode_shuffle", profileId))?.apply()
+    }
 }

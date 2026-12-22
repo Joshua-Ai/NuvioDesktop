@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="desktop_shortcut_help_title">Klavye kısayolları</string>
+    <string name="desktop_shortcut_section_anywhere">Her yerde</string>
+    <string name="desktop_shortcut_section_browsing">Gezinme</string>
+    <string name="desktop_shortcut_action_help">Klavye kısayolları (bu yardım)</string>
+    <string name="desktop_shortcut_action_back_close">Geri / paneli kapat</string>
+    <string name="desktop_shortcut_action_fullscreen">Tam ekranı aç/kapat</string>
+    <string name="desktop_shortcut_action_fullscreen_macos">Tam ekranı aç/kapat (macOS kısayolu, her işletim sisteminde çalışır)</string>
+    <string name="desktop_shortcut_action_move_focus">Odağı taşı</string>
+    <string name="desktop_shortcut_action_open_focused">Odaktaki öğeyi aç / etkinleştir</string>
+    <string name="desktop_shortcut_action_search">Ara (macOS’ta Cmd)</string>
+    <string name="desktop_shortcut_action_toggle_navigation">Gezinmeyi aç/kapat (macOS’ta Cmd)</string>
+    <string name="desktop_shortcut_action_next_previous_tab">Sonraki / önceki sekme</string>
+    <string name="desktop_shortcut_action_options_focused">Odaktaki öğe için seçenekler</string>
+    <string name="desktop_shortcut_action_play_pause">Oynat / duraklat (hız artışı için katmanda Boşluk tuşunu basılı tutun)</string>
+    <string name="desktop_shortcut_action_skip_intro_or_play_pause">İstem gösterildiğinde girişi/özeti atla, aksi hâlde oynat / duraklat</string>
+    <string name="desktop_shortcut_action_seek_skip">Yapılandırılan atlama saniyesi kadar ileri/geri sar</string>
+    <string name="desktop_shortcut_action_fine_seek">1 saniyelik hassas sarma</string>
+    <string name="desktop_shortcut_action_mute">Sesi kapat / aç</string>
+    <string name="desktop_shortcut_action_mini_player">Mini oynatıcı (resim içinde resim)</string>
+    <string name="desktop_shortcut_action_audio_tracks">Ses parçaları</string>
+    <string name="desktop_shortcut_action_next_audio_track">Sonraki ses parçası</string>
+    <string name="desktop_shortcut_action_toggle_subtitles">Altyazıları göster / gizle</string>
+    <string name="desktop_shortcut_action_subtitle_delay">Altyazı gecikmesi erken / geç (100 ms)</string>
+    <string name="desktop_shortcut_action_subtitle_opacity_toggle">Altyazı opaklığını kıs / geri yükle</string>
+    <string name="desktop_shortcut_action_subtitle_opacity_down">Altyazı opaklığını %10 azalt</string>
+    <string name="desktop_shortcut_action_live_channels">Canlı kanallar (Live TV dışındaki kaynaklar)</string>
+    <string name="desktop_shortcut_action_quality">Kalite (Live TV’de canlı kanallar)</string>
+    <string name="desktop_shortcut_action_next_previous_channel">Sonraki / önceki canlı kanal</string>
+    <string name="desktop_shortcut_action_next_episode">Sonraki bölüm</string>
+    <string name="desktop_shortcut_action_speed_step">Hız azalt / artır</string>
+    <string name="desktop_shortcut_action_speed_reset">Hızı 1x’e sıfırla</string>
+</resources>

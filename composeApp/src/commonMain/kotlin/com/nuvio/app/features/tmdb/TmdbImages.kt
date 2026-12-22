@@ -23,6 +23,51 @@ internal fun List<TmdbImage>.selectBestLocalizedImagePath(normalizedLanguage: St
     ).firstOrNull()?.filePath?.trim()
 }
 
+/**
+ * Logo selection with an original-language preference (Enhanced): when
+ * [preferOriginal] is on, a logo in the title's original language wins over
+ * the UI language; otherwise the original language is only a late fallback.
+ */
+internal fun List<TmdbImage>.selectTitleLogoPath(
+    normalizedLanguage: String,
+    originalLanguage: String?,
+    preferOriginal: Boolean,
+): String? {
+    val languageCode = normalizedLanguage.substringBefore("-").lowercase()
+    val regionCode = normalizedLanguage.substringAfter("-", "").uppercase().takeIf { it.length == 2 }
+        ?: defaultLanguageRegions[languageCode]
+    val original = originalLanguage?.substringBefore("-")?.lowercase()?.takeIf(String::isNotBlank)
+    fun rank(image: TmdbImage): Int? {
+        val iso = image.iso6391?.lowercase()
+        return when {
+            preferOriginal && original != null && iso == original -> 0
+            iso == languageCode && image.iso31661 == regionCode -> 1
+            iso == languageCode && image.iso31661 == null -> 2
+            iso == languageCode -> 3
+            iso == "en" -> 4
+            original != null && iso == original -> 5
+            iso == null -> 6
+            else -> null
+        }
+    }
+    return asSequence()
+        .filter { !it.filePath.isNullOrBlank() }
+        .mapNotNull { image -> rank(image)?.let { image to it } }
+        .minByOrNull { it.second }
+        ?.first
+        ?.filePath
+        ?.trim()
+}
+
+/** First image in [originalLanguage], or null when the preference is off. */
+internal fun originalImagePath(images: List<TmdbImage>?, originalLanguage: String?): String? {
+    originalLanguage ?: return null
+    return images.orEmpty()
+        .firstOrNull { !it.filePath.isNullOrBlank() && it.iso6391.equals(originalLanguage, ignoreCase = true) }
+        ?.filePath
+        ?.trim()
+}
+
 private val defaultLanguageRegions = mapOf(
     "pt" to "PT",
     "es" to "ES",
@@ -32,6 +77,7 @@ private val defaultLanguageRegions = mapOf(
 internal data class TmdbImagesResponse(
     val logos: List<TmdbImage> = emptyList(),
     val backdrops: List<TmdbImage> = emptyList(),
+    val posters: List<TmdbImage> = emptyList(),
 )
 
 @Serializable

@@ -5,3 +5,7 @@ import coil3.request.ImageRequest
 internal actual fun ImageRequest.Builder.applyDesktopCardPrefetchOptions(
     animated: Boolean,
 ): ImageRequest.Builder = this
+
+internal actual fun ImageRequest.Builder.applyDesktopHeroPrefetchOptions(
+    animated: Boolean,
+): ImageRequest.Builder = this

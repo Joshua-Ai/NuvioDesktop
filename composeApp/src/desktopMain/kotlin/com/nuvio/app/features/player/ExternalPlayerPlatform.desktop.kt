@@ -97,6 +97,7 @@ internal class InstalledPlayer(
             "vlc" -> setOf("user-agent", "referer", "referrer")
             else -> emptySet()
         },
+        supportsArbitraryHeaders = protocol == "mpv" || protocol == "iina",
     )
 
     fun command(request: ExternalPlayerPlaybackRequest): List<String>? {
@@ -115,7 +116,14 @@ internal class InstalledPlayer(
                 listOf(executable.absolutePath) + arguments + media
             }
         }
-        val headers = sanitizePlaybackHeaders(request.sourceHeaders).mapKeys { it.key.lowercase() }
+        val sanitizedHeaders = sanitizePlaybackHeaders(request.sourceHeaders)
+        val headers = sanitizedHeaders.mapKeys { it.key.lowercase() }
+        // Everything beyond the dedicated UA/Referer options is forwarded
+        // verbatim (Authorization, Cookie, X-*, Origin, ...). acceptsHeaders
+        // has already validated names/values for this player.
+        val extraHeaders = sanitizedHeaders.filterKeys { key ->
+            key.lowercase() !in setOf("user-agent", "referer", "referrer")
+        }
         val userAgent = DesktopPlaybackUserAgent.userAgent(headers)
         val referrer = headers["referer"] ?: headers["referrer"]
         val isIina = protocol == "iina"
@@ -139,13 +147,23 @@ internal class InstalledPlayer(
                 if (userAgent != null) add("${prefix}user-agent=$userAgent")
                 if (referrer != null) add("${prefix}referrer=$referrer")
                 if (isIina) {
-                    headers["origin"]?.let { add("--mpv-http-header-fields=Origin: $it") }
+                    if (extraHeaders.isNotEmpty()) {
+                        // One combined list arg (values are comma-free by
+                        // acceptsHeaders validation), matching the existing
+                        // Origin forwarding mechanism.
+                        add(
+                            "--mpv-http-header-fields=" +
+                                extraHeaders.entries.joinToString(",") { "${it.key}: ${it.value}" },
+                        )
+                    }
                     if (subtitles.isNotEmpty()) {
                         val paths = subtitles.joinToString(":") { it.replace(":", "\\:") }
                         add("--mpv-sub-files=$paths")
                     }
                 } else {
-                    headers["origin"]?.let { add("--http-header-fields-append=Origin: $it") }
+                    extraHeaders.forEach { (name, value) ->
+                        add("--http-header-fields-append=$name: $value")
+                    }
                     subtitles.forEach { add("--sub-file=$it") }
                 }
             } else {

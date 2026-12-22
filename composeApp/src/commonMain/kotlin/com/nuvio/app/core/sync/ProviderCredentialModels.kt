@@ -42,7 +42,12 @@ internal data class ProviderCredentialSnapshot(
         val remoteByProvider = rows.associateBy { it.provider.lowercase() }
         return copy(
             values = values.map { local ->
-                val remote = remoteByProvider[local.provider.lowercase()] ?: return@map local.copy(value = "")
+                // Absent row != deleted: an explicit clear syncs as a row
+                // with a blank value (tombstone). Treating absence as a
+                // clear erased keys entered before sign-in / never pushed
+                // on the first pull. Preserve local; the caller pushes it
+                // up as a migration.
+                val remote = remoteByProvider[local.provider.lowercase()] ?: return@map local
                 val element = remote.credentialJson[local.field] as? JsonPrimitive
                     ?: error("Invalid credential payload for ${local.provider}")
                 val value = element.contentOrNull

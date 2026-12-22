@@ -38,6 +38,12 @@ object SearchHistoryRepository {
         if (_enabled.value == enabled) return
         _enabled.value = enabled
         SearchHistoryStorage.saveEnabled(enabled)
+        if (!enabled) {
+            // Disabling recent searches deletes them; re-enabling must not
+            // resurrect a list the user turned off.
+            recentSearches = emptyList()
+            persist()
+        }
         publish()
     }
 
@@ -61,7 +67,7 @@ object SearchHistoryRepository {
 
     fun removeSearch(query: String) {
         ensureLoaded()
-        val updatedSearches = recentSearches.filterNot { it == query }
+        val updatedSearches = recentSearches.filterNot { it.equals(query, ignoreCase = true) }
         if (updatedSearches == recentSearches) return
 
         recentSearches = updatedSearches
@@ -81,7 +87,7 @@ object SearchHistoryRepository {
             }.getOrDefault(emptyList())
                 .map { it.trim() }
                 .filter { it.length >= 2 }
-                .distinct()
+                .distinctBy { it.lowercase() }
                 .take(MAX_RECENT_SEARCHES)
         }
         publish()
@@ -104,7 +110,7 @@ internal fun applySearchHistoryEntry(
     buildList {
         add(query)
         current.forEach { existing ->
-            if (existing != query && size < limit) {
+            if (!existing.equals(query, ignoreCase = true) && size < limit) {
                 add(existing)
             }
         }

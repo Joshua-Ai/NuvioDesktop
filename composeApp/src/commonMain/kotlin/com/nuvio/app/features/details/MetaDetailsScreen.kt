@@ -45,6 +45,7 @@ import androidx.compose.material.icons.filled.CheckCircleOutline
 import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PlaylistAddCheckCircle
+import androidx.compose.material.icons.filled.Replay
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -64,6 +65,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
@@ -78,6 +80,7 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.font.FontWeight
@@ -88,7 +91,6 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.nuvio.app.core.ui.NuvioAsyncImage as AsyncImage
-import co.touchlab.kermit.Logger
 import com.nuvio.app.core.build.AppFeaturePolicy
 import com.nuvio.app.core.build.TrailerPlaybackMode
 import com.nuvio.app.core.format.formatReleaseDateForDisplay
@@ -102,6 +104,7 @@ import com.nuvio.app.core.ui.NuvioBackButton
 import com.nuvio.app.core.ui.NuvioDesktopVerticalScrollbar
 import com.nuvio.app.core.ui.LocalVerticalBarPadding
 import com.nuvio.app.core.ui.verticalBarWidth
+import com.nuvio.app.core.ui.withDuplicateSafeLazyKeys
 import com.nuvio.app.core.ui.NuvioCardDepthSurface
 import com.nuvio.app.core.ui.NuvioPosterZoomActionOverlay
 import com.nuvio.app.core.ui.NuvioToastController
@@ -118,9 +121,14 @@ import com.nuvio.app.core.ui.nuvioSafeBottomPadding
 import com.nuvio.app.core.ui.rememberArtworkBackdrop
 import com.nuvio.app.core.ui.heroStretchOverscroll
 import com.nuvio.app.core.ui.rememberHeroStretchState
+import com.nuvio.app.core.ui.background.rememberLiveBlurEnabled
 import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.rememberHazeState
+import com.nuvio.app.features.details.components.BatchDownloadDialog
 import com.nuvio.app.features.details.components.DetailActions
+import com.nuvio.app.features.downloads.BatchDownloadCoordinator
+import com.nuvio.app.features.downloads.BatchQueueResult
+import com.nuvio.app.features.downloads.DownloadsSettingsRepository
 import com.nuvio.app.features.details.components.CommentDetailSheet
 import com.nuvio.app.features.details.components.DetailAdditionalInfoSection
 import com.nuvio.app.features.details.components.DetailCastSection
@@ -136,6 +144,14 @@ import com.nuvio.app.features.details.components.DesktopDetailBackdrop
 import com.nuvio.app.features.details.components.DesktopDetailHero
 import com.nuvio.app.features.details.components.DetailSeriesListEpisode
 import com.nuvio.app.features.details.components.DetailSeriesListHeader
+import com.nuvio.app.features.details.components.EpisodeNavigatorBar
+import com.nuvio.app.features.details.components.EpisodeNavigatorEmptyState
+import com.nuvio.app.features.details.components.EpisodeNavigatorSheets
+import com.nuvio.app.features.details.components.EpisodeNavigatorState
+import com.nuvio.app.features.details.components.flashHighlight
+import com.nuvio.app.features.details.components.isEpisodeWatchedForNavigator
+import com.nuvio.app.features.details.components.navigatorKey
+import com.nuvio.app.features.details.components.rememberEpisodeNavigatorState
 import com.nuvio.app.features.details.components.DetailTrailersSection
 import com.nuvio.app.features.details.components.EpisodeWatchedActionSheet
 import com.nuvio.app.features.details.components.RatingSheet
@@ -149,16 +165,30 @@ import com.nuvio.app.features.details.components.TabletDetailHero
 import com.nuvio.app.features.details.components.TrailerPlayerPopup
 import com.nuvio.app.features.home.MetaPreview
 import com.nuvio.app.features.mdblist.MdbListSettingsRepository
+import com.nuvio.app.features.omdb.EpisodeRatingMapSection
+import com.nuvio.app.features.omdb.episodeRatingsByVideoId
+import com.nuvio.app.features.omdb.fetchEpisodeRatingsWithOmdb
 import com.nuvio.app.features.library.LibraryRepository
 import com.nuvio.app.features.library.PendingTrackingMembershipRemoval
 import com.nuvio.app.features.library.TrackingMembershipRemovalConfirmationHost
 import com.nuvio.app.features.library.executeTrackingMembershipOperation
 import com.nuvio.app.features.library.showTrackingMembershipRewriteFeedback
 import com.nuvio.app.features.library.toLibraryItem
+import com.nuvio.app.features.library.toggleLibraryWithFeedback
 import com.nuvio.app.features.player.PlayerSettingsRepository
+import com.nuvio.app.features.settings.PerformanceSettingsRepository
+import com.nuvio.app.features.ratings.UserRatingSheet
+import com.nuvio.app.features.ratings.UserRatingSheetRequest
+import com.nuvio.app.features.ratings.episodeUserRatingTarget
+import com.nuvio.app.features.ratings.rememberCanRate
+import com.nuvio.app.features.ratings.rememberUserRating
+import com.nuvio.app.features.ratings.seasonUserRatingTarget
+import com.nuvio.app.features.ratings.userRatingTarget
+import com.nuvio.app.features.tracking.TrackingRatingScope
 import com.nuvio.app.features.shuffle.EpisodeShuffleRepository
 import com.nuvio.app.features.shuffle.EpisodeShuffleSheet
 import com.nuvio.app.features.shuffle.ShuffleSurface
+import com.nuvio.app.features.shuffle.hasShuffleableEpisodes
 import com.nuvio.app.features.shuffle.rememberShuffleSave
 import com.nuvio.app.features.shuffle.shufflePrimaryAction
 import com.nuvio.app.features.profiles.ProfileRepository
@@ -184,7 +214,6 @@ import com.nuvio.app.features.watched.WatchedRepository
 import com.nuvio.app.features.watched.previousReleasedEpisodesBefore
 import com.nuvio.app.features.watched.releasedPlayableEpisodes
 import com.nuvio.app.features.watched.releasedEpisodesForSeason
-import com.nuvio.app.features.watched.watchedItemKey
 import com.nuvio.app.features.watchprogress.CurrentDateProvider
 import com.nuvio.app.features.watchprogress.WatchProgressEntry
 import com.nuvio.app.features.watchprogress.WatchProgressClock
@@ -194,18 +223,31 @@ import com.nuvio.app.features.watchprogress.ContinueWatchingPreferencesRepositor
 import com.nuvio.app.features.watching.application.WatchingActions
 import com.nuvio.app.features.watching.application.WatchingState
 import com.nuvio.app.isDesktop
+import coil3.PlatformContext
+import coil3.SingletonImageLoader
+import coil3.compose.LocalPlatformContext
+import coil3.compose.asPainter
+import coil3.request.ImageRequest
+import coil3.request.SuccessResult
+import com.kmpalette.DominantColorState
 import com.kmpalette.rememberDominantColorState
 import com.kmpalette.extensions.painter.rememberPainterDominantColorState
+import com.nuvio.app.core.concurrent.PlaybackWorkGate
+import com.nuvio.app.features.details.components.loadedBackdropImageBitmap
 import com.nuvio.app.core.ui.platformPhysicalTopInset
 import com.nuvio.app.navigation.DetailEpisodeFocus
 import com.nuvio.app.navigation.LocalUseNativeNavigation
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import nuvio.composeapp.generated.resources.*
 import org.jetbrains.compose.resources.getString
 import org.jetbrains.compose.resources.stringResource
 
-private val watchedMarkerDiagnosticLog = Logger.withTag("WatchedMarkerDiag")
 private const val DetailScrolledBackgroundDefaultMaxAlpha = 0.86f
 private const val DetailScrolledBackgroundFadeHeroFraction = 0.75f
 
@@ -231,7 +273,9 @@ fun MetaDetailsScreen(
     onBack: () -> Unit,
     onPlay: ((type: String, videoId: String, parentMetaId: String, parentMetaType: String, title: String, logo: String?, poster: String?, background: String?, seasonNumber: Int?, episodeNumber: Int?, episodeTitle: String?, episodeThumbnail: String?, pauseDescription: String?, resumePositionMs: Long?) -> Unit)? = null,
     onPlayManually: ((type: String, videoId: String, parentMetaId: String, parentMetaType: String, title: String, logo: String?, poster: String?, background: String?, seasonNumber: Int?, episodeNumber: Int?, episodeTitle: String?, episodeThumbnail: String?, pauseDescription: String?, resumePositionMs: Long?) -> Unit)? = null,
+    onPlayExternally: ((type: String, videoId: String, parentMetaId: String, parentMetaType: String, title: String, logo: String?, poster: String?, background: String?, seasonNumber: Int?, episodeNumber: Int?, episodeTitle: String?, episodeThumbnail: String?, pauseDescription: String?, resumePositionMs: Long?) -> Unit)? = null,
     onOpenMeta: ((MetaPreview) -> Unit)? = null,
+    onOpenMoreLikeThis: ((MetaDetails) -> Unit)? = null,
     onCastClick: ((MetaPerson, String?) -> Unit)? = null,
     onCompanyClick: ((MetaCompany, String) -> Unit)? = null,
     sharedTransitionScope: SharedTransitionScope? = null,
@@ -301,6 +345,7 @@ fun MetaDetailsScreen(
     var selectedEpisodeForActions by remember(type, id) { mutableStateOf<MetaVideo?>(null) }
     var selectedEpisodeZoomAnchor by remember(type, id) { mutableStateOf<PosterZoomAnchor?>(null) }
     var episodeToRate by remember(type, id) { mutableStateOf<MetaVideo?>(null) }
+    var userRatingSheetRequest by remember(type, id) { mutableStateOf<UserRatingSheetRequest?>(null) }
     val episodeOverlayHazeState = rememberHazeState()
     var selectedSeasonForActions by remember(type, id) { mutableStateOf<Int?>(null) }
     val commentsEnabled by remember {
@@ -327,57 +372,65 @@ fun MetaDetailsScreen(
     var episodeImdbRatings by remember(type, id) { mutableStateOf<Map<Pair<Int, Int>, Double>>(emptyMap()) }
     var deferredMetaWorkAllowed by remember(type, id) { mutableStateOf(false) }
 
-    LaunchedEffect(
-        displayedMeta?.id,
-        displayedMeta?.type,
-        displayedMeta?.name,
-        displayedMeta?.videos,
-        watchedUiState.items,
-        watchedUiState.isLoaded,
-        watchedUiState.hasLoadedRemoteItems,
-        fullyWatchedSeriesKeys,
-        watchProgressUiState.entries,
-        trackingSettingsUiState.watchProgressSource,
-    ) {
-        val meta = displayedMeta ?: return@LaunchedEffect
-        val posterKey = watchedItemKey(meta.type, meta.id)
-        val expectedEpisodeKeys = meta.videos.map { episode ->
-            watchedItemKey(meta.type, meta.id, episode.season, episode.episode)
+    // Rewatch run coverage for episode markers / action sheet (C2 wiring).
+    val rewatchedEpisodes = rememberRewatchedEpisodes(displayedMeta?.id ?: id)
+    val rewatchPendingVideoIds by EpisodeRewatchActions.pendingVideoIds.collectAsStateWithLifecycle()
+
+    // Comments loading (C6): one guarded path for initial load, retry,
+    // load-more and comment-sheet prefetch. The title holder + job survive
+    // a title switch (not keyed by type/id) so a stale fetch can be
+    // cancelled and its result dropped instead of landing on the new title.
+    val commentsTitleHolder = remember { mutableStateOf(type to id) }
+    var commentsLoadJob by remember { mutableStateOf<Job?>(null) }
+    LaunchedEffect(type, id) {
+        commentsTitleHolder.value = type to id
+        commentsLoadJob?.cancel()
+        commentsLoadJob = null
+    }
+
+    suspend fun loadCommentsPage(meta: MetaDetails, page: Int, append: Boolean, forceRefresh: Boolean = false) {
+        if (append) {
+            if (isCommentsLoadingMore || commentsCurrentPage >= commentsPageCount) return
+            isCommentsLoadingMore = true
+        } else {
+            if (isCommentsLoading) return
+            isCommentsLoading = true
+            commentsError = null
         }
-        val matchedEpisodeKeys = expectedEpisodeKeys.filter(watchedUiState.watchedKeys::contains)
-        val completedProgressMatches = meta.videos.count { episode ->
-            val videoId = buildPlaybackVideoId(
-                parentMetaId = meta.id,
-                seasonNumber = episode.season,
-                episodeNumber = episode.episode,
-                fallbackVideoId = episode.id,
+        val titleKey = type to id
+        try {
+            val result = TraktCommentsRepository.getCommentsPage(meta, page = page, forceRefresh = forceRefresh)
+            if (commentsTitleHolder.value != titleKey) return
+            comments = if (append) {
+                val existingIds = comments.map { it.id }.toSet()
+                comments + result.items.filter { it.id !in existingIds }
+            } else {
+                result.items
+            }
+            commentsCurrentPage = result.currentPage
+            commentsPageCount = result.pageCount
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // Localised message only; raw provider errors stay out of the UI.
+            if (!append && commentsTitleHolder.value == titleKey) {
+                commentsError = getString(Res.string.details_comments_load_failed)
+            }
+        } finally {
+            if (append) isCommentsLoadingMore = false else isCommentsLoading = false
+        }
+    }
+
+    fun launchCommentsLoad(meta: MetaDetails, append: Boolean) {
+        if (append && isCommentsLoadingMore) return
+        if (!append) commentsLoadJob?.cancel()
+        commentsLoadJob = detailsScope.launch {
+            loadCommentsPage(
+                meta = meta,
+                page = if (append) commentsCurrentPage + 1 else 1,
+                append = append,
+                forceRefresh = !append,
             )
-            progressByVideoId[videoId]?.isEffectivelyCompleted == true
-        }
-        val directItemKeys = watchedUiState.items
-            .asSequence()
-            .filter { item -> item.id == meta.id }
-            .take(10)
-            .joinToString(separator = ",") { item ->
-                watchedItemKey(item.type, item.id, item.season, item.episode)
-            }
-        val titleCandidateKeys = watchedUiState.items
-            .asSequence()
-            .filter { item -> item.name.equals(meta.name, ignoreCase = true) }
-            .take(10)
-            .joinToString(separator = ",") { item ->
-                watchedItemKey(item.type, item.id, item.season, item.episode)
-            }
-        watchedMarkerDiagnosticLog.i {
-            "marker state requestedSource=${trackingSettingsUiState.watchProgressSource} " +
-                "content=${meta.type}:${meta.id} repositoryLoaded=${watchedUiState.isLoaded} " +
-                "remoteLoaded=${watchedUiState.hasLoadedRemoteItems} repositoryItems=${watchedUiState.items.size} " +
-                "posterKey=$posterKey posterInWatched=${posterKey in watchedUiState.watchedKeys} " +
-                "posterInFullyWatched=${posterKey in fullyWatchedSeriesKeys} videos=${meta.videos.size} " +
-                "episodeMarkerMatches=${matchedEpisodeKeys.size} completedProgressMatches=$completedProgressMatches " +
-                "directItemKeys=[$directItemKeys] titleCandidateKeys=[$titleCandidateKeys] " +
-                "expectedEpisodeKeys=[${expectedEpisodeKeys.take(10).joinToString(",")}] " +
-                "repositoryKeySample=[${watchedUiState.watchedKeys.take(10).joinToString(",")}]"
         }
     }
 
@@ -396,6 +449,7 @@ fun MetaDetailsScreen(
 
     LaunchedEffect(displayedMeta?.id, shouldShowComments, deferredMetaWorkAllowed) {
         if (displayedMeta == null || !shouldShowComments) {
+            commentsLoadJob?.cancel()
             comments = emptyList()
             commentsCurrentPage = 0
             commentsPageCount = 0
@@ -403,17 +457,7 @@ fun MetaDetailsScreen(
             return@LaunchedEffect
         }
         if (!deferredMetaWorkAllowed) return@LaunchedEffect
-        isCommentsLoading = true
-        commentsError = null
-        try {
-            val result = TraktCommentsRepository.getCommentsPage(displayedMeta, page = 1)
-            comments = result.items
-            commentsCurrentPage = result.currentPage
-            commentsPageCount = result.pageCount
-        } catch (e: Exception) {
-            commentsError = e.message ?: getString(Res.string.details_comments_load_failed)
-        }
-        isCommentsLoading = false
+        loadCommentsPage(displayedMeta, page = 1, append = false)
     }
 
     LaunchedEffect(
@@ -421,8 +465,13 @@ fun MetaDetailsScreen(
         displayedMeta?.videos,
         deferredMetaWorkAllowed,
         metaScreenSettingsUiState.episodeRatingsVisibility,
+        metaScreenSettingsUiState.useEpisodeRatings,
     ) {
-        if (!metaScreenSettingsUiState.episodeRatingsVisibility.showRatings) {
+        // The episode-ratings toggle gates BOTH sources: off = no fetch at
+        // all (previously it gated nothing that actually ran).
+        if (!metaScreenSettingsUiState.episodeRatingsVisibility.showRatings ||
+            !metaScreenSettingsUiState.useEpisodeRatings
+        ) {
             episodeImdbRatings = emptyMap()
             return@LaunchedEffect
         }
@@ -439,16 +488,17 @@ fun MetaDetailsScreen(
             ?: TmdbService.ensureTmdbId(metaForRatings.id, metaForRatings.type, fallbackImdbId = metaForRatings.imdbId)?.toIntOrNull()
             ?: TmdbService.ensureTmdbId(id, type, fallbackImdbId = metaForRatings.imdbId)?.toIntOrNull()
 
-        if (imdbId == null && tmdbId == null) {
-            episodeImdbRatings = emptyMap()
-            return@LaunchedEffect
+        // OMDb (personal key) wins per episode; SeriesGraph fills gaps.
+        // No early return on missing imdb/tmdb ids: OMDb can still resolve
+        // via per-video/anime mappings, and the fallback returns empty
+        // without caching when it has no TMDB id to fetch by.
+        episodeImdbRatings = fetchEpisodeRatingsWithOmdb(metaForRatings, id) {
+            ImdbEpisodeRatingsRepository.getEpisodeRatings(
+                imdbId = imdbId,
+                tmdbId = tmdbId,
+                addonEpisodes = metaForRatings.videos.map { AddonEpisodeAirDate(it.season, it.episode, it.released) },
+            )
         }
-
-        episodeImdbRatings = ImdbEpisodeRatingsRepository.getEpisodeRatings(
-            imdbId = imdbId,
-            tmdbId = tmdbId,
-            addonEpisodes = metaForRatings.videos.map { AddonEpisodeAirDate(it.season, it.episode, it.released) },
-        )
     }
 
     LaunchedEffect(type, id, displayedMeta, uiState.isLoading, autoLoadAttempted) {
@@ -502,11 +552,12 @@ fun MetaDetailsScreen(
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background),
     ) {
+        val episodeOverlayLiveBlur = rememberLiveBlurEnabled()
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .then(
-                    if (selectedEpisodeZoomAnchor != null) {
+                    if (episodeOverlayLiveBlur && selectedEpisodeZoomAnchor != null) {
                         Modifier.hazeSource(state = episodeOverlayHazeState)
                     } else {
                         Modifier
@@ -603,37 +654,12 @@ fun MetaDetailsScreen(
                     {
                         val item = meta.toLibraryItem(savedAtEpochMs = 0L)
                         detailsScope.launch {
-                            val toggleMembership: suspend (Set<TrackingProviderId>) ->
-                                TrackingMembershipApplyResult = { confirmedProviders ->
-                                LibraryRepository.toggleSaved(
-                                    item = item,
-                                    confirmedRemovalProviders = confirmedProviders,
-                                )
-                            }
-                            executeTrackingMembershipOperation(
-                                operation = { toggleMembership(emptySet()) },
-                                onSuccess = { result ->
-                                    if (result.requiresRemovalConfirmation) {
-                                        pendingTrackingRemoval = PendingTrackingMembershipRemoval(
-                                            itemTitle = item.name,
-                                            confirmations = result.requiredRemovalConfirmations,
-                                            retry = toggleMembership,
-                                            onApplied = ::showTrackingMembershipRewriteFeedback,
-                                            onFailure = { error ->
-                                                NuvioToastController.show(
-                                                    error.message ?: trackingListsUpdateFailedMessage,
-                                                )
-                                            },
-                                        )
-                                    } else {
-                                        showTrackingMembershipRewriteFeedback(result)
-                                    }
-                                },
-                                onFailure = { error ->
-                                    NuvioToastController.show(
-                                        error.message ?: trackingListsUpdateFailedMessage,
-                                    )
-                                },
+                            // Shared helper: Added/Removed/Added-to-<status>
+                            // toasts (previously only rewrite feedback fired).
+                            toggleLibraryWithFeedback(
+                                item = item,
+                                failureMessage = trackingListsUpdateFailedMessage,
+                                onRemovalConfirmation = { pendingTrackingRemoval = it },
                             )
                         }
                         Unit
@@ -672,8 +698,12 @@ fun MetaDetailsScreen(
                     ?.takeUnless { it.isCompleted }
                 val cwPrefs by ContinueWatchingPreferencesRepository.uiState.collectAsStateWithLifecycle()
                 val shuffleSettings = shuffleProfile.settings(meta.id, meta.type)
-                val hasShuffleEpisodes = remember(meta.videos) {
-                    meta.videos.any { (it.season ?: 0) > 0 && (it.episode ?: 0) > 0 }
+                // Gate on episodes the picker can actually pick (released,
+                // non-special), not any numbered video: a show with only
+                // upcoming episodes otherwise offers Shuffle into an
+                // empty sheet. Date-keyed: release eligibility rolls over.
+                val hasShuffleEpisodes = remember(meta.videos, todayIsoDate) {
+                    hasShuffleableEpisodes(meta.videos, todayIsoDate)
                 }
                 val showShuffleButton = shuffleProfile.available &&
                     meta.type.lowercase() in setOf("series", "tv", "show", "tvshow") &&
@@ -752,6 +782,7 @@ fun MetaDetailsScreen(
                 var selectedEpisodeListSeason by rememberSaveable(meta.id) {
                     mutableStateOf<Int?>(null)
                 }
+                val episodeNavigator = rememberEpisodeNavigatorState(meta.id)
                 val defaultEpisodeListSeason = (focusedSeason ?: seriesAction?.seasonNumber)
                     ?.takeIf { it in episodeListGroupedEpisodes }
                     ?: episodeListSeasons.firstOrNull()
@@ -767,7 +798,9 @@ fun MetaDetailsScreen(
                         meta.runtime != null ||
                         meta.ageRating != null ||
                         meta.country != null ||
-                        meta.language != null
+                        meta.language != null ||
+                        (meta.budget ?: 0L) > 0L ||
+                        (meta.revenue ?: 0L) > 0L
                 }
                 val hasCollectionSection = remember(meta) {
                     meta.collectionName != null && meta.collectionItems.isNotEmpty()
@@ -799,12 +832,38 @@ fun MetaDetailsScreen(
                 var heroTrailerPlaybackSource by remember(meta.id, heroTrailerCandidate?.id) { mutableStateOf<TrailerPlaybackSource?>(null) }
                 var heroTrailerReady by remember(meta.id, heroTrailerCandidate?.id) { mutableStateOf(false) }
                 var heroTrailerFinished by remember(meta.id, heroTrailerCandidate?.id) { mutableStateOf(false) }
-                val heroTrailerMuted by HeroTrailerAudioState.muted.collectAsStateWithLifecycle()
+                val heroTrailerMuted by HeroTrailerAudioState
+                    .muted(HeroTrailerSurface.Details)
+                    .collectAsStateWithLifecycle()
+                val heroTrailerStartUnmuted = metaScreenSettingsUiState.heroTrailerStartUnmuted
+                LaunchedEffect(heroTrailerStartUnmuted) {
+                    HeroTrailerAudioState.applyStartMuted(
+                        HeroTrailerSurface.Details,
+                        !heroTrailerStartUnmuted,
+                    )
+                }
+                val heroTrailerStartDelaySeconds = metaScreenSettingsUiState.heroTrailerStartDelaySeconds
+                // The hero trailer is ambient autoplay, so performance mode
+                // caps it at 720p hardware-decodable like the home hero
+                // (uncapped selection can pick AV1/60 fps/4K for software
+                // decode). The deliberately opened trailer popup below
+                // stays uncapped. Toggling perf mode re-resolves.
+                val performanceModeEnabled by remember {
+                    PerformanceSettingsRepository.ensureLoaded()
+                    PerformanceSettingsRepository.effectiveEnabled
+                }.collectAsStateWithLifecycle()
+                val heroTrailerMaxHeight = if (performanceModeEnabled) {
+                    PerformanceSettingsRepository.heroTrailerMaxHeight
+                } else {
+                    null
+                }
                 LaunchedEffect(
                     heroTrailerPlaybackEnabled,
                     heroTrailerCandidate?.id,
                     heroTrailerCandidate?.key,
                     deferredMetaWorkAllowed,
+                    heroTrailerStartDelaySeconds,
+                    performanceModeEnabled,
                 ) {
                     heroTrailerPlaybackSource = null
                     heroTrailerReady = false
@@ -812,15 +871,26 @@ fun MetaDetailsScreen(
                     if (!deferredMetaWorkAllowed || !heroTrailerPlaybackEnabled || heroTrailerCandidate == null) {
                         return@LaunchedEffect
                     }
-                    val resolvedSource = heroTrailerCandidate.url?.let { url ->
-                        TrailerPlaybackSource(videoUrl = url)
-                    } ?: runCatching {
-                        TrailerPlaybackResolver.resolveFromYouTubeUrl(heroTrailerCandidate.youtubePlaybackUrl())
-                    }.getOrNull()
-                    if (resolvedSource == null) {
+                    // Resolve in parallel with the start delay so playback can
+                    // begin as soon as the delay elapses. Default 0 = instant.
+                    val resolvedSource = async {
+                        heroTrailerCandidate.url?.let { url ->
+                            TrailerPlaybackSource(videoUrl = url)
+                        } ?: runCatching {
+                            TrailerPlaybackResolver.resolveFromYouTubeUrl(
+                                heroTrailerCandidate.youtubePlaybackUrl(),
+                                maxHeight = heroTrailerMaxHeight,
+                            )
+                        }.getOrNull()
+                    }
+                    if (heroTrailerStartDelaySeconds > 0) {
+                        delay(heroTrailerStartDelaySeconds.toLong() * 1000L)
+                    }
+                    val source = resolvedSource.await()
+                    if (source == null) {
                         heroTrailerFinished = true
                     } else {
-                        heroTrailerPlaybackSource = resolvedSource
+                        heroTrailerPlaybackSource = source
                     }
                 }
                 val onBackFromDetails: () -> Unit = {
@@ -891,95 +961,126 @@ fun MetaDetailsScreen(
                         else -> playText
                     }
                 }
+                val primaryResumePositionMs = when {
+                    (meta.type == "series" || hasEpisodes) && seriesAction != null -> seriesAction.resumePositionMs
+                    else -> movieProgress?.lastPositionMs
+                }
+                // Shared by Play / manual stream selection / external player /
+                // start-from-beginning so every action targets the same video.
+                fun runPlayAction(
+                    handler: (String, String, String, String, String, String?, String?, String?, Int?, Int?, String?, String?, String?, Long?) -> Unit,
+                    resumePositionMs: Long?,
+                ) {
+                    // Before-playback trim (Enhanced parity): shed other
+                    // titles' cached metadata before the player/streams
+                    // work starts; the on-screen title is retained. The
+                    // full AppMemoryRelief.beforePlayback() image trim
+                    // belongs at player entry (outside details).
+                    MetaDetailsRepository.trimCachedMetadata()
+                    if ((meta.type == "series" || hasEpisodes) && seriesAction != null) {
+                        handler(
+                            meta.type,
+                            seriesStreamVideoId ?: seriesAction.videoId,
+                            meta.id,
+                            meta.type,
+                            meta.name,
+                            meta.logo,
+                            meta.poster,
+                            meta.background,
+                            seriesAction.seasonNumber,
+                            seriesAction.episodeNumber,
+                            seriesAction.episodeTitle,
+                            seriesAction.episodeThumbnail,
+                            seriesPauseDescription,
+                            resumePositionMs,
+                        )
+                    } else {
+                        handler(
+                            meta.type,
+                            meta.id,
+                            meta.id,
+                            meta.type,
+                            meta.name,
+                            meta.logo,
+                            meta.poster,
+                            meta.background,
+                            null,
+                            null,
+                            null,
+                            null,
+                            meta.description,
+                            resumePositionMs,
+                        )
+                    }
+                }
                 val onPrimaryPlayClick: () -> Unit = {
-                    when {
-                        shufflePoolEmpty -> showShuffle = true
-                        (meta.type == "series" || hasEpisodes) && seriesAction != null -> {
-                            onPlay?.invoke(
-                                meta.type,
-                                seriesStreamVideoId ?: seriesAction.videoId,
-                                meta.id,
-                                meta.type,
-                                meta.name,
-                                meta.logo,
-                                meta.poster,
-                                meta.background,
-                                seriesAction.seasonNumber,
-                                seriesAction.episodeNumber,
-                                seriesAction.episodeTitle,
-                                seriesAction.episodeThumbnail,
-                                seriesPauseDescription,
-                                seriesAction.resumePositionMs,
-                            )
-                        }
-
-                        else -> {
-                            onPlay?.invoke(
-                                meta.type,
-                                meta.id,
-                                meta.id,
-                                meta.type,
-                                meta.name,
-                                meta.logo,
-                                meta.poster,
-                                meta.background,
-                                null,
-                                null,
-                                null,
-                                null,
-                                meta.description,
-                                movieProgress?.lastPositionMs,
-                            )
-                        }
+                    if (shufflePoolEmpty) {
+                        showShuffle = true
+                    } else {
+                        onPlay?.let { handler -> runPlayAction(handler, primaryResumePositionMs) }
                     }
                 }
                 val manualPlayHandler = onPlayManually
                 val showManualPlayOption = manualPlayHandler != null && StreamAutoPlayPolicy.isEffectivelyEnabled(playerSettingsUiState)
                 val onPrimaryPlayLongClick: (() -> Unit)? = manualPlayHandler
                     ?.takeIf { !shufflePoolEmpty && showManualPlayOption && playbackAvailability.canStream(meta.type, primaryVideoId) }
-                    ?.let { manualPlay ->
-                        {
-                            when {
-                                (meta.type == "series" || hasEpisodes) && seriesAction != null -> {
-                                    manualPlay(
-                                        meta.type,
-                                        seriesStreamVideoId ?: seriesAction.videoId,
-                                        meta.id,
-                                        meta.type,
-                                        meta.name,
-                                        meta.logo,
-                                        meta.poster,
-                                        meta.background,
-                                        seriesAction.seasonNumber,
-                                        seriesAction.episodeNumber,
-                                        seriesAction.episodeTitle,
-                                        seriesAction.episodeThumbnail,
-                                        seriesPauseDescription,
-                                        seriesAction.resumePositionMs,
-                                    )
-                                }
-
-                                else -> {
-                                    manualPlay(
-                                        meta.type,
-                                        meta.id,
-                                        meta.id,
-                                        meta.type,
-                                        meta.name,
-                                        meta.logo,
-                                        meta.poster,
-                                        meta.background,
-                                        null,
-                                        null,
-                                        null,
-                                        null,
-                                        meta.description,
-                                        movieProgress?.lastPositionMs,
-                                    )
-                                }
-                            }
-                        }
+                    ?.let { manualPlay -> { runPlayAction(manualPlay, primaryResumePositionMs) } }
+                // External-player icon action (icon row). Null until the caller
+                // supplies onPlayExternally, matching Enhanced.
+                val onPlayExternallyClick: (() -> Unit)? = onPlayExternally
+                    ?.takeIf { !shufflePoolEmpty }
+                    ?.let { handler -> { runPlayAction(handler, primaryResumePositionMs) } }
+                val showDownloadButton by remember {
+                    DownloadsSettingsRepository.ensureLoaded()
+                    DownloadsSettingsRepository.showDownloadButton
+                }.collectAsStateWithLifecycle()
+                val onDownloadClick: (() -> Unit)? = if (showDownloadButton) {
+                    {
+                        // The navigator season is the one the user is browsing in
+                        // Horizontal card style; currentEpisodeListSeason only
+                        // tracks the lazy List layout and goes stale there.
+                        val browsedSeasons = meta.groupedEpisodesForDisplay().keys
+                        val targetSeason = episodeNavigator.selectedSeason
+                            ?.takeIf { it in browsedSeasons }
+                            ?: currentEpisodeListSeason
+                            ?: seriesAction?.seasonNumber
+                            ?: meta.videos.mapNotNull { it.season }.firstOrNull { it > 0 }
+                            ?: 1
+                        BatchDownloadCoordinator.openPlan(
+                            meta = meta,
+                            season = targetSeason,
+                        )
                     }
+                } else {
+                    null
+                }
+                val onPlayFromStartClick: (() -> Unit)? =
+                    if (!shufflePoolEmpty && (primaryResumePositionMs ?: 0L) > 0L) {
+                        { onPlay?.let { handler -> runPlayAction(handler, 0L) } }
+                    } else {
+                        null
+                    }
+                val titleRatingTarget = remember(meta) { meta.userRatingTarget() }
+                val titleUserRating = rememberUserRating(titleRatingTarget)
+                val canRateTitle = rememberCanRate(titleRatingTarget)
+                val titleRatingSubtitle = stringResource(
+                    if (titleRatingTarget.scope == TrackingRatingScope.MOVIE) {
+                        Res.string.user_rating_rate_movie
+                    } else {
+                        Res.string.user_rating_rate_show
+                    },
+                )
+                val onRateTitleClick: (() -> Unit)? = if (canRateTitle) {
+                    {
+                        userRatingSheetRequest = UserRatingSheetRequest(
+                            target = titleRatingTarget,
+                            title = meta.name,
+                            subtitle = titleRatingSubtitle,
+                        )
+                    }
+                } else {
+                    null
+                }
                 val onEpisodePlayClick: (MetaVideo) -> Unit = { video ->
                     val season = video.season
                     val episode = video.episode
@@ -1188,7 +1289,7 @@ fun MetaDetailsScreen(
                             episodeListGroupedEpisodes[currentEpisodeListSeason]
                                 ?.indexOf(focusedEpisode)
                                 ?.takeIf { it >= 0 }
-                                ?.let { sectionIndex + 1 + it }
+                                ?.let { sectionIndex + 2 + it }
                         } else {
                             sectionIndex
                         }
@@ -1203,6 +1304,58 @@ fun MetaDetailsScreen(
                     val detailHeaderInset = with(density) { (screenTopInset + 56.dp).roundToPx() }
                     val episodeFocusScroll = episodeFocus?.let {
                         rememberEpisodeFocusScroll(listState, it, focusedItemIndex, detailHeaderInset)
+                    }
+                    // Lazy episode-list jump: hero item + one item per preceding section group,
+                    // then header, navigator bar, then episodes.
+                    val firstLazyEpisodeIndex = episodeSectionIndex + 3
+                    val onJumpToEpisode: (MetaVideo) -> Unit = { target ->
+                        detailsScope.launch {
+                            val seasonEpisodes =
+                                episodeListGroupedEpisodes[currentEpisodeListSeason].orEmpty()
+                            val isWatched: (MetaVideo) -> Boolean = { episode ->
+                                meta.isEpisodeWatchedForNavigator(
+                                    episode,
+                                    progressByVideoId,
+                                    watchedUiState.watchedKeys,
+                                )
+                            }
+                            val ratingFor: (MetaVideo) -> Double? = { episode ->
+                                val seasonNumber = episode.season
+                                val episodeNumber = episode.episode
+                                if (seasonNumber != null && episodeNumber != null) {
+                                    episodeImdbRatings[seasonNumber to episodeNumber] ?: episode.rating
+                                } else {
+                                    episode.rating
+                                }
+                            }
+                            fun shownEpisodes() = episodeNavigator.shownEpisodes(
+                                episodes = seasonEpisodes,
+                                progressRef = progressByVideoId,
+                                watchedRef = watchedUiState.watchedKeys,
+                                ratingsRef = episodeImdbRatings,
+                                isWatched = isWatched,
+                                ratingFor = ratingFor,
+                            )
+                            val key = target.navigatorKey()
+                            if (episodeNavigator.debouncedQuery.isNotEmpty() &&
+                                shownEpisodes().none { it.navigatorKey() == key }
+                            ) {
+                                episodeNavigator.clearQuery()
+                                withFrameNanos { }
+                                withFrameNanos { }
+                            }
+                            val position = shownEpisodes()
+                                .indexOfFirst { it.navigatorKey() == key }
+                            if (position >= 0 && episodeSectionIndex >= 0) {
+                                listState.animateScrollToItem(
+                                    firstLazyEpisodeIndex + position,
+                                    // Land below the floating header and the sticky
+                                    // navigator bar instead of underneath them.
+                                    scrollOffset = -(detailHeaderInset + episodeNavigator.stickyBarHeightPx),
+                                )
+                            }
+                            episodeNavigator.flashHighlight(key)
+                        }
                     }
                     val screenHeight = maxHeight
                     val desktopPageHorizontalPadding = desktopPageHorizontalPaddingForWidth(screenMaxWidth.value)
@@ -1230,40 +1383,22 @@ fun MetaDetailsScreen(
                         deferredMetaWorkAllowed &&
                         !backdropUrl.isNullOrBlank()
                     val backdropColorExtractionEnabled = !desktopCinematic && (dominantColorEnabled || adaptiveScrollbarColorEnabled)
-                    var dominantBackdropPainter by remember(meta.id, backdropUrl) {
-                        mutableStateOf<Painter?>(null)
-                    }
-                    var dominantBackdropImageBitmap by remember(meta.id, backdropUrl) {
-                        mutableStateOf<ImageBitmap?>(null)
-                    }
-                    val dominantImageBitmapColorState = rememberDominantColorState(
-                        defaultColor = colorScheme.background,
-                        defaultOnColor = colorScheme.onBackground,
+                    // Cheap path: 96 px Coil sample + LRU result cache +
+                    // playback gate (see rememberDetailsBackdropDominantColor),
+                    // instead of quantizing the full-resolution hero painter
+                    // on the main dispatcher on every visit. Same unfiltered
+                    // dominant colour and background fallback as before, so
+                    // the blend/scrollbar look is unchanged.
+                    val sampledDominantColor = rememberDetailsBackdropDominantColor(
+                        backdropUrl = backdropUrl,
+                        enabled = backdropColorExtractionEnabled,
+                        fallback = colorScheme.background,
+                        onFallback = colorScheme.onBackground,
                     )
-                    val dominantPainterColorState = rememberPainterDominantColorState(
-                        defaultColor = colorScheme.background,
-                        defaultOnColor = colorScheme.onBackground,
-                    )
-                    LaunchedEffect(backdropColorExtractionEnabled, dominantBackdropImageBitmap, dominantBackdropPainter) {
-                        val imageBitmap = dominantBackdropImageBitmap
-                        val painter = dominantBackdropPainter
-                        if (backdropColorExtractionEnabled) {
-                            when {
-                                imageBitmap != null -> runCatching {
-                                    dominantImageBitmapColorState.updateFrom(imageBitmap)
-                                }
-                                painter != null -> runCatching {
-                                    dominantPainterColorState.updateFrom(painter)
-                                }
-                            }
-                        }
-                    }
                     val extractedDominantColor = if (desktopCinematic) {
                         cinematicColor ?: colorScheme.background
-                    } else if (dominantBackdropImageBitmap != null) {
-                        dominantImageBitmapColorState.color
                     } else {
-                        dominantPainterColorState.color
+                        sampledDominantColor
                     }
                     val dominantBackdropTargetColor = if (dominantColorEnabled) {
                         dominantBackdropBlendColor(extractedDominantColor, colorScheme.background)
@@ -1297,10 +1432,9 @@ fun MetaDetailsScreen(
                                 heroTrailerPlayWhenReady = { heroTrailerPlayWhenReady },
                                 heroTrailerMuted = heroTrailerMuted,
                                 heroGradientColor = dominantBackdropColor.takeIf { dominantColorEnabled },
-                                onBackdropLoaded = { painter, imageBitmap ->
-                                    dominantBackdropPainter = painter
-                                    dominantBackdropImageBitmap = imageBitmap
-                                },
+                                // Dominant colour comes from the sampled/cached path
+                                // above; the full-res hero painter is not retained.
+                                onBackdropLoaded = { _, _ -> },
                                 onHeroTrailerReady = {
                                     if (!heroTrailerFinished) heroTrailerReady = true
                                 },
@@ -1336,7 +1470,7 @@ fun MetaDetailsScreen(
                                 listState = listState,
                                 stretchPx = { heroStretchState.stretchPx },
                                 heroGradientColor = dominantBackdropColor.takeIf { dominantColorEnabled },
-                                onBackdropLoaded = { dominantBackdropPainter = it },
+                                onBackdropLoaded = { /* sampled/cached colour path; see above */ },
                                 onCinematicColor = { cinematicColor = it },
                                 onHeroTrailerReady = {
                                     if (!heroTrailerFinished) heroTrailerReady = true
@@ -1399,7 +1533,7 @@ fun MetaDetailsScreen(
                                             heroTrailerReady = heroTrailerReady,
                                             heroTrailerMuted = heroTrailerMuted,
                                             onHeroTrailerMuteToggle = {
-                                                HeroTrailerAudioState.toggleMuted()
+                                                HeroTrailerAudioState.toggleMuted(HeroTrailerSurface.Details)
                                             },
                                             onPlayClick = onPrimaryPlayClick,
                                             onPlayLongClick = if (showManualPlayOption) onPrimaryPlayLongClick else null,
@@ -1410,6 +1544,12 @@ fun MetaDetailsScreen(
                                             onWatchedClick = toggleWatched,
                                             onSaveClick = toggleSaved,
                                             onSaveLongClick = openLibraryListPicker,
+                                            onDownloadClick = onDownloadClick,
+                                            onPlayFromStartClick = onPlayFromStartClick,
+                                            onPlayExternallyClick = onPlayExternallyClick,
+                                            iconActionRow = metaScreenSettingsUiState.iconActionRow,
+                                            userRating = titleUserRating,
+                                            onRateClick = onRateTitleClick,
                                             stretchPx = { heroStretchState.stretchPx },
                                         )
                                     }
@@ -1434,6 +1574,20 @@ fun MetaDetailsScreen(
                                         onSaveClick = toggleSaved,
                                         onSaveLongClick = openLibraryListPicker,
                                         onWatchedClick = toggleWatched,
+                                        onDownloadClick = onDownloadClick,
+                                        onPlayFromStartClick = onPlayFromStartClick,
+                                        onPlayExternallyClick = onPlayExternallyClick,
+                                        episodeListState = listState,
+                                        stickyNavigatorTopInsetPx = detailHeaderInset,
+                                        stickyNavigatorBackground = if (dominantColorEnabled) {
+                                            dominantBackdropColor
+                                        } else {
+                                            colorScheme.background
+                                        },
+                                        iconActionRow = metaScreenSettingsUiState.iconActionRow,
+                                        userRating = titleUserRating,
+                                        onRateClick = onRateTitleClick,
+                                        onOpenMoreLikeThis = onOpenMoreLikeThis,
                                         showManualPlayOption = showManualPlayOption,
                                         preferredEpisodeSeasonNumber = seriesAction?.seasonNumber,
                                         preferredEpisodeNumber = seriesAction?.episodeNumber,
@@ -1452,40 +1606,18 @@ fun MetaDetailsScreen(
                                         commentsPageCount = commentsPageCount,
                                         commentsError = commentsError,
                                         episodeImdbRatings = episodeImdbRatings,
+                                        rewatchedEpisodes = rewatchedEpisodes,
                                         episodeListGroupedEpisodes = episodeListGroupedEpisodes,
                                         episodeListSeasons = episodeListSeasons,
                                         episodeListCurrentSeason = currentEpisodeListSeason,
-                                        onEpisodeListSeasonSelect = { selectedEpisodeListSeason = it },
-                                        onRetryComments = {
-                                            detailsScope.launch {
-                                                isCommentsLoading = true
-                                                commentsError = null
-                                                try {
-                                                    val result = TraktCommentsRepository.getCommentsPage(meta, page = 1, forceRefresh = true)
-                                                    comments = result.items
-                                                    commentsCurrentPage = result.currentPage
-                                                    commentsPageCount = result.pageCount
-                                                } catch (e: Exception) {
-                                                    commentsError = e.message ?: getString(Res.string.details_comments_load_failed)
-                                                }
-                                                isCommentsLoading = false
-                                            }
+                                        episodeNavigator = episodeNavigator,
+                                        onJumpToEpisode = onJumpToEpisode,
+                                        onEpisodeListSeasonSelect = { season ->
+                                            selectedEpisodeListSeason = season
+                                            episodeNavigator.selectSeason(season)
                                         },
-                                        onLoadMoreComments = {
-                                            detailsScope.launch {
-                                                isCommentsLoadingMore = true
-                                                try {
-                                                    val nextPage = commentsCurrentPage + 1
-                                                    val result = TraktCommentsRepository.getCommentsPage(meta, page = nextPage)
-                                                    val existingIds = comments.map { it.id }.toSet()
-                                                    val newComments = result.items.filter { it.id !in existingIds }
-                                                    comments = comments + newComments
-                                                    commentsCurrentPage = result.currentPage
-                                                    commentsPageCount = result.pageCount
-                                                } catch (_: Exception) { }
-                                                isCommentsLoadingMore = false
-                                            }
-                                        },
+                                        onRetryComments = { launchCommentsLoad(meta, append = false) },
+                                        onLoadMoreComments = { launchCommentsLoad(meta, append = true) },
                                         onCommentClick = { review -> selectedComment = review },
                                         onTrailerClick = resolveTrailer,
                                         progressByVideoId = progressByVideoId,
@@ -1519,7 +1651,7 @@ fun MetaDetailsScreen(
                                                 heroTrailerSourceUrl = heroTrailerSourceUrl,
                                                 heroTrailerReady = heroTrailerReady,
                                                 heroTrailerMuted = heroTrailerMuted,
-                                                onHeroTrailerMuteToggle = HeroTrailerAudioState::toggleMuted,
+                                                onHeroTrailerMuteToggle = { HeroTrailerAudioState.toggleMuted(HeroTrailerSurface.Details) },
                                                 onHeightChanged = { heroHeightPx.intValue = it },
                                                 actions = if (isSectionEnabled(MetaScreenSectionKey.ACTIONS)) {
                                                     {
@@ -1536,6 +1668,12 @@ fun MetaDetailsScreen(
                                                             onWatchedClick = toggleWatched,
                                                             onSaveClick = toggleSaved,
                                                             onSaveLongClick = openLibraryListPicker,
+                                                            onDownloadClick = onDownloadClick,
+                                                            onPlayFromStartClick = onPlayFromStartClick,
+                                                            onPlayExternallyClick = onPlayExternallyClick,
+                                                            iconActionRow = metaScreenSettingsUiState.iconActionRow,
+                                                            userRating = titleUserRating,
+                                                            onRateClick = onRateTitleClick,
                                                         )
                                                     }
                                                 } else {
@@ -1558,12 +1696,9 @@ fun MetaDetailsScreen(
                                             heroTrailerMuted = heroTrailerMuted,
                                             cinematicBackground = desktopCinematic,
                                             heroGradientColor = dominantBackdropColor.takeIf { dominantColorEnabled },
-                                            onBackdropLoaded = { painter, imageBitmap ->
-                                                dominantBackdropPainter = painter
-                                                dominantBackdropImageBitmap = imageBitmap
-                                            },
+                                            onBackdropLoaded = { _, _ -> },
                                             onHeroTrailerMuteToggle = {
-                                                HeroTrailerAudioState.toggleMuted()
+                                                HeroTrailerAudioState.toggleMuted(HeroTrailerSurface.Details)
                                             },
                                             onHeroTrailerReady = {
                                                 if (!heroTrailerFinished) {
@@ -1603,6 +1738,20 @@ fun MetaDetailsScreen(
                                         onSaveClick = toggleSaved,
                                         onSaveLongClick = openLibraryListPicker,
                                         onWatchedClick = toggleWatched,
+                                        onDownloadClick = onDownloadClick,
+                                        onPlayFromStartClick = onPlayFromStartClick,
+                                        onPlayExternallyClick = onPlayExternallyClick,
+                                        episodeListState = listState,
+                                        stickyNavigatorTopInsetPx = detailHeaderInset,
+                                        stickyNavigatorBackground = if (dominantColorEnabled) {
+                                            dominantBackdropColor
+                                        } else {
+                                            colorScheme.background
+                                        },
+                                        iconActionRow = metaScreenSettingsUiState.iconActionRow,
+                                        userRating = titleUserRating,
+                                        onRateClick = onRateTitleClick,
+                                        onOpenMoreLikeThis = onOpenMoreLikeThis,
                                         showManualPlayOption = showManualPlayOption,
                                         preferredEpisodeSeasonNumber = seriesAction?.seasonNumber,
                                         preferredEpisodeNumber = seriesAction?.episodeNumber,
@@ -1621,40 +1770,18 @@ fun MetaDetailsScreen(
                                         commentsPageCount = commentsPageCount,
                                         commentsError = commentsError,
                                         episodeImdbRatings = episodeImdbRatings,
+                                        rewatchedEpisodes = rewatchedEpisodes,
                                         episodeListGroupedEpisodes = episodeListGroupedEpisodes,
                                         episodeListSeasons = episodeListSeasons,
                                         episodeListCurrentSeason = currentEpisodeListSeason,
-                                        onEpisodeListSeasonSelect = { selectedEpisodeListSeason = it },
-                                        onRetryComments = {
-                                            detailsScope.launch {
-                                                isCommentsLoading = true
-                                                commentsError = null
-                                                try {
-                                                    val result = TraktCommentsRepository.getCommentsPage(meta, page = 1, forceRefresh = true)
-                                                    comments = result.items
-                                                    commentsCurrentPage = result.currentPage
-                                                    commentsPageCount = result.pageCount
-                                                } catch (e: Exception) {
-                                                    commentsError = e.message ?: getString(Res.string.details_comments_load_failed)
-                                                }
-                                                isCommentsLoading = false
-                                            }
+                                        episodeNavigator = episodeNavigator,
+                                        onJumpToEpisode = onJumpToEpisode,
+                                        onEpisodeListSeasonSelect = { season ->
+                                            selectedEpisodeListSeason = season
+                                            episodeNavigator.selectSeason(season)
                                         },
-                                        onLoadMoreComments = {
-                                            detailsScope.launch {
-                                                isCommentsLoadingMore = true
-                                                try {
-                                                    val nextPage = commentsCurrentPage + 1
-                                                    val result = TraktCommentsRepository.getCommentsPage(meta, page = nextPage)
-                                                    val existingIds = comments.map { it.id }.toSet()
-                                                    val newComments = result.items.filter { it.id !in existingIds }
-                                                    comments = comments + newComments
-                                                    commentsCurrentPage = result.currentPage
-                                                    commentsPageCount = result.pageCount
-                                                } catch (_: Exception) { }
-                                                isCommentsLoadingMore = false
-                                            }
-                                        },
+                                        onRetryComments = { launchCommentsLoad(meta, append = false) },
+                                        onLoadMoreComments = { launchCommentsLoad(meta, append = true) },
                                         onCommentClick = { review -> selectedComment = review },
                                         onTrailerClick = resolveTrailer,
                                         progressByVideoId = progressByVideoId,
@@ -1768,6 +1895,31 @@ fun MetaDetailsScreen(
                             )
                         }
 
+                        val activeBatchPlan by BatchDownloadCoordinator.activePlan.collectAsStateWithLifecycle()
+                        activeBatchPlan?.let { plan ->
+                            BatchDownloadDialog(
+                                plan = plan,
+                                isEpisodeWatched = { ep ->
+                                    isEpisodeWatchedForActions(
+                                        meta = meta,
+                                        episode = ep,
+                                        watchedKeys = watchedUiState.watchedKeys,
+                                        progressByVideoId = progressByVideoId,
+                                    )
+                                },
+                                onDismissRequest = {
+                                    BatchDownloadCoordinator.closePlan()
+                                },
+                                onConfirm = {
+                                    val message = when (BatchDownloadCoordinator.queuePlan()) {
+                                        BatchQueueResult.Queued -> Res.string.downloads_enqueue_queued_multiple
+                                        BatchQueueResult.NothingToQueue -> Res.string.season_download_no_source_found
+                                    }
+                                    detailsScope.launch { NuvioToastController.show(getString(message)) }
+                                },
+                            )
+                        }
+
                         selectedEpisodeForActions
                             ?.takeIf { selectedEpisodeZoomAnchor == null }
                             ?.let { selectedEpisode ->
@@ -1807,6 +1959,14 @@ fun MetaDetailsScreen(
                                     progressByVideoId = progressByVideoId,
                                 )
                             }
+                            val episodeRatingTarget = remember(meta, selectedEpisode) {
+                                meta.episodeUserRatingTarget(selectedEpisode)
+                            }
+                            val canRateEpisode = rememberCanRate(episodeRatingTarget)
+                            val episodeUserRating = rememberUserRating(episodeRatingTarget)
+                            val episodeRatingSubtitle =
+                                localizedSeasonEpisodeCode(selectedEpisode.season, selectedEpisode.episode)
+                            val isSelectedEpisodeRewatched = rewatchedEpisodes.isRewatched(selectedEpisode)
                             EpisodeWatchedActionSheet(
                                 episode = selectedEpisode,
                                 seasonLabel = selectedEpisode.season?.let {
@@ -1842,7 +2002,41 @@ fun MetaDetailsScreen(
                                 onPlayManually = {
                                     onEpisodeManualPlayClick(selectedEpisode)
                                 },
+                                isRewatched = isSelectedEpisodeRewatched,
+                                isRewatchPending = selectedEpisode.id in rewatchPendingVideoIds,
+                                // Marking rewatched only makes sense for an
+                                // episode already watched (or already in the run).
+                                onToggleRewatched = if (isSelectedEpisodeWatched || isSelectedEpisodeRewatched) {
+                                    {
+                                        if (isSelectedEpisodeRewatched) {
+                                            EpisodeRewatchActions.unmarkRewatched(meta, selectedEpisode)
+                                        } else {
+                                            EpisodeRewatchActions.markRewatched(meta, selectedEpisode)
+                                        }
+                                    }
+                                } else {
+                                    null
+                                },
                                 ratingMedia = remember(meta, selectedEpisode) { meta.ratingReference(selectedEpisode) },
+                                userRating = episodeUserRating,
+                                onRate = if (canRateEpisode && episodeRatingTarget != null) {
+                                    {
+                                        val target = episodeRatingTarget
+                                        detailsScope.launch {
+                                            delay(RATING_SHEET_OPEN_DELAY_MS)
+                                            userRatingSheetRequest = UserRatingSheetRequest(
+                                                target = target,
+                                                title = localizedEpisodeTitle(
+                                                    selectedEpisode.title,
+                                                    selectedEpisode.episode,
+                                                ) ?: selectedEpisode.title,
+                                                subtitle = episodeRatingSubtitle,
+                                            )
+                                        }
+                                    }
+                                } else {
+                                    null
+                                },
                             )
                         }
 
@@ -1880,6 +2074,11 @@ fun MetaDetailsScreen(
                                     )
                                 }
                             }
+                            val seasonRatingTarget = remember(meta, selectedSeason) {
+                                meta.seasonUserRatingTarget(selectedSeason)
+                            }
+                            val canRateSeason = rememberCanRate(seasonRatingTarget)
+                            val seasonUserRating = rememberUserRating(seasonRatingTarget)
                             SeasonWatchedActionSheet(
                                 seasonLabel = seasonLabel,
                                 isSeasonWatched = isSeasonWatched,
@@ -1898,6 +2097,22 @@ fun MetaDetailsScreen(
                                         episodes = previousSeasonEpisodes,
                                         areCurrentlyWatched = false,
                                     )
+                                },
+                                userRating = seasonUserRating,
+                                onRate = if (canRateSeason) {
+                                    {
+                                        val target = seasonRatingTarget
+                                        detailsScope.launch {
+                                            delay(RATING_SHEET_OPEN_DELAY_MS)
+                                            userRatingSheetRequest = UserRatingSheetRequest(
+                                                target = target,
+                                                title = meta.name,
+                                                subtitle = seasonLabel,
+                                            )
+                                        }
+                                    }
+                                } else {
+                                    null
                                 },
                             )
                         }
@@ -2012,19 +2227,7 @@ fun MetaDetailsScreen(
                                         selectedComment = comments[nextIndex]
                                     }
                                     if (nextIndex >= comments.size - 3 && commentsCurrentPage < commentsPageCount) {
-                                        detailsScope.launch {
-                                            isCommentsLoadingMore = true
-                                            try {
-                                                val nextPage = commentsCurrentPage + 1
-                                                val result = TraktCommentsRepository.getCommentsPage(meta, page = nextPage)
-                                                val existingIds = comments.map { it.id }.toSet()
-                                                val newComments = result.items.filter { it.id !in existingIds }
-                                                comments = comments + newComments
-                                                commentsCurrentPage = result.currentPage
-                                                commentsPageCount = result.pageCount
-                                            } catch (_: Exception) { }
-                                            isCommentsLoadingMore = false
-                                        }
+                                        launchCommentsLoad(meta, append = true)
                                     }
                                 },
                                 onDismiss = { selectedComment = null },
@@ -2110,6 +2313,10 @@ fun MetaDetailsScreen(
             val episodeRating = remember(meta, selectedEpisode) {
                 TrackingRatings.current(meta.ratingReference(selectedEpisode))
             }
+            val zoomEpisodeRatingTarget = remember(meta, selectedEpisode) {
+                meta.episodeUserRatingTarget(selectedEpisode)
+            }
+            val canRateZoomEpisode = rememberCanRate(zoomEpisodeRatingTarget)
             NuvioPosterZoomActionOverlay(
                 imageUrl = zoomAnchor.imageUrl ?: selectedEpisode.thumbnail ?: meta.background ?: meta.poster,
                 title = selectedEpisode.title,
@@ -2136,6 +2343,28 @@ fun MetaDetailsScreen(
                             },
                         ),
                     )
+                    val isZoomEpisodeRewatched = rewatchedEpisodes.isRewatched(selectedEpisode)
+                    if (isSelectedEpisodeWatched || isZoomEpisodeRewatched) {
+                        add(
+                            PosterZoomOverlayAction(
+                                icon = Icons.Default.Replay,
+                                label = if (isZoomEpisodeRewatched) {
+                                    stringResource(Res.string.episode_mark_not_rewatched)
+                                } else {
+                                    stringResource(Res.string.episode_mark_rewatched)
+                                },
+                                onSelected = {
+                                    if (selectedEpisode.id !in rewatchPendingVideoIds) {
+                                        if (isZoomEpisodeRewatched) {
+                                            EpisodeRewatchActions.unmarkRewatched(meta, selectedEpisode)
+                                        } else {
+                                            EpisodeRewatchActions.markRewatched(meta, selectedEpisode)
+                                        }
+                                    }
+                                },
+                            ),
+                        )
+                    }
                     if (previousEpisodes.isNotEmpty()) {
                         add(
                             PosterZoomOverlayAction(
@@ -2172,6 +2401,31 @@ fun MetaDetailsScreen(
                             },
                         ),
                     )
+                    if (canRateZoomEpisode && zoomEpisodeRatingTarget != null) {
+                        add(
+                            PosterZoomOverlayAction(
+                                icon = Icons.Rounded.Star,
+                                label = stringResource(Res.string.user_rating_rate_episode),
+                                onSelected = {
+                                    val target = zoomEpisodeRatingTarget
+                                    detailsScope.launch {
+                                        delay(RATING_SHEET_OPEN_DELAY_MS)
+                                        userRatingSheetRequest = UserRatingSheetRequest(
+                                            target = target,
+                                            title = localizedEpisodeTitle(
+                                                selectedEpisode.title,
+                                                selectedEpisode.episode,
+                                            ) ?: selectedEpisode.title,
+                                            subtitle = localizedSeasonEpisodeCode(
+                                                selectedEpisode.season,
+                                                selectedEpisode.episode,
+                                            ),
+                                        )
+                                    }
+                                },
+                            ),
+                        )
+                    }
                     if (onPlayManually != null && StreamAutoPlayPolicy.isEffectivelyEnabled(playerSettingsUiState)) {
                         add(
                             PosterZoomOverlayAction(
@@ -2228,8 +2482,19 @@ fun MetaDetailsScreen(
                 onDismiss = { episodeToRate = null },
             )
         }
+
+        userRatingSheetRequest?.let { request ->
+            UserRatingSheet(
+                target = request.target,
+                title = request.title,
+                subtitle = request.subtitle,
+                onDismiss = { userRatingSheetRequest = null },
+            )
+        }
     }
 }
+
+private const val RATING_SHEET_OPEN_DELAY_MS = 350L
 
 private fun MetaDetails.isSeriesLikeForEpisodeRatings(): Boolean {
     val hasNumberedEpisodes = videos.any { it.season != null && it.episode != null }
@@ -2398,6 +2663,16 @@ private fun LazyListScope.configuredMetaSectionItems(
     onSaveClick: () -> Unit,
     onSaveLongClick: (() -> Unit)?,
     onWatchedClick: () -> Unit,
+    onDownloadClick: (() -> Unit)? = null,
+    onPlayFromStartClick: (() -> Unit)? = null,
+    onPlayExternallyClick: (() -> Unit)? = null,
+    episodeListState: LazyListState? = null,
+    stickyNavigatorTopInsetPx: Int = 0,
+    stickyNavigatorBackground: Color = Color.Unspecified,
+    iconActionRow: Boolean = false,
+    userRating: Int? = null,
+    onRateClick: (() -> Unit)? = null,
+    onOpenMoreLikeThis: ((MetaDetails) -> Unit)? = null,
     showManualPlayOption: Boolean,
     preferredEpisodeSeasonNumber: Int?,
     preferredEpisodeNumber: Int?,
@@ -2416,9 +2691,12 @@ private fun LazyListScope.configuredMetaSectionItems(
     commentsPageCount: Int,
     commentsError: String?,
     episodeImdbRatings: Map<Pair<Int, Int>, Double>,
+    rewatchedEpisodes: Set<Pair<Int, Int>> = emptySet(),
     episodeListGroupedEpisodes: Map<Int, List<MetaVideo>>,
     episodeListSeasons: List<Int>,
     episodeListCurrentSeason: Int?,
+    episodeNavigator: EpisodeNavigatorState? = null,
+    onJumpToEpisode: ((MetaVideo) -> Unit)? = null,
     onEpisodeListSeasonSelect: (Int) -> Unit,
     onRetryComments: () -> Unit,
     onLoadMoreComments: () -> Unit,
@@ -2461,6 +2739,14 @@ private fun LazyListScope.configuredMetaSectionItems(
                     onSaveClick = onSaveClick,
                     onSaveLongClick = onSaveLongClick,
                     onWatchedClick = onWatchedClick,
+                    onDownloadClick = onDownloadClick,
+                    onPlayFromStartClick = onPlayFromStartClick,
+                    onPlayExternallyClick = onPlayExternallyClick,
+                    onEpisodeSeasonSelect = onEpisodeListSeasonSelect,
+                    iconActionRow = iconActionRow,
+                    userRating = userRating,
+                    onRateClick = onRateClick,
+                    onOpenMoreLikeThis = onOpenMoreLikeThis,
                     showManualPlayOption = showManualPlayOption,
                     preferredEpisodeSeasonNumber = preferredEpisodeSeasonNumber,
                     preferredEpisodeNumber = preferredEpisodeNumber,
@@ -2479,6 +2765,7 @@ private fun LazyListScope.configuredMetaSectionItems(
                     commentsPageCount = commentsPageCount,
                     commentsError = commentsError,
                     episodeImdbRatings = episodeImdbRatings,
+                    rewatchedEpisodes = rewatchedEpisodes,
                     onRetryComments = onRetryComments,
                     onLoadMoreComments = onLoadMoreComments,
                     onCommentClick = onCommentClick,
@@ -2495,6 +2782,7 @@ private fun LazyListScope.configuredMetaSectionItems(
                     onCompanyClick = onCompanyClick,
                     sharedTransitionScope = sharedTransitionScope,
                     animatedVisibilityScope = animatedVisibilityScope,
+                    episodeNavigator = episodeNavigator,
                 )
             }
         }
@@ -2504,6 +2792,35 @@ private fun LazyListScope.configuredMetaSectionItems(
         val currentSeason = episodeListCurrentSeason ?: return
         val episodes = episodeListGroupedEpisodes[currentSeason].orEmpty()
         if (episodes.isEmpty()) return
+        val navigator = episodeNavigator
+        val isWatched: (MetaVideo) -> Boolean = { episode ->
+            meta.isEpisodeWatchedForNavigator(episode, progressByVideoId, watchedKeys)
+        }
+        val ratingFor: (MetaVideo) -> Double? = { episode ->
+            val seasonNumber = episode.season
+            val episodeNumber = episode.episode
+            if (seasonNumber != null && episodeNumber != null) {
+                episodeImdbRatings[seasonNumber to episodeNumber] ?: episode.rating
+            } else {
+                episode.rating
+            }
+        }
+        // Memoized on the navigator state: this DSL builder re-runs on
+        // every recomposition, but the filter/sort only re-runs when the
+        // episodes, debounced query, sort, or captured
+        // progress/watched/ratings objects actually change.
+        val shownEpisodes = if (navigator != null) {
+            navigator.shownEpisodes(
+                episodes = episodes,
+                progressRef = progressByVideoId,
+                watchedRef = watchedKeys,
+                ratingsRef = episodeImdbRatings,
+                isWatched = isWatched,
+                ratingFor = ratingFor,
+            )
+        } else {
+            episodes
+        }
 
         item(
             key = "$key-header",
@@ -2514,40 +2831,128 @@ private fun LazyListScope.configuredMetaSectionItems(
                 contentMaxWidth = contentMaxWidth,
                 bottomPadding = if (isDesktop) 8.dp else 12.dp,
             ) {
-                DetailSeriesListHeader(
-                    meta = meta,
-                    groupedEpisodes = episodeListGroupedEpisodes,
-                    seasons = episodeListSeasons,
-                    currentSeason = currentSeason,
-                    horizontalScrollPadding = contentHorizontalPadding,
-                    onSeasonSelect = onEpisodeListSeasonSelect,
-                    onSeasonLongPress = onSeasonLongPress,
+                Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                    DetailSeriesListHeader(
+                        meta = meta,
+                        groupedEpisodes = episodeListGroupedEpisodes,
+                        seasons = episodeListSeasons,
+                        currentSeason = currentSeason,
+                        horizontalScrollPadding = contentHorizontalPadding,
+                        onSeasonSelect = onEpisodeListSeasonSelect,
+                        onSeasonLongPress = onSeasonLongPress,
+                    )
+                    EpisodeRatingMapHost(
+                        meta = meta,
+                        settings = settings,
+                        episodeImdbRatings = episodeImdbRatings,
+                        progressByVideoId = progressByVideoId,
+                        watchedKeys = watchedKeys,
+                    )
+                }
+            }
+        }
+        if (navigator != null) {
+            // Sticky (Enhanced parity): search/sort/go-to stay reachable while
+            // scrolling a long season. Still exactly one lazy item, so the
+            // jump index math (firstLazyEpisodeIndex) is unchanged. The bar
+            // slides down below the floating header as it sticks, and paints
+            // an opaque background so episodes don't show through.
+            stickyHeader(
+                key = "$key-navigator",
+                contentType = "detail-episode-navigator",
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .graphicsLayer {
+                            val offset = episodeListState?.layoutInfo?.visibleItemsInfo
+                                ?.firstOrNull { it.key == "$key-navigator" }
+                                ?.offset
+                                ?: Int.MAX_VALUE
+                            translationY = (stickyNavigatorTopInsetPx - offset)
+                                .coerceIn(0, stickyNavigatorTopInsetPx)
+                                .toFloat()
+                        }
+                        .background(
+                            if (stickyNavigatorBackground == Color.Unspecified) {
+                                MaterialTheme.colorScheme.background
+                            } else {
+                                stickyNavigatorBackground
+                            },
+                        )
+                        .onSizeChanged { navigator.stickyBarHeightPx = it.height },
+                ) {
+                    DetailSectionContainer(
+                        horizontalPadding = contentHorizontalPadding,
+                        contentMaxWidth = contentMaxWidth,
+                        bottomPadding = 12.dp,
+                    ) {
+                        EpisodeNavigatorBar(
+                            state = navigator,
+                            shownCount = shownEpisodes.size,
+                            totalCount = episodes.size,
+                            onSubmitNumber = { number ->
+                                episodes.firstOrNull { it.episode == number }
+                                    ?.let { target -> onJumpToEpisode?.invoke(target) }
+                            },
+                        )
+                    }
+                }
+                EpisodeNavigatorSheets(
+                    state = navigator,
+                    seasonLabel = selectedSeasonLabel(currentSeason),
+                    seasonEpisodes = episodes,
+                    isWatched = isWatched,
+                    onJump = { target -> onJumpToEpisode?.invoke(target) },
                 )
             }
         }
-        itemsIndexed(
-            items = episodes,
-            key = { index, episode ->
-                "$key-episode-$currentSeason-${episode.episode}-${episode.id}-$index"
-            },
-            contentType = { _, _ -> "detail-episode" },
-        ) { index, episode ->
-            DetailSectionContainer(
-                horizontalPadding = contentHorizontalPadding,
-                contentMaxWidth = contentMaxWidth,
-                bottomPadding = if (index == episodes.lastIndex) 20.dp else 12.dp,
+        if (shownEpisodes.isEmpty()) {
+            item(
+                key = "$key-empty",
+                contentType = "detail-episode-empty",
             ) {
-                DetailSeriesListEpisode(
-                    meta = meta,
-                    episode = episode,
-                    progressByVideoId = progressByVideoId,
-                    watchedKeys = watchedKeys,
-                    episodeRatings = episodeImdbRatings,
-                    episodeRatingsVisibility = settings.episodeRatingsVisibility,
-                    blurUnwatchedEpisodes = blurUnwatchedEpisodes,
-                    onEpisodeClick = onEpisodeClick,
-                    onEpisodeLongPress = onEpisodeLongPress,
-                )
+                DetailSectionContainer(
+                    horizontalPadding = contentHorizontalPadding,
+                    contentMaxWidth = contentMaxWidth,
+                    bottomPadding = 20.dp,
+                ) {
+                    EpisodeNavigatorEmptyState(
+                        query = navigator?.query.orEmpty(),
+                        onClear = { navigator?.clearQuery() },
+                    )
+                }
+            }
+        } else {
+            itemsIndexed(
+                // Duplicate-safe stable keys (no position): filtering or
+                // re-sorting moves item composition instead of discarding
+                // it, which matters for scroll smoothness on low-end GPUs.
+                items = shownEpisodes.withDuplicateSafeLazyKeys { it.navigatorKey() },
+                key = { _, entry -> "$key-episode-${entry.lazyKey}" },
+                contentType = { _, _ -> "detail-episode" },
+            ) { index, entry ->
+                val episode = entry.value
+                DetailSectionContainer(
+                    horizontalPadding = contentHorizontalPadding,
+                    contentMaxWidth = contentMaxWidth,
+                    bottomPadding = if (index == shownEpisodes.lastIndex) 20.dp else 12.dp,
+                ) {
+                    DetailSeriesListEpisode(
+                        meta = meta,
+                        episode = episode,
+                        isRewatched = rewatchedEpisodes.isRewatched(episode),
+                        progressByVideoId = progressByVideoId,
+                        watchedKeys = watchedKeys,
+                        episodeRatings = episodeImdbRatings,
+                        episodeRatingsVisibility = settings.episodeRatingsVisibility,
+                        blurUnwatchedEpisodes = blurUnwatchedEpisodes,
+                        onEpisodeClick = onEpisodeClick,
+                        onEpisodeLongPress = onEpisodeLongPress,
+                        highlightQuery = navigator?.query,
+                        jumpHighlighted = navigator?.highlightedEpisodeKey == episode.navigatorKey(),
+                    )
+                }
             }
         }
     }
@@ -2561,6 +2966,44 @@ private fun LazyListScope.configuredMetaSectionItems(
             addSectionItem(group)
         }
     }
+}
+
+/**
+ * Rating-map gate + watched-state plumbing for [EpisodeRatingMapSection]:
+ * shown only when the rating map AND episode ratings are enabled and
+ * ratings aren't hidden outright. Watched episode ids are computed once
+ * per watched/progress change (spoiler hiding) instead of per cell.
+ */
+@Composable
+private fun EpisodeRatingMapHost(
+    meta: MetaDetails,
+    settings: MetaScreenSettingsUiState,
+    episodeImdbRatings: Map<Pair<Int, Int>, Double>,
+    progressByVideoId: Map<String, WatchProgressEntry>,
+    watchedKeys: Set<String>,
+) {
+    val enabled = settings.showRatingMap && settings.useEpisodeRatings &&
+        settings.episodeRatingsVisibility.showRatings && episodeImdbRatings.isNotEmpty()
+    val ratingsByVideoId = remember(meta, episodeImdbRatings, enabled) {
+        if (enabled) episodeRatingsByVideoId(meta, episodeImdbRatings) else emptyMap()
+    }
+    val watchedEpisodeIds = remember(meta, progressByVideoId, watchedKeys, ratingsByVideoId.isEmpty()) {
+        if (ratingsByVideoId.isEmpty()) {
+            emptySet()
+        } else {
+            meta.videos
+                .filter { episode -> meta.isEpisodeWatchedForNavigator(episode, progressByVideoId, watchedKeys) }
+                .mapTo(mutableSetOf()) { it.id }
+        }
+    }
+    if (ratingsByVideoId.isEmpty()) return
+    EpisodeRatingMapSection(
+        meta = meta,
+        imdbRatingsByVideoId = ratingsByVideoId,
+        episodeRatingsVisibility = settings.episodeRatingsVisibility,
+        isEpisodeWatched = { episode -> episode.id in watchedEpisodeIds },
+        watchedStateKey = watchedEpisodeIds,
+    )
 }
 
 @Composable
@@ -2641,6 +3084,14 @@ private fun ConfiguredMetaSections(
     onSaveClick: () -> Unit,
     onSaveLongClick: (() -> Unit)?,
     onWatchedClick: () -> Unit,
+    onDownloadClick: (() -> Unit)? = null,
+    onPlayFromStartClick: (() -> Unit)? = null,
+    onPlayExternallyClick: (() -> Unit)? = null,
+    onEpisodeSeasonSelect: ((Int) -> Unit)? = null,
+    iconActionRow: Boolean = false,
+    userRating: Int? = null,
+    onRateClick: (() -> Unit)? = null,
+    onOpenMoreLikeThis: ((MetaDetails) -> Unit)? = null,
     showManualPlayOption: Boolean,
     preferredEpisodeSeasonNumber: Int?,
     preferredEpisodeNumber: Int?,
@@ -2659,6 +3110,7 @@ private fun ConfiguredMetaSections(
     commentsPageCount: Int,
     commentsError: String?,
     episodeImdbRatings: Map<Pair<Int, Int>, Double>,
+    rewatchedEpisodes: Set<Pair<Int, Int>> = emptySet(),
     onRetryComments: () -> Unit,
     onLoadMoreComments: () -> Unit,
     onCommentClick: (TraktCommentReview) -> Unit,
@@ -2675,6 +3127,7 @@ private fun ConfiguredMetaSections(
     onCompanyClick: ((MetaCompany, String) -> Unit)?,
     sharedTransitionScope: SharedTransitionScope?,
     animatedVisibilityScope: AnimatedVisibilityScope?,
+    episodeNavigator: EpisodeNavigatorState? = null,
 ) {
     @Composable
     fun RenderSection(key: MetaScreenSectionKey, showHeader: Boolean = true) {
@@ -2693,6 +3146,12 @@ private fun ConfiguredMetaSections(
                     onWatchedClick = onWatchedClick,
                     onSaveClick = onSaveClick,
                     onSaveLongClick = onSaveLongClick,
+                    onDownloadClick = onDownloadClick,
+                    onPlayFromStartClick = onPlayFromStartClick,
+                    onPlayExternallyClick = onPlayExternallyClick,
+                    iconActionRow = iconActionRow,
+                    userRating = userRating,
+                    onRateClick = onRateClick,
                 )
             }
             MetaScreenSectionKey.OVERVIEW -> {
@@ -2747,23 +3206,35 @@ private fun ConfiguredMetaSections(
             }
             MetaScreenSectionKey.EPISODES -> {
                 if (hasEpisodes) {
-                    DetailSeriesContent(
-                        meta = meta,
-                        showHeader = showHeader,
-                        horizontalScrollPadding = horizontalScrollPadding,
-                        preferredSeasonNumber = preferredEpisodeSeasonNumber,
-                        preferredEpisodeNumber = preferredEpisodeNumber,
-                        focusedEpisode = focusedEpisode,
-                        episodeCardStyle = settings.episodeCardStyle,
-                        progressByVideoId = progressByVideoId,
-                        watchedKeys = watchedKeys,
-                        episodeRatings = episodeImdbRatings,
-                        episodeRatingsVisibility = settings.episodeRatingsVisibility,
-                        blurUnwatchedEpisodes = blurUnwatchedEpisodes,
-                        onEpisodeClick = onEpisodeClick,
-                        onEpisodeLongPress = onEpisodeLongPress,
-                        onSeasonLongPress = onSeasonLongPress,
-                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                        EpisodeRatingMapHost(
+                            meta = meta,
+                            settings = settings,
+                            episodeImdbRatings = episodeImdbRatings,
+                            progressByVideoId = progressByVideoId,
+                            watchedKeys = watchedKeys,
+                        )
+                        DetailSeriesContent(
+                            meta = meta,
+                            showHeader = showHeader,
+                            horizontalScrollPadding = horizontalScrollPadding,
+                            preferredSeasonNumber = preferredEpisodeSeasonNumber,
+                            preferredEpisodeNumber = preferredEpisodeNumber,
+                            focusedEpisode = focusedEpisode,
+                            episodeCardStyle = settings.episodeCardStyle,
+                            progressByVideoId = progressByVideoId,
+                            watchedKeys = watchedKeys,
+                            episodeRatings = episodeImdbRatings,
+                            episodeRatingsVisibility = settings.episodeRatingsVisibility,
+                            blurUnwatchedEpisodes = blurUnwatchedEpisodes,
+                            onEpisodeClick = onEpisodeClick,
+                            onEpisodeLongPress = onEpisodeLongPress,
+                            onSeasonLongPress = onSeasonLongPress,
+                            navigator = episodeNavigator,
+                            onSeasonSelect = onEpisodeSeasonSelect,
+                            rewatchedEpisodes = rewatchedEpisodes,
+                        )
+                    }
                 }
             }
             MetaScreenSectionKey.DETAILS -> {
@@ -2801,6 +3272,9 @@ private fun ConfiguredMetaSections(
                         horizontalScrollPadding = horizontalScrollPadding,
                         sourceLabel = sourceLabel,
                         onPosterClick = onOpenMeta,
+                        onViewAllClick = onOpenMoreLikeThis
+                            ?.takeIf { meta.moreLikeThisHasMore && meta.moreLikeThisSource != null }
+                            ?.let { open -> { open(meta) } },
                     )
                 }
             }
@@ -2899,3 +3373,110 @@ private fun detailTabletContentMaxWidth(maxWidth: Dp, isTablet: Boolean): Dp =
     } else {
         (maxWidth * 0.6f).coerceIn(520.dp, 680.dp)
     }
+
+private const val DetailsPaletteSamplePx = 96
+
+/**
+ * LRU of extracted details backdrop colours, keyed by backdrop URL.
+ * Main-thread only (composition + [LaunchedEffect]), like
+ * `ArtworkDominantColorCache`. Smaller in performance mode.
+ */
+private object DetailsBackdropDominantColorCache {
+    private val entries = LinkedHashMap<String, Color>()
+
+    fun get(url: String): Color? {
+        val color = entries.remove(url) ?: return null
+        entries[url] = color
+        return color
+    }
+
+    fun put(url: String, color: Color) {
+        entries.remove(url)
+        entries[url] = color
+        val capacity = if (PerformanceSettingsRepository.isEnabled) 64 else 256
+        while (entries.size > capacity) {
+            entries.remove(entries.keys.first())
+        }
+    }
+}
+
+/**
+ * Dominant backdrop colour for the details screen via the cheap path:
+ * a 96 px Coil sample (not the full-resolution hero painter), an LRU
+ * result cache so revisits are free, and the playback work gate so it
+ * never competes with playback in performance mode. Deliberately keeps
+ * the previous extraction semantics — unfiltered dominant swatch with
+ * [fallback] when none is found — rather than the brightened tint used
+ * for artwork washes, so the dominant-background blend and adaptive
+ * scrollbar colours look as before. Returns [fallback] while pending,
+ * when disabled, or when extraction finds no swatch.
+ */
+@Composable
+private fun rememberDetailsBackdropDominantColor(
+    backdropUrl: String?,
+    enabled: Boolean,
+    fallback: Color,
+    onFallback: Color,
+): Color {
+    val key = backdropUrl?.takeIf { it.isNotBlank() }
+    var extracted by remember(key) {
+        mutableStateOf(key?.let(DetailsBackdropDominantColorCache::get))
+    }
+    val platformContext = LocalPlatformContext.current
+    val bitmapState = rememberDominantColorState(
+        defaultColor = fallback,
+        defaultOnColor = onFallback,
+    )
+    val painterState = rememberPainterDominantColorState(
+        defaultColor = fallback,
+        defaultOnColor = onFallback,
+    )
+
+    LaunchedEffect(key, enabled) {
+        if (!enabled || key == null || extracted != null) return@LaunchedEffect
+        PlaybackWorkGate.awaitNonessentialWorkAllowed()
+        if (extracted != null) return@LaunchedEffect
+        val sampled = sampleDetailsBackdropDominantColor(
+            url = key,
+            platformContext = platformContext,
+            bitmapState = bitmapState,
+            painterState = painterState,
+        ) ?: return@LaunchedEffect
+        // Only cache real swatches: the fallback is theme-dependent.
+        if (sampled != fallback) {
+            DetailsBackdropDominantColorCache.put(key, sampled)
+        }
+        extracted = sampled
+    }
+
+    return extracted ?: fallback
+}
+
+private suspend fun sampleDetailsBackdropDominantColor(
+    url: String,
+    platformContext: PlatformContext,
+    bitmapState: DominantColorState<ImageBitmap>,
+    painterState: DominantColorState<Painter>,
+): Color? {
+    val request = ImageRequest.Builder(platformContext)
+        .data(url)
+        .size(DetailsPaletteSamplePx, DetailsPaletteSamplePx)
+        .build()
+    val result = SingletonImageLoader.get(platformContext).execute(request) as? SuccessResult
+        ?: return null
+    val bitmap = loadedBackdropImageBitmap(result)
+    // Quantization off the main dispatcher: the 96 px sample is cheap,
+    // but kmpalette may still do synchronous work on the caller, and a
+    // details open must not hitch on a 2-core machine.
+    return withContext(Dispatchers.Default) {
+        runCatching {
+            if (bitmap != null) {
+                bitmapState.updateFrom(bitmap)
+                bitmapState.color
+            } else {
+                painterState.updateFrom(result.image.asPainter(platformContext))
+                painterState.color
+            }
+        }.getOrNull()
+    }
+}

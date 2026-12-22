@@ -64,7 +64,9 @@ const partyLabel = (key, fallback = "") => {
   return String(value || fallback);
 };
 
-const partyMembers = () => normalizeItems(currentParty().members);
+// Inbound caps mirror Kotlin (PARTY_MAX_MEMBERS_CAP): never build DOM for
+// an unbounded member list / seat-dot count from a forged snapshot.
+const partyMembers = () => normalizeItems(currentParty().members).slice(0, 32);
 
 const currentPartyChat = () => {
   const chat = currentParty().chat;
@@ -334,7 +336,7 @@ const confirmPartyRemoval = member => showPartyConfirm({
 const buildPartyMembers = party => {
   const section = partyElement("div", "party-members");
   const members = partyMembers();
-  const total = Math.max(0, Number(party.maxMembers) || 0);
+  const total = Math.min(32, Math.max(0, Number(party.maxMembers) || 0));
   const header = partyElement("div", "party-members-header");
   header.appendChild(partyElement("span", "party-label", party.seatsLabel || ""));
   const dots = partyElement("div", "party-seat-dots");

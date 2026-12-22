@@ -52,13 +52,27 @@ internal fun InlinePinEntry(
     onVerified: () -> Unit,
     onCancel: () -> Unit,
     verifyPin: suspend (String) -> PinVerifyResult,
+    onRecoverWithPassword: (suspend (String) -> PinVerifyResult)? = null,
 ) {
     val tokens = MaterialTheme.nuvio
+    var showRecovery by remember { mutableStateOf(false) }
     var pin by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
     var isVerifying by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val haptic = LocalHapticFeedback.current
+
+    if (showRecovery && onRecoverWithPassword != null) {
+        Box(modifier = Modifier.padding(top = tokens.spacing.cardPadding)) {
+            ForgotPinPasswordForm(
+                profileName = profileName,
+                onRecover = onRecoverWithPassword,
+                onRecovered = onVerified,
+                onCancel = { showRecovery = false },
+            )
+        }
+        return
+    }
 
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -158,6 +172,21 @@ internal fun InlinePinEntry(
                 }
             },
         )
+
+        if (onRecoverWithPassword != null) {
+            Spacer(modifier = Modifier.height(tokens.spacing.controlGap))
+
+            Text(
+                text = stringResource(Res.string.pin_forgot),
+                style = MaterialTheme.typography.labelMedium,
+                color = tokens.colors.accent,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier
+                    .clip(tokens.shapes.compactCard)
+                    .clickable(enabled = !isVerifying) { showRecovery = true }
+                    .padding(horizontal = tokens.spacing.cardPadding, vertical = NuvioTokens.Space.s6),
+            )
+        }
 
         Spacer(modifier = Modifier.height(tokens.spacing.controlGap))
 

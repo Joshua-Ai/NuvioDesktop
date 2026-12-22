@@ -1,5 +1,6 @@
 package com.nuvio.app.features.audiosync
 
+import com.nuvio.app.core.concurrent.PlaybackWorkGate
 import com.nuvio.app.features.autosync.AutoSyncMpvAudioFallback
 import com.nuvio.app.features.autosync.AutoSyncPreferencesRepository
 import com.nuvio.app.features.autosync.AutoSyncState
@@ -21,12 +22,22 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+internal data class MpvSpotHostSnapshot(
+    val positionMs: Long,
+    val durationMs: Long,
+    val isPlaying: Boolean,
+)
+
 internal interface MpvSpotAudioSyncHost {
     fun positionMs(): Long
 
     fun durationMs(): Long
 
     fun isPlaying(): Boolean
+
+    /** One host read per ticker tick; platforms override to avoid 3 snapshots. */
+    fun snapshot(): MpvSpotHostSnapshot =
+        MpvSpotHostSnapshot(positionMs(), durationMs(), isPlaying())
 
     fun selectedAudioLanguage(): String?
 
@@ -93,7 +104,6 @@ internal class MpvSpotAudioSyncFallback(
     @Volatile
     private var appliedListener: ((subtitleUrl: String, delayMs: Int) -> Unit)? = null
 
-    private var armed = false
     private var appliedModel: SubtitleSyncModel? = null
     private var ticker: Job? = null
     private var takeOverJob: Job? = null
@@ -128,12 +138,15 @@ internal class MpvSpotAudioSyncFallback(
     override fun setContent(contentType: String?, videoId: String?) {
         this.contentType = contentType
         this.videoId = videoId
-        if (armed) engine.setContent(contentType, videoId)
+        // Before takeOver the fallback is only armed: forwarding here would
+        // fire the reference lookup/downloads for a session that usually
+        // never runs. takeOverSubtitle forwards the stored values instead.
+        if (target != null) engine.setContent(contentType, videoId)
     }
 
     override fun setCandidates(candidates: List<AutoSyncSubtitleCandidate>) {
         this.candidates = candidates
-        if (armed) engine.setReferenceSubtitles(references(candidates))
+        if (target != null) engine.setReferenceSubtitles(references(candidates))
     }
 
     override fun setAppliedListener(listener: ((subtitleUrl: String, delayMs: Int) -> Unit)?) {
@@ -145,12 +158,9 @@ internal class MpvSpotAudioSyncFallback(
         if (!AudioSyncSettings.fallbackEnabled.value) return
         engine.enabled = true
         engine.samplingMode = spotSamplingMode()
-        engine.prepareRecognizer()
-        if (!armed) {
-            armed = true
-            engine.setContent(contentType, videoId)
-        }
-        engine.setReferenceSubtitles(references(candidates))
+        // Lean arm (C5): do not load the 74 MB recognizer, look up fallback
+        // references or prefetch subtitle downloads until takeOver actually
+        // happens — AutoSync usually succeeds and disarms this unused.
         startTicker()
     }
 
@@ -204,7 +214,14 @@ internal class MpvSpotAudioSyncFallback(
     }
 
     private fun spotSamplingMode(): AudioSamplingMode =
-        AudioSyncSettings.samplingMode.value.takeIf { it != AudioSamplingMode.OFF } ?: AudioSamplingMode.LOW
+        // Performance mode: LOW spots only, whatever the user picked — HIGH
+        // pulls 150-400 MB over a second connection and decodes it all.
+        if (PlaybackWorkGate.isPerformanceMode) {
+            AudioSamplingMode.LOW
+        } else {
+            AudioSyncSettings.samplingMode.value.takeIf { it != AudioSamplingMode.OFF }
+                ?: AudioSamplingMode.LOW
+        }
 
     private fun references(list: List<AutoSyncSubtitleCandidate>): List<AudioSyncReference> =
         list.distinctBy { it.url }.map { subtitle ->
@@ -237,6 +254,9 @@ internal class MpvSpotAudioSyncFallback(
             return disarm()
         }
         target = Target(url, body)
+        // Deferred arm work lands here, once AutoSync kept original timing.
+        engine.setContent(contentType, videoId)
+        engine.setReferenceSubtitles(references(candidates))
         appliedModel = null
         unmatchedPlayedMs = 0L
         unmatchedReported = false
@@ -249,16 +269,25 @@ internal class MpvSpotAudioSyncFallback(
     private fun startTicker() {
         if (ticker?.isActive == true) return
         ticker = scope.launch {
+            var tickCount = 0L
             while (isActive) {
+                tickCount++
+                val tickMs = if (PlaybackWorkGate.isPerformanceMode) TICK_PERFORMANCE_MS else TICK_MS
                 val current = target
                 if (current != null && activeUrl != current.url) {
                     stop(restoreOriginalOnMpv = false)
                     return@launch
                 }
-                engine.audioLanguage = host.selectedAudioLanguage()
-                val positionMs = host.positionMs().coerceAtLeast(0L)
-                val durationMs = host.durationMs().coerceAtLeast(0L)
-                engine.onPlaybackPosition(positionMs, durationMs)
+                // Audio track changes are rare; do not rebuild the track
+                // list every tick just to re-read the selected language.
+                if (tickCount % AUDIO_LANGUAGE_REFRESH_TICKS == 1L) {
+                    engine.audioLanguage = host.selectedAudioLanguage()
+                }
+                val snapshot = host.snapshot()
+                engine.onPlaybackPosition(
+                    snapshot.positionMs.coerceAtLeast(0L),
+                    snapshot.durationMs.coerceAtLeast(0L),
+                )
                 val model = engine.currentModel()
                 if (current != null && model !== appliedModel) {
                     appliedModel = model
@@ -293,14 +322,14 @@ internal class MpvSpotAudioSyncFallback(
                     }
                 }
                 if (current != null && target === current && !unmatchedReported && !engine.isModelConfirmed) {
-                    if (host.isPlaying()) unmatchedPlayedMs += TICK_MS
+                    if (snapshot.isPlaying) unmatchedPlayedMs += tickMs
                     if (unmatchedPlayedMs >= UNMATCHED_REPORT_MS) {
                         unmatchedReported = true
                         log("no audio match after ${unmatchedPlayedMs / 1_000}s of playback; still searching")
                         AutoSyncSyncedSubtitle.fail(statusRun)
                     }
                 }
-                delay(TICK_MS)
+                delay(tickMs)
             }
         }
     }
@@ -398,6 +427,8 @@ internal class MpvSpotAudioSyncFallback(
 
     private companion object {
         const val TICK_MS = 250L
+        const val TICK_PERFORMANCE_MS = 500L
+        const val AUDIO_LANGUAGE_REFRESH_TICKS = 4L
         const val UNMATCHED_REPORT_MS = 5 * 60_000L
     }
 }

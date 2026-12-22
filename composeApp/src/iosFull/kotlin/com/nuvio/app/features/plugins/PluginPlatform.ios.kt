@@ -83,6 +83,19 @@ internal object PluginStorage {
         }
     }
 
+    /** Profile deletion: erase the state payload and every cached scraper code. */
+    fun removeProfile(profileId: Int) {
+        NSUserDefaults.standardUserDefaults.removeObjectForKey(
+            "${pluginsStateKey}_$profileId",
+        )
+        synchronized(scraperCodeLock) {
+            NSFileManager.defaultManager.removeItemAtPath(
+                scraperCodeDirectory(profileId),
+                null,
+            )
+        }
+    }
+
     fun loadScraperSettings(scraperId: String): String? =
         NSUserDefaults.standardUserDefaults.stringForKey("settings_${scraperId}")
 

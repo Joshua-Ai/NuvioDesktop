@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_advanced_dns_strict">Строгий DNS over HTTPS</string>
+    <string name="settings_advanced_dns_strict_description">Если провайдер DNS over HTTPS недоступен, запрос завершается ошибкой вместо возврата к системному DNS. Это приватнее, но запросы будут завершаться ошибкой, пока провайдер недоступен или заблокирован.</string>
+    <string name="settings_advanced_dns_status_fallback">%1$s недоступен — используется системный DNS (%2$d возвратов)</string>
+    <string name="settings_advanced_dns_status_strict_failed">%1$s недоступен — строгий режим отклоняет системный DNS (%2$d ошибок)</string>
+    <string name="settings_advanced_dns_provider_filtering">%1$s (фильтрует рекламу/вредоносные домены)</string>
+    <string name="updates_integrity_failed">Загруженное обновление не соответствовало опубликованному размеру или контрольной сумме, поэтому было удалено.</string>
+    <string name="updates_untrusted_url">Адрес загрузки обновления не был доверенным адресом GitHub, поэтому был отклонён.</string>
+    <string name="settings_backup_import_confirm_metadata">Экспортировано %1$s из профиля %2$s (версия приложения %3$s).</string>
+    <string name="settings_backup_import_confirm_metadata_unknown">Этот файл не указывает, когда и из какого профиля он был экспортирован.</string>
+    <string name="settings_backup_import_partial_sections">Настройки импортированы, но эти разделы не удалось применить: %1$s</string>
+    <string name="settings_backup_undo_import">Отменить последний импорт</string>
+    <string name="settings_backup_undo_import_description">Восстановить настройки, действовавшие до последнего импорта. Снимок хранится только до закрытия приложения</string>
+    <string name="settings_backup_import_confirm_applied_to">Будет применено к %1$s.</string>
+    <string name="settings_backup_import_confirm_profile_fallback">профиль %1$d</string>
+    <string name="settings_backup_import_confirm_unknown_date">неизвестная дата</string>
+    <string name="settings_backup_import_confirm_unknown">неизвестно</string>
+</resources>

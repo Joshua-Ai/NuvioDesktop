@@ -35,6 +35,7 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Tv
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -76,6 +77,10 @@ import com.nuvio.app.controller.ControllerFocusZone
 import com.nuvio.app.controller.controllerFocusable
 import com.nuvio.app.features.cloud.CloudLibraryContentType
 import com.nuvio.app.features.cloud.CloudLibraryFile
+import com.nuvio.app.core.ui.background.appGlassBackdrop
+import com.nuvio.app.core.ui.background.LocalAppBackgroundActive
+import com.nuvio.app.core.ui.background.isGlassUiActive
+import com.nuvio.app.core.ui.background.rememberLiveBlurEnabled
 import com.nuvio.app.features.cloud.CloudLibraryItem
 import com.nuvio.app.features.home.HomeCatalogSection
 import com.nuvio.app.features.home.HomeScreen
@@ -85,6 +90,9 @@ import com.nuvio.app.features.library.LibraryItem
 import com.nuvio.app.features.library.LibraryScreen
 import com.nuvio.app.features.library.LibrarySection
 import com.nuvio.app.features.library.LibrarySortOption
+import com.nuvio.app.features.livetv.LiveTvChannel
+import com.nuvio.app.features.livetv.LiveTvScreen
+import com.nuvio.app.features.livetv.LiveTvVodPlayback
 import com.nuvio.app.features.player.PlayerBackReleaseGuard
 import com.nuvio.app.features.player.PlayerBackRequest
 import com.nuvio.app.features.profiles.ActiveProfileMiniAvatar
@@ -109,6 +117,7 @@ import kotlinx.coroutines.flow.Flow
 import nuvio.composeapp.generated.resources.Res
 import nuvio.composeapp.generated.resources.compose_nav_home
 import nuvio.composeapp.generated.resources.compose_nav_library
+import nuvio.composeapp.generated.resources.compose_nav_live_tv
 import nuvio.composeapp.generated.resources.compose_nav_profile
 import nuvio.composeapp.generated.resources.compose_nav_search
 import nuvio.composeapp.generated.resources.compose_nav_settings
@@ -164,6 +173,7 @@ internal data class AppTabRequests(
     val homeScrollToTopRequests: Flow<Unit>,
     val searchScrollToTopRequests: Flow<Unit>,
     val libraryScrollToTopRequests: Flow<Unit>,
+    val liveTvScrollToTopRequests: Flow<Unit>,
     val settingsRootActionRequests: Flow<Unit>,
 )
 
@@ -176,11 +186,15 @@ internal data class AppTabActions(
     val onLibrarySectionViewAllClick: ((LibrarySection, LibrarySortOption) -> Unit)? = null,
     val onCloudFilePlay: ((CloudLibraryItem, CloudLibraryFile) -> Unit)? = null,
     val onConnectCloudClick: (() -> Unit)? = null,
+    val onConnectTrackingClick: (() -> Unit)? = null,
     val onDownloadsClick: () -> Unit = {},
     val onCalendarClick: () -> Unit = {},
     val onContinueWatchingClick: ((ContinueWatchingItem) -> Unit)? = null,
     val onContinueWatchingLongPress: ((ContinueWatchingItem) -> Unit)? = null,
+    val onLiveTvChannelClick: (LiveTvChannel) -> Unit = {},
+    val onLiveTvVodClick: (LiveTvVodPlayback) -> Unit = {},
     val onSwitchProfile: (() -> Unit)? = null,
+    val onEditProfile: (() -> Unit)? = null,
     val onSettingsPageClick: ((pageName: String, title: String) -> Unit)? = null,
     val onHomescreenSettingsClick: () -> Unit = {},
     val onCatalogsSettingsClick: () -> Unit = {},
@@ -261,6 +275,7 @@ internal fun AppTabHost(
                             continueWatchingDisintegrationRequest = state.continueWatchingDisintegrationRequest,
                             onFolderClick = actions.onFolderClick,
                             onInitialContentRendered = actions.onInitialHomeContentRendered,
+                            onOpenAddons = actions.onAddonsSettingsClick,
                         )
                     }
                 }
@@ -288,12 +303,24 @@ internal fun AppTabHost(
                     onSectionViewAllClick = actions.onLibrarySectionViewAllClick,
                     onCloudFilePlay = actions.onCloudFilePlay,
                     onConnectCloudClick = actions.onConnectCloudClick,
+                    onConnectTrackingClick = actions.onConnectTrackingClick,
                     onCatalogClick = actions.onCatalogClick,
                     onPreviewClick = actions.onPosterClick,
                     onPreviewLongClick = actions.onPosterLongClick,
                     onDownloadsClick = actions.onDownloadsClick,
                     onCalendarClick = actions.onCalendarClick,
                     disintegrationRequest = state.libraryDisintegrationRequest,
+                )
+            }
+
+            AppScreenTab.LiveTv -> {
+                LiveTvScreen(
+                    modifier = contentModifier,
+                    topChromePadding = state.topChromePadding,
+                    scrollToTopRequests = requests.liveTvScrollToTopRequests,
+                    onChannelClick = actions.onLiveTvChannelClick,
+                    onVodClick = actions.onLiveTvVodClick,
+                    onSportsEventClick = { preview -> actions.onPosterClick?.invoke(preview) },
                 )
             }
 
@@ -308,6 +335,8 @@ internal fun AppTabHost(
                     isSelectedTab = selectedTab == AppScreenTab.Settings,
                     onNavigatePage = actions.onSettingsPageClick,
                     onSwitchProfile = actions.onSwitchProfile,
+                    onEditProfile = actions.onEditProfile,
+                    onPosterClick = actions.onPosterClick,
                     onHomescreenClick = actions.onHomescreenSettingsClick,
                     onCatalogsClick = actions.onCatalogsSettingsClick,
                     onMetaScreenClick = actions.onMetaScreenSettingsClick,
@@ -331,6 +360,7 @@ internal fun AppTabHost(
 @Composable
 internal fun TabletFloatingTopBar(
     selectedTab: AppScreenTab,
+    showLiveTv: Boolean = false,
     onTabSelected: (AppScreenTab) -> Unit,
     onProfileSelected: (NuvioProfile) -> Unit,
     onAddProfileRequested: () -> Unit,
@@ -339,6 +369,7 @@ internal fun TabletFloatingTopBar(
     hazeState: HazeState? = null,
     scrollState: NuvioNavBarScrollState? = null,
     windowWidth: Dp? = null,
+    defaultIconColorOverride: Color? = null,
     modifier: Modifier = Modifier,
 ) {
     val tokens = MaterialTheme.nuvio
@@ -359,11 +390,17 @@ internal fun TabletFloatingTopBar(
     val isScrolled = supportsScrollFrostedHaze && isScrolledAwayFromTop
     val isFrosted = isScrolled || isHovered || isProfileSwitcherOpen
 
+    // Static glass / performance mode: no live Haze (and never stacked on
+    // the static slice); higher-alpha fill + existing sheen stays frosted.
+    val liveBlurEnabled = rememberLiveBlurEnabled()
+    val glassActive = isGlassUiActive()
+    val useLiveBlur = isFrosted && liveBlurEnabled && !glassActive
     val surfaceColor by animateColorAsState(
-        targetValue = if (isFrosted) {
-            Color(0xFF1C1C1E).copy(alpha = 0.30f)
-        } else {
-            Color(0xFF0F0F11).copy(alpha = 0.20f)
+        targetValue = when {
+            !isFrosted -> Color(0xFF0F0F11).copy(alpha = 0.20f)
+            useLiveBlur -> Color(0xFF1C1C1E).copy(alpha = 0.30f)
+            glassActive -> Color(0xFF1C1C1E).copy(alpha = 0.45f)
+            else -> Color(0xFF1C1C1E).copy(alpha = 0.62f)
         },
         animationSpec = tween(
             durationMillis = 320,
@@ -483,8 +520,9 @@ internal fun TabletFloatingTopBar(
         val chipShape = tokens.shapes.chip
         val pillModifier = Modifier
             .clip(chipShape)
+            .appGlassBackdrop(chipShape)
             .then(
-                if (isFrosted && hazeState != null) {
+                if (useLiveBlur && hazeState != null) {
                     Modifier.hazeEffect(state = hazeState) {
                         blurRadius = 14.dp
                     }
@@ -545,7 +583,7 @@ internal fun TabletFloatingTopBar(
                                 tint = if (selectedTab == AppScreenTab.Home) {
                                     tokens.colors.textPrimary
                                 } else {
-                                    Color.White.copy(alpha = 0.70f)
+                                    defaultIconColorOverride ?: Color.White.copy(alpha = 0.70f)
                                 },
                             )
                         },
@@ -568,7 +606,7 @@ internal fun TabletFloatingTopBar(
                                 tint = if (selectedTab == AppScreenTab.Search) {
                                     tokens.colors.textPrimary
                                 } else {
-                                    Color.White.copy(alpha = 0.70f)
+                                    defaultIconColorOverride ?: Color.White.copy(alpha = 0.70f)
                                 },
                             )
                         },
@@ -591,11 +629,36 @@ internal fun TabletFloatingTopBar(
                                 tint = if (selectedTab == AppScreenTab.Library) {
                                     tokens.colors.textPrimary
                                 } else {
-                                    Color.White.copy(alpha = 0.70f)
+                                    defaultIconColorOverride ?: Color.White.copy(alpha = 0.70f)
                                 },
                             )
                         },
                     )
+                    if (showLiveTv) {
+                        TabletTopPillItem(
+                            label = stringResource(Res.string.compose_nav_live_tv),
+                            selected = selectedTab == AppScreenTab.LiveTv,
+                            focusId = "top_nav_live_tv",
+                            onClick = { onTabSelected(AppScreenTab.LiveTv) },
+                            labelFraction = labelFraction,
+                            pillHeight = pillHeight,
+                            expandedHorizontalPadding = expandedHorizontalPadding,
+                            collapsedHorizontalPadding = iconCollapsedPadding,
+                            textStyle = labelTextStyle,
+                            icon = {
+                                Icon(
+                                    imageVector = Icons.Filled.Tv,
+                                    contentDescription = stringResource(Res.string.compose_nav_live_tv),
+                                    modifier = Modifier.size(navIconSize),
+                                    tint = if (selectedTab == AppScreenTab.LiveTv) {
+                                        tokens.colors.textPrimary
+                                    } else {
+                                        defaultIconColorOverride ?: Color.White.copy(alpha = 0.70f)
+                                    },
+                                )
+                            },
+                        )
+                    }
                     TabletTopPillItem(
                         label = stringResource(Res.string.compose_nav_settings),
                         selected = selectedTab == AppScreenTab.Settings,
@@ -713,6 +776,7 @@ private fun TabletTopPillItem(
 @Composable
 internal fun DesktopHoverSidebar(
     selectedTab: AppScreenTab,
+    showLiveTv: Boolean = false,
     onTabSelected: (AppScreenTab) -> Unit,
     onProfileSelected: (NuvioProfile) -> Unit,
     onAddProfileRequested: () -> Unit,
@@ -722,6 +786,7 @@ internal fun DesktopHoverSidebar(
     hoverSource: MutableInteractionSource = remember { MutableInteractionSource() },
     profileStackVisible: Boolean = false,
     onProfileStackVisibleChange: (Boolean) -> Unit = {},
+    defaultIconColorOverride: Color? = null,
     modifier: Modifier = Modifier,
 ) {
     val tokens = MaterialTheme.nuvio
@@ -737,13 +802,24 @@ internal fun DesktopHoverSidebar(
         onTabSelected(tab)
     }
 
+    val glassActive = isGlassUiActive()
+    val onAppBackground = LocalAppBackgroundActive.current
     Surface(
         modifier = modifier
             .width(sidebarWidth)
             .fillMaxHeight()
             .hoverable(hoverSource)
-            .zIndex(NuvioTokens.Z.navigation),
-        color = tokens.colors.background.copy(alpha = backgroundAlpha),
+            .zIndex(NuvioTokens.Z.navigation)
+            .appGlassBackdrop(RoundedCornerShape(0.dp), alpha = backgroundAlpha),
+        // With a background image the background token is Transparent;
+        // copy(alpha=) would resurrect pure black over it. Glass gets a
+        // translucent fill over its slice; image-only gets a translucent
+        // scrim so the custom background still shows through.
+        color = when {
+            glassActive -> Color(0xFF1C1C1E).copy(alpha = 0.45f * backgroundAlpha)
+            onAppBackground -> Color.Black.copy(alpha = 0.35f * backgroundAlpha)
+            else -> tokens.colors.background.copy(alpha = backgroundAlpha)
+        },
         contentColor = tokens.colors.textPrimary,
     ) {
         BoxWithConstraints(
@@ -762,7 +838,8 @@ internal fun DesktopHoverSidebar(
             } else {
                 0.dp
             }
-            val navColumnHeight = DesktopSidebarItemHeight * AppScreenTab.entries.size
+            val navColumnHeight = DesktopSidebarItemHeight *
+                (AppScreenTab.entries.size - if (showLiveTv) 0 else 1)
             val centeredNavTop = ((maxHeight - navColumnHeight) / 2).coerceAtLeast(0.dp)
             val availableNavOffset = (maxHeight - navColumnHeight - centeredNavTop).coerceAtLeast(0.dp)
             val navColumnOffset = (minNavTop - centeredNavTop)
@@ -828,6 +905,7 @@ internal fun DesktopHoverSidebar(
                     label = stringResource(Res.string.compose_nav_home),
                     selected = selectedTab == AppScreenTab.Home,
                     expanded = sidebarExpanded,
+                    defaultIconColorOverride = defaultIconColorOverride,
                     onClick = { selectTab(AppScreenTab.Home) },
                 ) { color ->
                     Icon(
@@ -842,6 +920,7 @@ internal fun DesktopHoverSidebar(
                     label = stringResource(Res.string.compose_nav_search),
                     selected = selectedTab == AppScreenTab.Search,
                     expanded = sidebarExpanded,
+                    defaultIconColorOverride = defaultIconColorOverride,
                     onClick = { selectTab(AppScreenTab.Search) },
                 ) { color ->
                     Icon(
@@ -856,6 +935,7 @@ internal fun DesktopHoverSidebar(
                     label = stringResource(Res.string.compose_nav_library),
                     selected = selectedTab == AppScreenTab.Library,
                     expanded = sidebarExpanded,
+                    defaultIconColorOverride = defaultIconColorOverride,
                     onClick = { selectTab(AppScreenTab.Library) },
                 ) { color ->
                     Icon(
@@ -865,11 +945,29 @@ internal fun DesktopHoverSidebar(
                         tint = color,
                     )
                 }
+                if (showLiveTv) {
+                    DesktopSidebarItem(
+                        id = "sidebar_live_tv",
+                        label = stringResource(Res.string.compose_nav_live_tv),
+                        selected = selectedTab == AppScreenTab.LiveTv,
+                        expanded = sidebarExpanded,
+                        defaultIconColorOverride = defaultIconColorOverride,
+                        onClick = { selectTab(AppScreenTab.LiveTv) },
+                    ) { color ->
+                        Icon(
+                            imageVector = Icons.Filled.Tv,
+                            contentDescription = stringResource(Res.string.compose_nav_live_tv),
+                            modifier = Modifier.size(DesktopSidebarIconSize),
+                            tint = color,
+                        )
+                    }
+                }
                 DesktopSidebarItem(
                     id = "sidebar_settings",
                     label = stringResource(Res.string.compose_settings_page_root),
                     selected = selectedTab == AppScreenTab.Settings,
                     expanded = sidebarExpanded,
+                    defaultIconColorOverride = defaultIconColorOverride,
                     onClick = { selectTab(AppScreenTab.Settings) },
                 ) { color ->
                     Icon(
@@ -951,10 +1049,15 @@ private fun DesktopSidebarItem(
     selected: Boolean,
     expanded: Boolean,
     onClick: () -> Unit,
+    defaultIconColorOverride: Color? = null,
     icon: @Composable (Color) -> Unit,
 ) {
     val tokens = MaterialTheme.nuvio
-    val contentColor = if (selected) tokens.colors.textPrimary else tokens.colors.textMuted
+    val contentColor = if (selected) {
+        tokens.colors.textPrimary
+    } else {
+        defaultIconColorOverride ?: tokens.colors.textMuted
+    }
     val iconColor = if (selected) tokens.colors.onAccent else contentColor
 
     Surface(

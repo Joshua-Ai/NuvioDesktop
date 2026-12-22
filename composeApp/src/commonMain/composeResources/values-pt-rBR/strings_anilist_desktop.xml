@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_anilist_paste_link">Colar link de login</string>
+    <string name="settings_anilist_paste_title">Concluir o login no AniList</string>
+    <string name="settings_anilist_paste_description">No computador, o navegador pode não enviar você de volta ao Nuvio automaticamente. Depois de aprovar, copie o endereço completo do navegador (começa com nuvio://auth/anilist e contém access_token) e cole aqui. Você também pode colar apenas o token de acesso.</string>
+    <string name="settings_anilist_paste_label">Link de login ou token de acesso</string>
+    <string name="settings_anilist_paste_action">Conectar</string>
+    <string name="settings_anilist_paste_invalid">Isso não parece um link de login do AniList. Copie o endereço completo depois de aprovar no navegador e tente novamente.</string>
+</resources>

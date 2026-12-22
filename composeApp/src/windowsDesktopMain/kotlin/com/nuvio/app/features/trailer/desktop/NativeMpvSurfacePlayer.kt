@@ -68,9 +68,24 @@ internal class NativeMpvSurfacePlayer(
         thread(name = "nuvio-trailer-mpv", isDaemon = true) { run() }
     }
 
-    fun setSize(width: Int, height: Int) {
+    /**
+     * Sets the software-render buffer size for a [width]x[height] surface,
+     * scaled down to fit [maxWidth]x[maxHeight]. Callers pass a smaller cap
+     * in performance mode (ambient trailers are gradient-covered; Skia
+     * upscales on the GPU), which cuts the per-frame CPU scale/convert and
+     * texture re-upload proportionally. Changing the cap reallocates the
+     * buffers on the player thread.
+     */
+    fun setSize(
+        width: Int,
+        height: Int,
+        maxWidth: Int = MaxFrameWidth,
+        maxHeight: Int = MaxFrameHeight,
+    ) {
         if (width < MinFrameSide || height < MinFrameSide) return
-        val scale = minOf(1f, MaxFrameWidth.toFloat() / width, MaxFrameHeight.toFloat() / height)
+        val cappedWidth = maxWidth.coerceIn(MinFrameSide, MaxFrameWidth)
+        val cappedHeight = maxHeight.coerceIn(MinFrameSide, MaxFrameHeight)
+        val scale = minOf(1f, cappedWidth.toFloat() / width, cappedHeight.toFloat() / height)
         val targetWidth = (width * scale).roundToInt().coerceAtLeast(MinFrameSide)
         val targetHeight = (height * scale).roundToInt().coerceAtLeast(MinFrameSide)
         requestedSize = (targetWidth.toLong() shl 32) or targetHeight.toLong()

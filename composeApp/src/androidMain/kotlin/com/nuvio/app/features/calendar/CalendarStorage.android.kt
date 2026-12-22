@@ -34,4 +34,11 @@ internal actual object CalendarStorage {
             ?.putString(ProfileScopedKey.of(viewModeKey), value)
             ?.apply()
     }
+
+    actual fun removePayload(profileId: Int) {
+        preferences?.edit()
+            ?.remove(ProfileScopedKey.of(payloadKey, profileId))
+            ?.remove(ProfileScopedKey.of(viewModeKey, profileId))
+            ?.apply()
+    }
 }

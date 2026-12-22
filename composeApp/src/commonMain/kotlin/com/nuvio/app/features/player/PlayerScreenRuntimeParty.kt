@@ -61,6 +61,7 @@ import com.nuvio.app.features.party.PartyRepository
 import com.nuvio.app.features.party.PartySource
 import com.nuvio.app.features.party.PartyStream
 import com.nuvio.app.features.party.isShareableStreamUrl
+import com.nuvio.app.features.party.isLive
 import com.nuvio.app.features.party.PartySync
 import com.nuvio.app.features.party.message
 import com.nuvio.app.features.party.UnreadBadge
@@ -79,6 +80,7 @@ import nuvio.composeapp.generated.resources.party_action_speed
 import nuvio.composeapp.generated.resources.party_behind
 import nuvio.composeapp.generated.resources.party_caught_up
 import nuvio.composeapp.generated.resources.party_host_only_note
+import nuvio.composeapp.generated.resources.party_live_tv_unavailable
 import nuvio.composeapp.generated.resources.party_paused_for_you
 import nuvio.composeapp.generated.resources.party_reconnecting
 import nuvio.composeapp.generated.resources.party_waiting
@@ -93,11 +95,15 @@ import kotlin.time.TimeSource
 internal val PlayerScreenRuntime.partyKey: String
     get() = partyMediaKey(parentMetaType, parentMetaId, activeSeasonNumber, activeEpisodeNumber)
 
+// Live TV never syncs with a party (position/seek/rate are meaningless
+// there and the IPTV stream URL must not be shared); the panel stays
+// reachable for chat/leave/end.
 internal val PlayerScreenRuntime.isPartySynced: Boolean
-    get() = PartyRepository.state.value.party?.media?.key == partyKey
+    get() = !isLiveTvPlayback && PartyRepository.state.value.party?.media?.key == partyKey
 
 internal val PlayerScreenRuntime.isPartyControlLocked: Boolean
-    get() = PartyRepository.state.value.party?.let { party -> !party.canControl && party.media.key == partyKey } == true
+    get() = !isLiveTvPlayback &&
+        PartyRepository.state.value.party?.let { party -> !party.canControl && party.media.key == partyKey } == true
 
 internal fun PlayerScreenRuntime.partyBlocksControl(): Boolean {
     if (!isPartyControlLocked) return false
@@ -123,11 +129,17 @@ internal fun PlayerScreenRuntime.openPartyPanel() {
 }
 
 internal fun PlayerScreenRuntime.switchPartyMedia() {
+    if (isLiveTvPlayback) return
     PartyRepository.publishMedia(currentPartyMedia(), positionMs = playbackSnapshot.positionMs)
 }
 
 internal fun PlayerScreenRuntime.watchWithParty() {
     val media = PartyRepository.state.value.party?.media ?: return
+    // A party created elsewhere on Live TV must not launch live via the VOD path.
+    if (media.isLive) {
+        scope.launch { showPartyMessage(getString(Res.string.party_live_tv_unavailable)) }
+        return
+    }
     showPartyPanel = false
     flushWatchProgress()
     args.onOpenPartyMedia(media)
@@ -207,6 +219,7 @@ internal fun PlayerScreenRuntime.currentPartyMedia(): PartyMedia = PartyMedia(
 )
 
 internal fun PlayerScreenRuntime.currentPartyStream(): PartyStream? {
+    if (isLiveTvPlayback) return null
     val stream = activeStream ?: return null
     if (!isShareableStreamUrl(activeSourceUrl) || activeSourceAudioUrl != null) return null
     // A media server stream that signs in through its headers would hand the server token to every member.
@@ -249,6 +262,7 @@ internal fun PlayerScreenRuntime.publishPartyPlayback(
 }
 
 internal fun PlayerScreenRuntime.startParty() {
+    if (isLiveTvPlayback) return
     scope.launch {
         val error = PartyRepository.create(currentPartyMedia()) ?: return@launch
         val message = getString(error.messageRes)
@@ -264,6 +278,14 @@ private fun PlayerScreenRuntime.applyPartyPaused(paused: Boolean, force: Boolean
 
 private fun PlayerScreenRuntime.handlePartyMediaChange(media: PartyMedia) {
     if (media.key == partyKey) return
+    if (media.isLive) {
+        // Never launch/sync Live TV through a party; panel stays for chat/leave.
+        showPartyChat = false
+        showPartyPanel = true
+        partyPanelToken += 1L
+        scope.launch { showPartyMessage(getString(Res.string.party_live_tv_unavailable)) }
+        return
+    }
     val season = media.season
     val episode = media.episode
     if (media.metaId == parentMetaId && isSeries && season != null && episode != null) {
@@ -291,7 +313,7 @@ internal fun PlayerScreenRuntime.BindPartyEffects() {
     val partyState by PartyRepository.state.collectAsState()
     val partyId = partyState.party?.id
     val key = partyKey
-    val sharing = partyState.party?.let { it.isHost && it.sharing } == true
+    val sharing = !isLiveTvPlayback && partyState.party?.let { it.isHost && it.sharing } == true
     val sharedStream = if (sharing) currentPartyStream() else null
 
     DisposableEffect(playerController) {
@@ -333,7 +355,7 @@ internal fun PlayerScreenRuntime.BindPartyEffects() {
         val previous = partyPreviousKey
         partyPreviousKey = key
         val party = PartyRepository.state.value.party ?: return@LaunchedEffect
-        if (previous != null && previous != key && party.media.key == previous) {
+        if (!isLiveTvPlayback && previous != null && previous != key && party.media.key == previous) {
             PartyRepository.publishMedia(currentPartyMedia(), positionMs = 0L)
         }
     }
@@ -382,7 +404,7 @@ internal fun PlayerScreenRuntime.BindPartyEffects() {
                 ?.takeIf { partyBehind && party.media.key == partyKey }
                 ?.let { PartySync.expectedPositionMs(it, PartyRepository.nowMs(), snapshot.durationMs) - currentPlaybackPositionMs() }
             val status = when {
-                errorMessage != null || awayFromPlayback -> PartyMemberStatus.Browsing
+                errorMessage != null || awayFromPlayback || isLiveTvPlayback -> PartyMemberStatus.Browsing
                 behindGap != null -> PartyMemberStatus.Behind
                 !initialLoadCompleted -> PartyMemberStatus.Loading
                 snapshot.isLoading && !snapshot.isEnded -> {
@@ -405,7 +427,7 @@ internal fun PlayerScreenRuntime.BindPartyEffects() {
             }
 
             val controller = playerController
-            if (party.media.key != partyKey || controller == null || errorMessage != null || awayFromPlayback) {
+            if (isLiveTvPlayback || party.media.key != partyKey || controller == null || errorMessage != null || awayFromPlayback) {
                 clearPartyNudge()
                 continue
             }
@@ -529,7 +551,7 @@ internal fun PlayerScreenRuntime.BindPartyEffects() {
             val othersWatching = party.presence.values.any {
                 it.memberId != party.memberId && it.mediaKey == party.media.key && it.status != PartyMemberStatus.Browsing
             }
-            if (party.media.key == partyKey && playback != null && !playback.paused && !othersWatching) {
+            if (!isLiveTvPlayback && party.media.key == partyKey && playback != null && !playback.paused && !othersWatching) {
                 PartyRepository.publishPlayback(paused = true, positionMs = playbackSnapshot.positionMs, rate = playback.rate)
             }
             PartyRepository.setLocalStatus(PartyMemberStatus.Browsing, null)
@@ -578,7 +600,8 @@ internal fun BoxScope.RenderParty(
             onShowChatChange = { showPartyChat = it },
             playerMedia = currentPartyMedia(),
             isSupported = PartyRepository.available.collectAsStateWithLifecycle().value,
-            canStart = PartyRepository.canUse,
+            canStart = PartyRepository.canUse && !isLiveTvPlayback,
+            liveTv = isLiveTvPlayback,
             onStart = { startParty() },
             onSwitchParty = { switchPartyMedia() },
             onWatchWithParty = { watchWithParty() },

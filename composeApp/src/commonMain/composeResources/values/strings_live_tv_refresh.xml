@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="live_tv_refresh_channels_done">Playlist updated (%1$d channels)</string>
+    <string name="live_tv_refresh_done">Updated</string>
+    <string name="live_tv_refresh_failed">Couldn\'t refresh: %1$s</string>
+    <string name="live_tv_transfer_section_title">Export / Import Sources</string>
+    <string name="live_tv_transfer_description">Copy all Live TV sources as JSON, or paste an export to import it. Playlists and EPG sources are added (duplicates skipped); an imported Xtream or Stalker provider replaces the current one.</string>
+    <string name="live_tv_transfer_warning">Warning: the export contains your Xtream/Stalker passwords and any credentials embedded in playlist or EPG URLs. Keep it private and only import exports you trust.</string>
+    <string name="live_tv_transfer_copied">Sources copied to the clipboard. Treat the export as a password.</string>
+    <string name="live_tv_transfer_copy_export">Copy Export</string>
+    <string name="live_tv_transfer_paste_label">Paste source export JSON</string>
+    <string name="live_tv_transfer_import_title">Import Live TV sources?</string>
+    <string name="live_tv_transfer_import_message">This export contains %1$s. Playlists and EPG sources will be added; an imported Xtream/Stalker provider will replace the current one, including its stored credentials.</string>
+    <string name="live_tv_transfer_read_failed">Could not read that export.</string>
+    <string name="live_tv_transfer_summary_playlists">%1$d playlist(s)</string>
+    <string name="live_tv_transfer_summary_xtream">Xtream provider</string>
+    <string name="live_tv_transfer_summary_stalker">Stalker provider</string>
+    <string name="live_tv_transfer_summary_epg">%1$d EPG source(s)</string>
+    <string name="live_tv_transfer_summary_none">no sources</string>
+    <string name="live_tv_transfer_imported_playlists">Imported %1$d playlist(s)</string>
+    <string name="live_tv_transfer_duplicates_skipped">%1$d duplicate(s) skipped</string>
+    <string name="live_tv_transfer_imported_epg">%1$d EPG source(s)</string>
+    <string name="live_tv_transfer_xtream_replaced">Xtream provider replaced</string>
+    <string name="live_tv_transfer_stalker_replaced">Stalker provider replaced</string>
+    <string name="live_tv_transfer_error_too_large">Import text is too large.</string>
+    <string name="live_tv_transfer_error_not_export">Not a Nuvio Live TV source export.</string>
+    <string name="live_tv_transfer_error_unsupported_version">Unsupported export version %1$d.</string>
+    <string name="live_tv_transfer_error_playlist_no_source">Playlist %1$d has no source.</string>
+    <string name="live_tv_transfer_imported_playlist_name">Imported playlist</string>
+    <string name="live_tv_transfer_error_epg_no_url">EPG source %1$d has no URL.</string>
+    <string name="live_tv_transfer_imported_epg_name">Imported EPG</string>
+    <string name="live_tv_transfer_error_too_many_entries">Too many entries in &quot;%1$s&quot;.</string>
+    <string name="live_tv_quality_play_anyway">Play anyway</string>
+</resources>

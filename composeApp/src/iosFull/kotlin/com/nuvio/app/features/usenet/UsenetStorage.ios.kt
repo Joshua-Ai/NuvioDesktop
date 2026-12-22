@@ -214,7 +214,7 @@ internal class DefaultsUsenetStatsStorage : UsenetStatsStorage {
         private set
 
     /** An account reset: the counts and the chosen filters go. They hold no credential and are shared by profiles. */
-    fun clearAll() {
+    override fun clearAll() {
         listOf(KEY, "period", "content").forEach(preferences::remove)
         generation += 1
     }

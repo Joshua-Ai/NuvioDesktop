@@ -17,14 +17,32 @@ data class EpisodeReleaseNotificationsUiState(
     val isEnabled: Boolean = false,
     val isLoading: Boolean = false,
     val permissionGranted: Boolean = false,
+    val scheduledCount: Int = 0,
+    val testTargetTitle: String? = null,
+    val isSendingTest: Boolean = false,
+    val statusMessage: String? = null,
     val errorMessage: String? = null,
 )
 
 @Serializable
 internal data class StoredEpisodeReleaseNotificationsPayload(
     val enabled: Boolean = false,
+    // Enhanced: when each library show started being followed, so episodes
+    // released before that date never alert; and the last built requests per
+    // show, reused when a later metadata/calendar refresh cannot rebuild
+    // them instead of silently dropping the schedule.
+    val followedShows: List<TrackedFollowedShow> = emptyList(),
+    val cachedRequests: Map<String, List<EpisodeReleaseNotificationRequest>> = emptyMap(),
 )
 
+@Serializable
+internal data class TrackedFollowedShow(
+    val contentId: String,
+    val contentType: String,
+    val followedOnIsoDate: String,
+)
+
+@Serializable
 internal data class EpisodeReleaseNotificationRequest(
     val requestId: String,
     val notificationTitle: String,
@@ -36,6 +54,24 @@ internal data class EpisodeReleaseNotificationRequest(
 
 internal const val EpisodeReleaseNotificationHour = 9
 internal const val EpisodeReleaseNotificationMinute = 0
+
+/** Saved-at timestamps before 2000-01-01 are placeholders, not a follow date. */
+internal const val MinReasonableSavedAtEpochMs = 946684800000L
+
+/**
+ * Enhanced followed-date rule: an episode alerts only when it releases today
+ * or later and not before the show was followed. A null [followedOnIsoDate]
+ * (calendar target that is not a library follow, e.g. progress/premiere)
+ * keeps the desktop calendar scope and only applies the today bound.
+ * ISO dates compare correctly as strings.
+ */
+internal fun isEpisodeReleaseAlertEligible(
+    releaseDateIso: String,
+    todayIsoDate: String,
+    followedOnIsoDate: String?,
+): Boolean =
+    releaseDateIso >= todayIsoDate &&
+        (followedOnIsoDate == null || releaseDateIso >= followedOnIsoDate)
 
 internal fun buildTrackedShowKey(
     type: String,

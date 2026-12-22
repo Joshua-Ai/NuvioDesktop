@@ -1,5 +1,7 @@
 package com.nuvio.app.features.collection
 
+import com.nuvio.app.features.profiles.ProfileRepository
+import kotlinx.atomicfu.locks.synchronized
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -19,73 +21,168 @@ object CollectionMobileSettingsRepository {
         encodeDefaults = true
     }
 
+    // Guards all state below. This repository is touched from the UI,
+    // profile switch, and (via CollectionRepository) sync threads; the
+    // previous unsynchronized read-modify-write could persist one
+    // profile's GIF overrides under the next profile after a switch.
+    // Lock order: CollectionRepository.lock -> this lock. The callback
+    // into CollectionRepository therefore always runs after releasing it.
+    private val lock = Any()
+
     private val _uiState = MutableStateFlow(CollectionMobileSettingsUiState())
     val uiState: StateFlow<CollectionMobileSettingsUiState> = _uiState.asStateFlow()
 
     private var hasLoaded = false
+    private var loadedProfileId: Int? = null
 
     fun ensureLoaded() {
-        if (hasLoaded) return
-        loadFromDisk()
+        synchronized(lock) { ensureLoadedLocked() }
+    }
+
+    private fun ensureLoadedLocked() {
+        if (hasLoaded && loadedProfileId == ProfileRepository.activeProfileId) return
+        loadFromDiskLocked()
     }
 
     fun onProfileChanged() {
-        loadFromDisk()
+        synchronized(lock) { loadFromDiskLocked() }
         CollectionRepository.onMobileSettingsChanged()
     }
 
     fun clearLocalState() {
-        hasLoaded = false
-        _uiState.value = CollectionMobileSettingsUiState()
+        synchronized(lock) {
+            hasLoaded = false
+            loadedProfileId = null
+            _uiState.value = CollectionMobileSettingsUiState()
+        }
+    }
+
+    /**
+     * A profile was deleted: if its overrides are the ones in memory
+     * (including the no-surviving-profile case where no selectProfile
+     * follows), drop them so a later persist cannot resurrect them
+     * under a recreated profile reusing the same index.
+     */
+    fun onProfileDataRemoved(profileId: Int) {
+        synchronized(lock) {
+            if (loadedProfileId == profileId || ProfileRepository.activeProfileId == profileId) {
+                hasLoaded = false
+                loadedProfileId = null
+                _uiState.value = CollectionMobileSettingsUiState()
+            }
+        }
     }
 
     fun isFolderGifEnabled(collectionId: String, folderId: String): Boolean {
-        ensureLoaded()
-        return _uiState.value.folderGifOverrides[folderKey(collectionId, folderId)] ?: true
+        synchronized(lock) {
+            ensureLoadedLocked()
+            return _uiState.value.folderGifOverrides[folderKey(collectionId, folderId)] ?: true
+        }
     }
 
     fun applyToCollections(collections: List<Collection>): List<Collection> {
-        ensureLoaded()
-        return collections.map(::applyToCollection)
+        val overrides = synchronized(lock) {
+            ensureLoadedLocked()
+            _uiState.value.folderGifOverrides
+        }
+        if (overrides.isEmpty()) {
+            // Still normalize a stale false left by a removed override,
+            // but avoid copying every folder on the common path.
+            return if (collections.all { c -> c.folders.all { it.mobileFocusGifEnabled } }) {
+                collections
+            } else {
+                collections.map { applyOverrides(it, overrides) }
+            }
+        }
+        var changed = false
+        val mapped = collections.map { collection ->
+            applyOverrides(collection, overrides).also { if (it !== collection) changed = true }
+        }
+        // Identity-preserving: unchanged input returns the same list, so
+        // StateFlow collectors do not recompose shelves for a no-op.
+        return if (changed) mapped else collections
     }
 
     fun applyToCollection(collection: Collection): Collection {
-        ensureLoaded()
-        return collection.copy(
-            folders = collection.folders.map { folder ->
-                folder.copy(
-                    mobileFocusGifEnabled = isFolderGifEnabled(
-                        collectionId = collection.id,
-                        folderId = folder.id,
-                    ),
-                )
-            },
-        )
+        val overrides = synchronized(lock) {
+            ensureLoadedLocked()
+            _uiState.value.folderGifOverrides
+        }
+        return applyOverrides(collection, overrides)
+    }
+
+    private fun applyOverrides(
+        collection: Collection,
+        overrides: Map<String, Boolean>,
+    ): Collection {
+        var changed = false
+        val folders = collection.folders.map { folder ->
+            val enabled = overrides[folderKey(collection.id, folder.id)] ?: true
+            if (folder.mobileFocusGifEnabled == enabled) {
+                folder
+            } else {
+                changed = true
+                folder.copy(mobileFocusGifEnabled = enabled)
+            }
+        }
+        return if (changed) collection.copy(folders = folders) else collection
+    }
+
+    /** Drop a deleted/imported-away collection's GIF overrides. */
+    fun pruneCollection(collectionId: String) = pruneCollections(listOf(collectionId))
+
+    /** Batch form: one persist for import/remote-replace removals. */
+    fun pruneCollections(collectionIds: kotlin.collections.Collection<String>) {
+        if (collectionIds.isEmpty()) return
+        synchronized(lock) {
+            ensureLoadedLocked()
+            val prefixes = collectionIds.map { "${it.trim()}$FolderKeySeparator" }
+            val next = _uiState.value.folderGifOverrides
+                .filterKeys { key -> prefixes.none { key.startsWith(it) } }
+            if (next.size == _uiState.value.folderGifOverrides.size) return
+            _uiState.value = CollectionMobileSettingsUiState(folderGifOverrides = next)
+            persistLocked()
+        }
     }
 
     fun replaceCollectionFolderGifSettings(collectionId: String, folders: List<CollectionFolder>) {
-        ensureLoaded()
-        val collectionPrefix = "${collectionId.trim()}$FolderKeySeparator"
-        val next = _uiState.value.folderGifOverrides
-            .filterKeys { key -> !key.startsWith(collectionPrefix) }
-            .toMutableMap()
-        folders.forEach { folder ->
-            val key = folderKey(collectionId, folder.id)
-            if (folder.mobileFocusGifEnabled) {
-                next.remove(key)
-            } else {
-                next[key] = false
+        synchronized(lock) {
+            ensureLoadedLocked()
+            val collectionPrefix = "${collectionId.trim()}$FolderKeySeparator"
+            val next = _uiState.value.folderGifOverrides
+                .filterKeys { key -> !key.startsWith(collectionPrefix) }
+                .toMutableMap()
+            folders.forEach { folder ->
+                if (!isValidOverrideId(collectionId) || !isValidOverrideId(folder.id)) return@forEach
+                val key = folderKey(collectionId, folder.id)
+                if (folder.mobileFocusGifEnabled) {
+                    next.remove(key)
+                } else {
+                    next[key] = false
+                }
             }
+            _uiState.value = CollectionMobileSettingsUiState(folderGifOverrides = next)
+            persistLocked()
         }
-        _uiState.value = CollectionMobileSettingsUiState(folderGifOverrides = next)
-        persist()
         CollectionRepository.onMobileSettingsChanged()
     }
 
-    private fun loadFromDisk() {
+    private fun loadFromDiskLocked() {
+        val profileId = ProfileRepository.activeProfileId
+        // Bound decode memory before parsing: the entry cap below only
+        // applies after the whole payload is already in memory.
+        val payload = CollectionMobileSettingsStorage.loadPayload(profileId)
+            ?.takeIf { it.length <= MAX_OVERRIDE_PAYLOAD_CHARS }
+            .orEmpty()
+            .trim()
+        if (ProfileRepository.activeProfileId != profileId) {
+            // Flipped mid-load: never serve the old profile's overrides
+            // as the new profile's. Reload for whoever is active now.
+            loadFromDiskLocked()
+            return
+        }
         hasLoaded = true
-
-        val payload = CollectionMobileSettingsStorage.loadPayload().orEmpty().trim()
+        loadedProfileId = profileId
         if (payload.isEmpty()) {
             _uiState.value = CollectionMobileSettingsUiState()
             return
@@ -99,20 +196,27 @@ object CollectionMobileSettingsRepository {
             folderGifOverrides = stored
                 ?.folderGifOverrides
                 .orEmpty()
+                .asSequence()
                 .mapNotNull { item ->
-                    if (item.collectionId.isBlank() || item.folderId.isBlank()) {
+                    if (!isValidOverrideId(item.collectionId) || !isValidOverrideId(item.folderId)) {
                         null
                     } else {
                         folderKey(item.collectionId, item.folderId) to item.enabled
                     }
                 }
+                // Uncapped synced/imported payloads must not grow this
+                // map (and every re-encode of it) without bound.
+                .take(MAX_FOLDER_GIF_OVERRIDES)
                 .toMap(),
         )
     }
 
-    private fun persist() {
+    private fun persistLocked() {
+        // Write under the profile these overrides were loaded for, not
+        // whichever profile happens to be active at write time.
+        val profileId = loadedProfileId ?: ProfileRepository.activeProfileId
         if (_uiState.value.folderGifOverrides.isEmpty()) {
-            CollectionMobileSettingsStorage.savePayload("")
+            CollectionMobileSettingsStorage.savePayload("", profileId)
             return
         }
         val payload = StoredCollectionMobileSettingsPayload(
@@ -133,14 +237,25 @@ object CollectionMobileSettingsRepository {
                 }
                 .sortedWith(compareBy<StoredFolderGifOverride> { it.collectionId }.thenBy { it.folderId }),
         )
-        CollectionMobileSettingsStorage.savePayload(json.encodeToString(payload))
+        CollectionMobileSettingsStorage.savePayload(json.encodeToString(payload), profileId)
     }
 
     private fun folderKey(collectionId: String, folderId: String): String =
         "${collectionId.trim()}$FolderKeySeparator${folderId.trim()}"
+
+    // Ids containing the separator (or only differing by whitespace)
+    // would collide / break the persist round-trip; refuse to store
+    // overrides for them instead of corrupting neighbouring entries.
+    private fun isValidOverrideId(id: String): Boolean =
+        id.isNotBlank() &&
+            id.length <= MAX_COLLECTION_STRING_CHARS &&
+            !id.contains(FolderKeySeparator) &&
+            id.none { it.isISOControl() }
 }
 
 private const val FolderKeySeparator = "\u001F"
+private const val MAX_FOLDER_GIF_OVERRIDES = 10_000
+private const val MAX_OVERRIDE_PAYLOAD_CHARS = 4_000_000
 
 @Serializable
 private data class StoredCollectionMobileSettingsPayload(

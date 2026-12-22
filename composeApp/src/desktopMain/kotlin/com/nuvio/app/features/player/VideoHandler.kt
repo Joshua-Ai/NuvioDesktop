@@ -54,6 +54,13 @@ internal fun installedPlayers(
                         environment[key]?.let { add(File(it, path)) }
                     }
                     environment["LOCALAPPDATA"]?.let { add(File(it, "Programs/$path")) }
+                    if (app.id == "mpv") {
+                        // mpv.net: same mpv option surface, different exe name.
+                        listOf("ProgramFiles", "ProgramFiles(x86)", "ProgramW6432").forEach { key ->
+                            environment[key]?.let { add(File(it, "mpv.net/mpvnet.exe")) }
+                        }
+                        environment["LOCALAPPDATA"]?.let { add(File(it, "Programs/mpv.net/mpvnet.exe")) }
+                    }
                     add(File(home, "scoop/apps/${app.id}/current/${app.id}.exe"))
                 }
                 DesktopHostOs.LINUX -> {
@@ -65,9 +72,19 @@ internal fun installedPlayers(
             }
             val name = if (os == DesktopHostOs.WINDOWS) "$binary.exe" else binary
             searchPath.forEach { add(File(it, name)) }
+            if (os == DesktopHostOs.WINDOWS && app.id == "mpv") {
+                searchPath.forEach { add(File(it, "mpvnet.exe")) }
+            }
         }
         candidates.firstOrNull { it.isAbsolute && it.isFile && it.canExecute() }
-            ?.let { InstalledPlayer(app, it, os) }
+            ?.let { file ->
+                val found = if (file.name.equals("mpvnet.exe", ignoreCase = true)) {
+                    app.copy(name = "mpv.net")
+                } else {
+                    app
+                }
+                InstalledPlayer(found, file, os)
+            }
     }
     val discovered = handlers.mapNotNull { it.toPlayer(os) }.sortedBy { it.app.name.lowercase() }
     return (known + discovered).distinctBy { it.app.id }
@@ -91,7 +108,9 @@ internal fun VideoHandler.toPlayer(os: DesktopHostOs, custom: Boolean = false): 
         executable.takeIf { it.isFile && it.canExecute() } ?: return null
     }
     val protocol = when (file.name.lowercase().removeSuffix(".exe")) {
-        "mpv" -> "mpv"
+        // mpv.net speaks the mpv CLI/IPC protocol under a different name;
+        // without the alias it fell to "basic" (no resume/headers/progress).
+        "mpv", "mpvnet" -> "mpv"
         "vlc" -> "vlc"
         "iina-cli" -> if (os == DesktopHostOs.MACOS) "iina" else null
         else -> null
@@ -99,10 +118,11 @@ internal fun VideoHandler.toPlayer(os: DesktopHostOs, custom: Boolean = false): 
     val key = (listOf(file.absolutePath) + arguments).joinToString("\u0000")
     val keyId = UUID.nameUUIDFromBytes(key.encodeToByteArray())
     val id = if (custom) "custom-$keyId" else protocol ?: "app-$keyId"
-    val label = when (protocol) {
-        "mpv" -> "mpv"
-        "vlc" -> "VLC"
-        "iina" -> "IINA"
+    val label = when {
+        file.name.lowercase().removeSuffix(".exe") == "mpvnet" -> "mpv.net"
+        protocol == "mpv" -> "mpv"
+        protocol == "vlc" -> "VLC"
+        protocol == "iina" -> "IINA"
         else -> name
     }
     val displayName = if (custom && protocol != null) "$label (${executable.parentFile.name})" else label

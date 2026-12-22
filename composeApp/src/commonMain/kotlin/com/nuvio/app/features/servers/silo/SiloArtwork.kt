@@ -18,7 +18,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.time.Clock
 
@@ -79,7 +78,13 @@ internal class SiloArtworkRefresher(
     /** A link to replace [stale] with, or null when there is no newer one. */
     suspend fun fresh(mark: SiloArtworkMark, stale: String): String? {
         val title = "${mark.connectionId}|${mark.contentId}"
-        val titleLock = synchronized(lock) { locks.getOrPut(title) { Mutex() } }
+        val titleLock = synchronized(lock) {
+            // Bound the lock map without dropping a mutex in use.
+            if (locks.size >= MAX_TITLES && title !in locks) {
+                locks.entries.removeAll { !it.value.isLocked }
+            }
+            locks.getOrPut(title) { Mutex() }
+        }
         val entry = titleLock.withLock {
             synchronized(lock) { entries[title] }?.takeIf { now() < it.untilMs }
                 ?: load(mark).also { loaded -> synchronized(lock) { entries[title] = loaded } }
@@ -91,30 +96,40 @@ internal class SiloArtworkRefresher(
     /** Silo allows about 20 calls a second per user, shared with browsing and playback: a few lookups at a time. */
     private suspend fun load(mark: SiloArtworkMark): Entry {
         synchronized(lock) {
-            if (entries.size >= MAX_TITLES) {
-                entries.clear()
-                locks.clear()
-            }
+            // Evict oldest entries only; clearing locks would drop mutexes
+            // other callers are holding and break single-flight per title.
+            while (entries.size >= MAX_TITLES) entries.remove(entries.keys.first())
+            pausedUntil.entries.removeAll { now() >= it.value }
             pausedUntil[mark.connectionId]
         }?.takeIf { now() < it }?.let { return Entry(null, it) }
+        // Queue wait is bounded separately from the fetch: a queue timeout
+        // (many links expiring together) must not pause the connection or
+        // negative-cache for a minute like a real fetch failure.
+        val acquired = withTimeoutOrNull(QUEUE_TIMEOUT_MS) {
+            permits.acquire()
+            true
+        }
+        if (acquired == null) return Entry(null, now() + QUEUE_RETRY_MS)
         var unreachable = true
-        val links = withTimeoutOrNull(FETCH_TIMEOUT_MS) {
-            try {
-                permits.withPermit {
-                    awaitSlot()
+        val links = try {
+            awaitSlot()
+            withTimeoutOrNull(FETCH_TIMEOUT_MS) {
+                try {
                     fetch(mark).also { unreachable = false }
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (error: ServerException) {
+                    log.w { "Fresh Silo artwork failed: ${error.failure} ${error.siloCode.orEmpty()}" }
+                    unreachable = error.failure == ServerFailure.UNREACHABLE || error.siloCode == "rate_limited"
+                    null
+                } catch (error: Exception) {
+                    log.w { "Fresh Silo artwork failed: ${error::class.simpleName}" }
+                    unreachable = false
+                    null
                 }
-            } catch (error: CancellationException) {
-                throw error
-            } catch (error: ServerException) {
-                log.w { "Fresh Silo artwork failed: ${error.failure} ${error.siloCode.orEmpty()}" }
-                unreachable = error.failure == ServerFailure.UNREACHABLE || error.siloCode == "rate_limited"
-                null
-            } catch (error: Exception) {
-                log.w { "Fresh Silo artwork failed: ${error::class.simpleName}" }
-                unreachable = false
-                null
             }
+        } finally {
+            permits.release()
         }
         if (links == null) {
             val until = now() + RETRY_AFTER_MS
@@ -141,6 +156,8 @@ internal class SiloArtworkRefresher(
         const val FETCH_SPACING_MS = 200L
         const val MAX_TITLES = 512
         const val FETCH_TIMEOUT_MS = 6_000L
+        const val QUEUE_TIMEOUT_MS = 6_000L
+        const val QUEUE_RETRY_MS = 5_000L
         const val RETRY_AFTER_MS = 60_000L
         const val RENEW_BEFORE_MS = 5 * 60_000L
         const val KEEP_MS = 60 * 60_000L

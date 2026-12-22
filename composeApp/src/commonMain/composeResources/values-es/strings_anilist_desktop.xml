@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_anilist_paste_link">Pegar enlace de inicio de sesión</string>
+    <string name="settings_anilist_paste_title">Completar el inicio de sesión en AniList</string>
+    <string name="settings_anilist_paste_description">En el escritorio, es posible que el navegador no te devuelva a Nuvio automáticamente. Después de aprobar, copia la dirección completa de tu navegador (empieza por nuvio://auth/anilist y contiene access_token) y pégala aquí. También puedes pegar solo el token de acceso.</string>
+    <string name="settings_anilist_paste_label">Enlace de inicio de sesión o token de acceso</string>
+    <string name="settings_anilist_paste_action">Conectar</string>
+    <string name="settings_anilist_paste_invalid">Eso no parece un enlace de inicio de sesión de AniList. Copia la dirección completa después de aprobar en tu navegador e inténtalo de nuevo.</string>
+</resources>

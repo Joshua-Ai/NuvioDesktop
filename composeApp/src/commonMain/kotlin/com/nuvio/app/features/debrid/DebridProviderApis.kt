@@ -45,11 +45,17 @@ internal data class DebridDeviceAuthorization(
     val friendlyVerificationUrl: String,
     val intervalSeconds: Int,
     val expiresAt: String?,
+    /** When this pending session was stored; 0 for payloads from before it was recorded. */
+    val startedAtEpochMs: Long = 0,
 )
+
+internal const val DEVICE_AUTH_MIN_INTERVAL_SECONDS = 5
 
 internal sealed interface DebridDeviceAuthorizationTokenResult {
     data class Authorized(val accessToken: String) : DebridDeviceAuthorizationTokenResult
     data object Pending : DebridDeviceAuthorizationTokenResult
+    /** Provider asked us to poll slower (slow_down / HTTP 429): back off, keep waiting. */
+    data object SlowDown : DebridDeviceAuthorizationTokenResult
     data object Expired : DebridDeviceAuthorizationTokenResult
     data object Unsupported : DebridDeviceAuthorizationTokenResult
     data class Failed(val message: String?) : DebridDeviceAuthorizationTokenResult
@@ -77,7 +83,7 @@ private class TorboxDebridProviderApi(
             verificationUrl = verificationUrl,
             friendlyVerificationUrl = data.friendlyVerificationUrl?.takeIf { it.isNotBlank() }
                 ?: verificationUrl,
-            intervalSeconds = data.interval?.coerceAtLeast(1) ?: 5,
+            intervalSeconds = data.interval?.coerceAtLeast(DEVICE_AUTH_MIN_INTERVAL_SECONDS) ?: 5,
             expiresAt = data.expiresAt?.takeIf { it.isNotBlank() },
         )
     }
@@ -294,7 +300,7 @@ internal fun premiumizeDeviceAuthorizationFromResponse(
         verificationUrl = verificationUrl,
         friendlyVerificationUrl = data.verificationUriComplete?.takeIf { it.isNotBlank() }
             ?: verificationUrl,
-        intervalSeconds = data.interval?.coerceAtLeast(1) ?: 5,
+        intervalSeconds = data.interval?.coerceAtLeast(DEVICE_AUTH_MIN_INTERVAL_SECONDS) ?: 5,
         expiresAt = data.expiresIn?.takeIf { it > 0 }?.let { "${it}s" },
     )
 }
@@ -327,6 +333,8 @@ internal fun torboxDeviceAuthorizationTokenResult(
             DebridDeviceAuthorizationTokenResult.Pending
         response.status == 410 ->
             DebridDeviceAuthorizationTokenResult.Expired
+        response.status == 429 ->
+            DebridDeviceAuthorizationTokenResult.SlowDown
         else ->
             DebridDeviceAuthorizationTokenResult.Failed(envelope?.detail ?: envelope?.error)
     }
@@ -340,11 +348,14 @@ internal fun premiumizeDeviceAuthorizationTokenResult(
         return DebridDeviceAuthorizationTokenResult.Authorized(accessToken)
     }
     return when (body?.error?.lowercase()) {
-        "authorization_pending", "slow_down" -> DebridDeviceAuthorizationTokenResult.Pending
+        "authorization_pending" -> DebridDeviceAuthorizationTokenResult.Pending
+        "slow_down" -> DebridDeviceAuthorizationTokenResult.SlowDown
         "invalid_grant", "expired_token" -> DebridDeviceAuthorizationTokenResult.Expired
         "access_denied" -> DebridDeviceAuthorizationTokenResult.Failed(body.errorDescription)
         else -> {
-            if (response.status == 400 && body?.error.isNullOrBlank()) {
+            if (response.status == 429) {
+                DebridDeviceAuthorizationTokenResult.SlowDown
+            } else if (response.status == 400 && body?.error.isNullOrBlank()) {
                 DebridDeviceAuthorizationTokenResult.Pending
             } else {
                 DebridDeviceAuthorizationTokenResult.Failed(body?.errorDescription ?: body?.error ?: response.rawBody)

@@ -156,6 +156,15 @@ actual object DebridSettingsStorage {
         )
     }
 
+    actual fun removeProfile(profileId: Int) {
+        val keys = syncKeys() + DebridProviders.all().map { pendingDeviceAuthorizationKey(it.id) }
+        keys.forEach { key ->
+            NSUserDefaults.standardUserDefaults.removeObjectForKey(
+                ProfileScopedKey.of(key, profileId),
+            )
+        }
+    }
+
     private fun loadBoolean(key: String): Boolean? {
         val defaults = NSUserDefaults.standardUserDefaults
         val scopedKey = ProfileScopedKey.of(key)

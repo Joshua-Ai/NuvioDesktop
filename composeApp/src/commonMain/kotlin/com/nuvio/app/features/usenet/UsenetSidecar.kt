@@ -1,6 +1,8 @@
 package com.nuvio.app.features.usenet
 
 import co.touchlab.kermit.Logger
+import com.nuvio.app.core.concurrent.PlaybackWorkGate
+import com.nuvio.app.features.settings.PerformanceSettingsRepository
 import com.nuvio.app.features.streams.StreamItem
 import com.nuvio.app.features.streams.StreamSubtitle
 import com.nuvio.app.features.streams.epochMs
@@ -85,6 +87,10 @@ internal class UsenetSidecar(
     /** Counts NZB downloads, outcomes and what each provider did; null in unit tests that do not look. */
     private val stats: UsenetSourceStats? = null,
 ) {
+    /** Stored settings with the performance-mode caps applied; see [UsenetConfiguration.effectiveForPerformanceMode]. */
+    private fun effectiveSettings(): UsenetConfiguration =
+        settings().effectiveForPerformanceMode(PerformanceSettingsRepository.isEnabled)
+
     private val mutex = Mutex()
     private val cleanup = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val http = createUsenetHttpClient(socketTimeoutMillis = 120_000, requestTimeoutMillis = 150_000)
@@ -122,7 +128,7 @@ internal class UsenetSidecar(
     )
 
     private fun preparationKey(stream: StreamItem, season: Int?, episode: Int?, profileId: Int?): PreparationKey {
-        val configuration = settings()
+        val configuration = effectiveSettings()
         val (engineSeason, engineEpisode) = engineEpisode(stream, season, episode)
         return PreparationKey(stream.nzbUrl, stream.nzbServers, nzbHeaders(stream, configuration), stream.fileIdx,
             stream.fileMustInclude, engineSeason, engineEpisode, configuration, profileId)
@@ -168,7 +174,7 @@ internal class UsenetSidecar(
     fun prewarm(): Job = cleanup.launch {
         mutex.withLock {
             if (sessionId != null) return@withLock
-            if (!appForeground || !settings().prewarmOnLaunch) {
+            if (!appForeground || !effectiveSettings().prewarmOnLaunch) {
                 stopLocked()
                 return@withLock
             }
@@ -183,14 +189,20 @@ internal class UsenetSidecar(
         }
     }
 
-    /** Results have made Usenet relevant. Warm only Go and its trust roots, for two idle minutes. */
+    /**
+     * Results have made Usenet relevant. Warm only Go and its trust roots, for two idle minutes.
+     * Skipped in performance mode: merely browsing sources must not spawn and
+     * hold the engine process on low-end hardware; Play starts it on demand.
+     * (An explicit prewarm-on-launch choice is still honoured by [prewarm].)
+     */
     fun prewarmForSources(): Job = cleanup.launch {
         mutex.withLock {
             if (!appForeground || sessionId != null) return@withLock
+            if (PerformanceSettingsRepository.isEnabled) return@withLock
             try {
                 start()
                 if (!appForeground) { stopLocked(); return@withLock }
-                if (!settings().prewarmOnLaunch) {
+                if (!effectiveSettings().prewarmOnLaunch) {
                     idleStop = cleanup.launch {
                         delay(120_000)
                         mutex.withLock { if (sessionId == null) stopLocked() }
@@ -205,6 +217,9 @@ internal class UsenetSidecar(
      * session. Only one candidate may own a prepared session; [owner] is the screen asking.
      */
     fun prefetch(owner: Any, stream: StreamItem, season: Int?, episode: Int?, profileId: Int?): Job {
+        // Speculative: never compete with the playing title in performance
+        // mode. Play resolves on demand instead; nothing is lost.
+        if (PlaybackWorkGate.shouldDeferNonessentialWork) return Job().apply { complete() }
         val key = preparationKey(stream, season, episode, profileId)
         if (!key.configuration.prefetchResults) return Job().apply { complete() }
         return synchronized(preparationGuard) {
@@ -217,7 +232,8 @@ internal class UsenetSidecar(
             cleanup.launch {
                 mutex.withLock {
                     // A session that plays is never replaced by a guess.
-                    if (!appForeground || !settings().prefetchResults || (sessionId != null && preparedStream == null)) {
+                    if (!appForeground || PlaybackWorkGate.shouldDeferNonessentialWork ||
+                        !effectiveSettings().prefetchResults || (sessionId != null && preparedStream == null)) {
                         return@withLock
                     }
                     if (preparedStream != null) releaseSessionLocked()
@@ -255,6 +271,57 @@ internal class UsenetSidecar(
         }
         return cleanup.launch {
             mutex.withLock { if (generation != null && preparedGeneration === generation) releaseSessionLocked() }
+        }
+    }
+
+    /**
+     * Account wipe: cancel any preparation, stop the engine (its provider
+     * credentials, sockets and article buffers go with it, and a prepared or
+     * playing session stops being playable), then delete the on-disk NZB
+     * cache, whose URLs carry indexer keys. Async on the cleanup scope so
+     * the wipe never blocks on the session mutex; the NZB cache is cleared
+     * only after the engine has stopped, so it cannot write entries back.
+     */
+    fun clearAllState(): Job {
+        synchronized(preparationGuard) {
+            preparationJob?.cancel()
+            preparationJob = null; preparationOwner = null; preparationKey = null
+            preparationGeneration = null
+        }
+        return cleanup.launch {
+            mutex.withLock {
+                stopLocked()
+                runCatching { host.clearNzbCache() }
+                synchronized(playingLock) { playing.clear() }
+                synchronized(tracesLock) { traces.clear() }
+            }
+        }
+    }
+
+    /**
+     * Profile deletion: cancel that profile's preparation and release its
+     * prepared session, so its provider credentials do not stay live in the
+     * engine. A session another profile is playing (prepared state already
+     * consumed) is left alone.
+     */
+    fun releaseProfile(profileId: Int): Job {
+        val generation = synchronized(preparationGuard) {
+            if (preparationKey?.profileId != profileId) {
+                null
+            } else {
+                preparationJob?.cancel()
+                preparationJob = null; preparationOwner = null; preparationKey = null
+                preparationGeneration.also { preparationGeneration = null }
+            }
+        }
+        return cleanup.launch {
+            mutex.withLock {
+                if (preparedKey?.profileId == profileId ||
+                    (generation != null && preparedGeneration === generation)
+                ) {
+                    releaseSessionLocked()
+                }
+            }
         }
     }
 
@@ -308,7 +375,7 @@ internal class UsenetSidecar(
     }
 
     private suspend fun openLocked(stream: StreamItem, season: Int?, episode: Int?, profileId: Int?): StreamItem {
-        val configuration = settings()
+        val configuration = effectiveSettings()
         val trace = Trace(configuration.fastMkvStartup, configuration.fastNzbFetch)
         var previousId = sessionId
         var openedId: String? = null
@@ -522,7 +589,7 @@ internal class UsenetSidecar(
         } catch (_: Exception) { stopLocked(); return }
         if (!appForeground) { stopLocked(); return }
         idleStop?.cancel()
-        if (settings().prewarmOnLaunch) { idleStop = null; return }
+        if (effectiveSettings().prewarmOnLaunch) { idleStop = null; return }
         // Keep the initialized Go runtime and trust roots across episode changes, while dropping
         // all provider sockets, credentials and article buffers.
         idleStop = cleanup.launch { delay(30_000); mutex.withLock { if (sessionId == null) stopLocked() } }
@@ -551,7 +618,7 @@ internal class UsenetSidecar(
         return cleanup.launch {
             invalidation.join()
             mutex.withLock {
-                if (!settings().cacheNzb) runCatching { host.clearNzbCache() }
+                if (!effectiveSettings().cacheNzb) runCatching { host.clearNzbCache() }
             }
             prewarm().join()
         }
@@ -560,7 +627,7 @@ internal class UsenetSidecar(
     @OptIn(ExperimentalUuidApi::class)
     private fun start(trace: Trace? = null) {
         idleStop?.cancel(); idleStop = null
-        val cfg = settings()
+        val cfg = effectiveSettings()
         // A settings change must not restart the engine underneath the playing source while its
         // replacement is still being prepared. The new memory target applies once no session owns it.
         if (host.isRunning() && endpoint != null &&

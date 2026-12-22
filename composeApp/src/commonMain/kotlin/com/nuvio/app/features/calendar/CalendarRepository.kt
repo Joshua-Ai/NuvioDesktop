@@ -3,6 +3,8 @@ package com.nuvio.app.features.calendar
 import co.touchlab.kermit.Logger
 import com.nuvio.app.core.auth.AuthRepository
 import com.nuvio.app.core.auth.AuthState
+import com.nuvio.app.core.concurrent.PlaybackConcurrencyLimiter
+import com.nuvio.app.core.concurrent.PlaybackWorkGate
 import com.nuvio.app.core.time.EpisodeReleaseDatePlatform
 import com.nuvio.app.core.time.parseEpisodeReleaseEpochMs
 import com.nuvio.app.features.library.LibraryRepository
@@ -24,6 +26,7 @@ import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -48,9 +51,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 
@@ -59,6 +60,7 @@ internal const val CALENDAR_FETCH_BATCH_SIZE = 6
 private const val TARGETS_SHARE_TIMEOUT_MS = 5_000L
 private const val SOURCE_WAIT_MS = 15_000L
 private const val REFRESH_DEBOUNCE_MS = 500L
+private const val TODAY_RECHECK_MS = 60_000L
 
 @OptIn(ExperimentalCoroutinesApi::class, FlowPreview::class)
 object CalendarRepository {
@@ -81,7 +83,17 @@ object CalendarRepository {
         onBufferOverflow = BufferOverflow.DROP_OLDEST,
     )
     val viewModeChanges: Flow<CalendarViewMode> = viewModeUpdates.asSharedFlow()
-    private val fetchPermits = Semaphore(CALENDAR_FETCH_CONCURRENCY)
+    // Fetch fan-out tightens during playback (2, or 1 in performance mode)
+    // instead of the fixed 3 competing with video on low-end hardware; the
+    // limiter re-reads the cap while work queues, so a refresh started
+    // before pressing play tightens when playback begins.
+    private val fetchPermits = PlaybackConcurrencyLimiter {
+        PlaybackWorkGate.cappedConcurrency(
+            normal = CALENDAR_FETCH_CONCURRENCY,
+            duringPlayback = 2,
+            duringPlaybackPerformance = 1,
+        )
+    }
     private val _isRefreshing = MutableStateFlow(false)
     val isRefreshing: StateFlow<Boolean> = _isRefreshing.asStateFlow()
     private val _completedRefreshes = MutableStateFlow(0)
@@ -205,14 +217,55 @@ object CalendarRepository {
         WatchProgressRepository.uiState.map { it.entries }.distinctUntilChanged(),
     ) { watchedKeys, entries -> CalendarWatched(watchedKeys, completedCalendarEpisodes(entries)) }
 
+    /**
+     * Local "today", re-checked while subscribed so an app left open
+     * overnight rolls over at midnight instead of grouping/badging by
+     * yesterday. There is no platform local-midnight epoch helper, and a
+     * once-a-minute check (only while a subscriber keeps uiState warm) is
+     * cheaper and DST-proof compared to computing the offset.
+     */
+    private val today: Flow<Long> = flow {
+        while (true) {
+            emit(calendarToday())
+            delay(TODAY_RECHECK_MS)
+        }
+    }.distinctUntilChanged()
+
+    // Date parsing/bucketing depends only on the series and the day. Keeping
+    // isRefreshing/artwork/watched out of this combine means a refresh toggle
+    // or a watched write elsewhere no longer re-parses every episode date
+    // and invalidates the whole calendar graph.
+    private val baseUiState: Flow<CalendarUiState> = combine(series, today) { series, today ->
+        buildCalendarUiState(series, today, isRefreshing = false, hasRefreshed = false)
+    }.distinctUntilChanged()
+
+    // Watched keys are only needed to blur unwatched thumbnails; with blur
+    // off this stays empty and watched changes never rebuild the calendar.
+    private val blurWatchedKeys: Flow<Set<String>> = combine(artwork, watched, baseUiState) { artwork, watched, base ->
+        if (!artwork.blurUnwatchedEpisodes) {
+            emptySet()
+        } else {
+            base.daysByDate.values.asSequence()
+                .flatMap { it.entries }
+                .filter(watched::contains)
+                .mapTo(HashSet()) { it.key }
+        }
+    }.distinctUntilChanged()
+
     val uiState: StateFlow<CalendarUiState> = combine(
-        series,
+        baseUiState,
         isRefreshing,
         completedRefreshes,
         artwork,
-        watched,
-    ) { series, refreshing, completed, artwork, watched ->
-        buildCalendarUiState(series, calendarToday(), refreshing, completed > 0, artwork, watched::contains)
+        blurWatchedKeys,
+    ) { base, refreshing, completed, artwork, watchedKeys ->
+        base.copy(
+            isRefreshing = refreshing,
+            hasRefreshed = completed > 0,
+            blurUnwatchedEpisodes = artwork.blurUnwatchedEpisodes,
+            useEpisodeThumbnails = artwork.useEpisodeThumbnails,
+            watchedKeys = watchedKeys,
+        )
     }.distinctUntilChanged()
         .stateIn(
             scope,
@@ -285,6 +338,12 @@ object CalendarRepository {
         loaded.value = null
     }
 
+    /** Profile deletion: a recreated index must not inherit the snapshot. */
+    fun removeProfileData(profileId: Int) {
+        CalendarStorage.removePayload(profileId)
+        if (loaded.value?.profileId == profileId) loaded.value = null
+    }
+
     suspend fun expireAll() {
         val current = withTimeoutOrNull(SOURCE_WAIT_MS) { syncScope.first() } ?: return
         val snapshot = ensureLoaded(current.profileId)
@@ -295,6 +354,16 @@ object CalendarRepository {
     }
 
     private suspend fun runRefresh(only: Set<String>?) {
+        // Stagger the whole refresh (remote pull, schedule fetches, snapshot
+        // saves) out of the first minute of playback (C13), and defer it
+        // until playback ends in performance mode; outside it the fetch
+        // concurrency cap above applies. Pending requests stay queued in
+        // the conflated channel, so deferred work catches up on exit
+        // instead of being dropped.
+        PlaybackWorkGate.awaitBackgroundWorkSlot(
+            performanceMs = PlaybackWorkGate.STARTUP_STAGGER_CALENDAR_PERFORMANCE_MS,
+            normalMs = PlaybackWorkGate.STARTUP_STAGGER_CALENDAR_MS,
+        )
         val current = withTimeoutOrNull(SOURCE_WAIT_MS) { syncScope.first() } ?: return
         var snapshot = ensureLoaded(current.profileId)
         if (only != null) {

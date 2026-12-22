@@ -36,7 +36,7 @@ import com.nuvio.app.core.auth.AuthState
 import com.nuvio.app.core.auth.DeviceSessionRegistration
 import com.nuvio.app.core.network.NetworkCondition
 import com.nuvio.app.core.network.NetworkStatusRepository
-import com.nuvio.app.core.sync.ProfileSettingsSync
+import com.nuvio.app.core.startup.StartupPreloader
 import com.nuvio.app.core.sync.SyncManager
 import com.nuvio.app.core.ui.LocalVerticalBarPadding
 import com.nuvio.app.core.ui.NativeProfileSwitcherController
@@ -44,18 +44,8 @@ import com.nuvio.app.core.ui.NativeTabBridge
 import com.nuvio.app.core.ui.NuvioTokens
 import com.nuvio.app.core.ui.PlatformBackHandler
 import com.nuvio.app.core.ui.nuvio
-import com.nuvio.app.features.addons.AddonRepository
-import com.nuvio.app.features.addons.enabledAddons
 import com.nuvio.app.features.auth.AuthScreen
-import com.nuvio.app.features.collection.CollectionRepository
-import com.nuvio.app.features.collection.CollectionSyncService
-import com.nuvio.app.features.downloads.DownloadsRepository
-import com.nuvio.app.features.home.HomeCatalogSettingsRepository
-import com.nuvio.app.features.library.LibraryRepository
 import com.nuvio.app.features.membership.MemberAccessRepository
-import com.nuvio.app.features.notifications.EpisodeReleaseNotificationsRepository
-import com.nuvio.app.features.p2p.P2pSettingsRepository
-import com.nuvio.app.features.player.PlayerSettingsRepository
 import com.nuvio.app.features.profiles.AvatarRepository
 import com.nuvio.app.features.profiles.RememberedStartup
 import com.nuvio.app.features.profiles.rememberedStartup
@@ -67,38 +57,21 @@ import com.nuvio.app.features.profiles.profileAvatarImageUrl
 import com.nuvio.app.features.settings.ThemeSettingsRepository
 import com.nuvio.app.features.settings.rememberPreloadedWordmark
 import com.nuvio.app.features.settings.wordmarkResource
-import com.nuvio.app.features.trakt.TraktAuthRepository
-import com.nuvio.app.features.trakt.TraktSettingsRepository
-import com.nuvio.app.features.watched.WatchedRepository
-import com.nuvio.app.features.watchprogress.ContinueWatchingPreferencesRepository
-import com.nuvio.app.features.watchprogress.ContinueWatchingEnrichmentCache
-import com.nuvio.app.features.watchprogress.WatchProgressRepository
 import com.nuvio.app.navigation.AppRoute
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+/**
+ * Warm every profile-bound repository before main content / after a
+ * profile switch. Delegates to [StartupPreloader]: parallel loads under
+ * a performance-mode concurrency cap, per-step failure isolation, and
+ * in-flight dedupe so the profile gate and first main composition
+ * joining at the same time share one preload.
+ */
 internal suspend fun warmProfileBoundRepositories() {
-    withContext(Dispatchers.Default) {
-        AddonRepository.initialize()
-        CollectionRepository.initialize()
-        val enabledAddons = AddonRepository.uiState.value.addons.enabledAddons()
-        ContinueWatchingPreferencesRepository.ensureLoaded()
-        DownloadsRepository.ensureLoaded()
-        EpisodeReleaseNotificationsRepository.ensureLoaded()
-        HomeCatalogSettingsRepository.syncCatalogs(enabledAddons)
-        LibraryRepository.ensureLoaded()
-        P2pSettingsRepository.ensureLoaded()
-        PlayerSettingsRepository.ensureLoaded()
-        TraktAuthRepository.ensureLoaded()
-        TraktSettingsRepository.ensureLoaded()
-        WatchedRepository.ensureLoaded()
-        WatchProgressRepository.ensureLoaded()
-        ContinueWatchingEnrichmentCache.warm(ProfileRepository.activeProfileId)
-        CollectionSyncService.startObserving()
-        ProfileSettingsSync.startObserving()
-    }
+    StartupPreloader.awaitReady()
 }
 
 private enum class AppGateScreen {
@@ -126,7 +99,7 @@ internal fun AppGate(
     onAppReady: ((Boolean) -> Unit)?,
     onMainContentMountChanged: ((Boolean) -> Unit)?,
     onMainContentVisibleChanged: ((Boolean) -> Unit)?,
-    onTabTitles: ((home: String, search: String, library: String, profile: String, switchProfile: String, addProfile: String) -> Unit)?,
+    onTabTitles: ((home: String, search: String, library: String, liveTv: String, profile: String, switchProfile: String, addProfile: String) -> Unit)?,
     nativeProfileSwitcherController: NativeProfileSwitcherController?,
     appGateController: AppGateController?,
 ) {
@@ -203,6 +176,7 @@ internal fun AppGate(
 
     var gateScreen by rememberSaveable { mutableStateOf(AppGateScreen.Loading.name) }
     var editingProfile by remember { mutableStateOf<NuvioProfile?>(null) }
+    var editReturnsToMain by remember { mutableStateOf(false) }
     var startupUnlockProfileIndex by rememberSaveable { mutableStateOf<Int?>(null) }
     var autoSkipProfileSelection by rememberSaveable { mutableStateOf(false) }
     var profileSelectionLoading by rememberSaveable { mutableStateOf(false) }
@@ -244,19 +218,22 @@ internal fun AppGate(
         }
     }
 
-    suspend fun selectProfile(profile: NuvioProfile, sync: Boolean) {
+    suspend fun selectProfile(profile: NuvioProfile, sync: Boolean): Boolean {
         if (!renderMainContent) {
             appGateController?.beginContentReload()
         }
         switchingProfile = profile
         try {
-            ProfileRepository.switchToProfile(profile.profileIndex)
+            // Fail closed: a refused PIN-locked switch must not warm or
+            // sync that profile, nor enter the main UI as it.
+            if (!ProfileRepository.switchToProfile(profile.profileIndex)) return false
             warmProfileBoundRepositories()
             if (sync) {
                 withContext(Dispatchers.Default) {
                     SyncManager.pullAllForProfile(profile.profileIndex)
                 }
             }
+            return true
         } finally {
             switchingProfile = null
         }
@@ -345,7 +322,11 @@ internal fun AppGate(
                 profileSelectionLoading = false
                 return@launch
             }
-            selectProfile(profile, sync = authState is AuthState.Authenticated)
+            if (!selectProfile(profile, sync = authState is AuthState.Authenticated)) {
+                profileSelectionLoading = false
+                gateScreen = AppGateScreen.ProfileSelection.name
+                return@launch
+            }
             gateScreen = AppGateScreen.Main.name
             if (!renderMainContent) {
                 onActivate?.invoke(AppScreenTab.Home)
@@ -560,12 +541,31 @@ internal fun AppGate(
                 }
                 AppGateScreen.ProfileEdit.name -> {
                     PlatformBackHandler(enabled = gateScreen == AppGateScreen.ProfileEdit.name) {
-                        gateScreen = AppGateScreen.ProfileSelection.name
+                        gateScreen = if (editReturnsToMain) {
+                            AppGateScreen.Main.name
+                        } else {
+                            AppGateScreen.ProfileSelection.name
+                        }
+                        editReturnsToMain = false
                     }
                     ProfileEditScreen(
                         profile = editingProfile,
-                        onBack = { gateScreen = AppGateScreen.ProfileSelection.name },
-                        onSaved = { gateScreen = AppGateScreen.ProfileSelection.name },
+                        onBack = {
+                            gateScreen = if (editReturnsToMain) {
+                                AppGateScreen.Main.name
+                            } else {
+                                AppGateScreen.ProfileSelection.name
+                            }
+                            editReturnsToMain = false
+                        },
+                        onSaved = {
+                            gateScreen = if (editReturnsToMain) {
+                                AppGateScreen.Main.name
+                            } else {
+                                AppGateScreen.ProfileSelection.name
+                            }
+                            editReturnsToMain = false
+                        },
                         modifier = Modifier.fillMaxSize(),
                     )
                 }
@@ -601,6 +601,14 @@ internal fun AppGate(
                                 profileSelectionLoading = false
                                 skipProfileSelectionEnterAnimation = false
                                 gateScreen = AppGateScreen.ProfileSelection.name
+                            },
+                            onEditProfile = {
+                                // Insights "Edit profile": edit the active profile
+                                // and return to Main (not profile selection).
+                                editingProfile = ProfileRepository.state.value.activeProfile
+                                editReturnsToMain = true
+                                skipProfileSelectionEnterAnimation = false
+                                gateScreen = AppGateScreen.ProfileEdit.name
                             },
                         )
                     }
@@ -684,11 +692,13 @@ internal fun AppGate(
                     },
                     onEditProfile = { profile ->
                         editingProfile = profile
+                        editReturnsToMain = false
                         skipProfileSelectionEnterAnimation = false
                         gateScreen = AppGateScreen.ProfileEdit.name
                     },
                     onAddProfile = {
                         editingProfile = null
+                        editReturnsToMain = false
                         skipProfileSelectionEnterAnimation = false
                         gateScreen = AppGateScreen.ProfileEdit.name
                     },

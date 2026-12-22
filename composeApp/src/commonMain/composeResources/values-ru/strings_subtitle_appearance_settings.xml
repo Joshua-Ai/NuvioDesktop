@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="subtitle_customize_ass_description">Применять приведённые ниже настройки внешнего вида к субтитрам ASS/SSA вместо сохранения их исходного оформления.</string>
+</resources>

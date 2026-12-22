@@ -154,10 +154,35 @@ internal class SiloDirectSupport(
     val videoCodecs: List<String>,
     val audioCodecs: List<String>,
     val dolbyVisionProfiles: List<Int>,
+    /** Codecs claimed as hardware-decoded; defaults to every video codec. */
+    val hardwareVideoCodecs: List<String> = videoCodecs,
+    val maxResolution: String = "2160p",
+    val hdrSupported: Boolean = true,
+    val bitDepths: List<Int> = listOf(8, 10, 12),
 ) {
     companion object {
         /** mpv (iOS, and Android with the mpv engine) plays any file. */
         val ANY = SiloDirectSupport(DIRECT_CONTAINERS, DIRECT_VIDEO_CODECS, DIRECT_AUDIO_CODECS, listOf(4, 5, 7, 8))
+
+        /** Desktop mpv: same broad support as [ANY]. */
+        val DESKTOP = ANY
+
+        /**
+         * Desktop mpv in performance mode (low-end iGPU, SDR panel): broad
+         * containers/audio so 1080p files direct-play, but no AV1, no
+         * Dolby Vision/HDR claim, and a 1080p ceiling — 4K/AV1/HDR files
+         * convert server-side instead of software-decoding locally.
+         */
+        val DESKTOP_CAPPED = SiloDirectSupport(
+            containers = DIRECT_CONTAINERS,
+            videoCodecs = listOf("h264", "hevc", "vp9", "vp8", "mpeg2video", "mpeg4", "vc1"),
+            audioCodecs = DIRECT_AUDIO_CODECS,
+            dolbyVisionProfiles = emptyList(),
+            hardwareVideoCodecs = listOf("h264", "hevc", "vp9"),
+            maxResolution = "1080p",
+            hdrSupported = false,
+            bitDepths = listOf(8, 10),
+        )
 
         /** ExoPlayer on a phone: what the Jellyfin and Emby profiles direct-play there. */
         val EXOPLAYER = SiloDirectSupport(
@@ -199,25 +224,40 @@ internal fun siloStartBody(
     put("start_position", 0)
     audioIndex?.let { put("audio_track_index", it) }
     subtitleIndex?.let { put("subtitle_track_index", it) }
+    // Ceilings follow the support profile, not `direct`: a restart with
+    // direct=false (audio/subtitle switch, fallback) on the capped profile
+    // must not re-claim 2160p/12-bit/HDR for the conversion.
     val videoCodecs = if (direct) support.videoCodecs else HLS_VIDEO_CODECS
     val audioCodecs = if (direct) support.audioCodecs else HLS_AUDIO_CODECS
     val dolbyVision = if (direct) support.dolbyVisionProfiles else emptyList()
-    val hdr = hdrDetails(direct, dolbyVision)
+    val hdr = hdrDetails(support.hdrSupported, dolbyVision)
     put("client_capabilities", buildJsonObject {
         put("video_evidence", "exact")
         put("audio_evidence", "exact")
         put("codecs_video", strings(videoCodecs + if (dolbyVision.isNotEmpty()) listOf("dolby_vision") else emptyList()))
-        put("codecs_video_hardware", strings(videoCodecs + if (dolbyVision.isNotEmpty()) listOf("dolby_vision") else emptyList()))
+        put(
+            "codecs_video_hardware",
+            strings(
+                videoCodecs.filter { it in support.hardwareVideoCodecs } +
+                    if (dolbyVision.isNotEmpty()) listOf("dolby_vision") else emptyList(),
+            ),
+        )
         put("codecs_audio", strings(audioCodecs))
         put("containers", strings(if (direct) support.containers else HLS_CONTAINERS))
-        put("max_resolution", "2160p")
-        put("hdr", direct)
+        put("max_resolution", support.maxResolution)
+        put("hdr", support.hdrSupported)
         put("hdr_details", hdr)
         put("video_decode", JsonArray(videoCodecs.map { codec ->
             buildJsonObject {
                 put("codec", codec)
-                put("hardware", true)
-                put("bit_depths", JsonArray(listOf(8, 10, 12).map(::JsonPrimitive)))
+                put("hardware", codec in support.hardwareVideoCodecs)
+                put(
+                    "bit_depths",
+                    // H.264 Hi10P is software decode; never claim 10-bit for it.
+                    JsonArray(
+                        (if (codec == "h264") listOf(8) else support.bitDepths).map(::JsonPrimitive),
+                    ),
+                )
             }
         }))
     })
@@ -234,14 +274,23 @@ internal fun siloStartBody(
         })
         put("deliveries", buildJsonObject {
             if (direct) {
-                put("original_http", delivery(support.containers, videoCodecs, audioCodecs, direct = true))
+                put(
+                    "original_http",
+                    delivery(support.containers, videoCodecs, audioCodecs, direct = true, hdrSupported = support.hdrSupported),
+                )
             }
-            put("hls", delivery(HLS_CONTAINERS, HLS_VIDEO_CODECS, HLS_AUDIO_CODECS, direct = false))
+            put("hls", delivery(HLS_CONTAINERS, HLS_VIDEO_CODECS, HLS_AUDIO_CODECS, direct = false, hdrSupported = support.hdrSupported))
         })
     })
 }
 
-private fun delivery(containers: List<String>, video: List<String>, audio: List<String>, direct: Boolean): JsonObject =
+private fun delivery(
+    containers: List<String>,
+    video: List<String>,
+    audio: List<String>,
+    direct: Boolean,
+    hdrSupported: Boolean = true,
+): JsonObject =
     buildJsonObject {
         put("enabled", true)
         put("supported_on_device", true)
@@ -261,7 +310,18 @@ private fun delivery(containers: List<String>, video: List<String>, audio: List<
         put("auth_header_refresh", false)
         put(
             "validated_claims",
-            strings(if (direct) listOf("client_managed_dynamic_range_v1", "client_selected_audio_track_v1") else emptyList())
+            strings(
+                if (direct) {
+                    // Only claim managed dynamic range when HDR is actually
+                    // supported; on the capped SDR profile it invites HDR.
+                    listOfNotNull(
+                        "client_managed_dynamic_range_v1".takeIf { hdrSupported },
+                        "client_selected_audio_track_v1",
+                    )
+                } else {
+                    emptyList()
+                },
+            )
         )
         put("transformations", JsonArray(emptyList()))
     }

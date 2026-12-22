@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="player_quality_current">Mevcut kalite</string>
+    <string name="player_quality_currently_playing">Şu anda oynatılıyor</string>
+    <string name="player_quality_no_variants_stream">Bu yayın, seçilebilir kalite varyantları sunmuyor.</string>
+    <string name="player_quality_no_variants_channel">Bu kanal, seçilebilir kalite varyantları sunmuyor.</string>
+    <string name="player_quality_auto">Otomatik</string>
+    <string name="player_quality_auto_with_label">Otomatik (%1$s)</string>
+    <string name="player_quality_recommended_compatible">Önerilen uyumlu kalite</string>
+    <string name="player_quality_recommended_with_label">Önerilen: %1$s</string>
+    <string name="player_quality_recommended_for_device">Bu cihaz için önerilen</string>
+    <string name="player_quality_selected">Seçildi</string>
+    <string name="player_quality_inspect_failed">HLS kalite varyantları incelenemedi.</string>
+    <string name="player_quality_prepare_failed">HLS kalite varyantları hazırlanamadı.</string>
+</resources>

@@ -7,6 +7,7 @@ import kotlinx.coroutines.runBlocking
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class CloudLibraryStoreTest {
@@ -144,13 +145,59 @@ class CloudLibraryStoreTest {
             providerApis = listOf(api),
         )
         val item = cloudItem(provider, "ready")
-        val file = item.playableFiles.single().copy(playbackUrl = "https://cached.example/video.mkv")
+        val file = item.playableFiles.single().copy(
+            playbackUrl = "https://cached.example/video.mkv",
+            playbackUrlResolvedAtMs = kotlin.time.Clock.System.now().toEpochMilliseconds(),
+        )
 
         val result = store.resolvePlayback(item = item, file = file)
 
         assertTrue(result is CloudLibraryPlaybackResult.Success)
         assertEquals("https://cached.example/video.mkv", result.url)
         assertEquals(0, api.resolvePlaybackCalls)
+    }
+
+    @Test
+    fun `provider supplied playback url of unknown age is re-resolved`() = runBlocking {
+        // resolvedAtMs == 0 (listing-supplied link) used to be treated
+        // as fresh forever, so an expired link failed playback until
+        // the next library refresh.
+        val provider = cloudProvider(id = "premiumize", name = "Premiumize")
+        val api = FakeCloudProviderApi(provider = provider, items = emptyList())
+        val store = CloudLibraryStore(
+            credentialsProvider = { listOf(DebridServiceCredential(provider, "token")) },
+            providerApis = listOf(api),
+        )
+        val item = cloudItem(provider, "ready")
+        val file = item.playableFiles.single().copy(
+            playbackUrl = "https://stale.example/video.mkv",
+            playbackUrlResolvedAtMs = 0L,
+        )
+
+        val result = store.resolvePlayback(item = item, file = file)
+
+        assertTrue(result is CloudLibraryPlaybackResult.Success)
+        assertEquals(1, api.resolvePlaybackCalls)
+    }
+
+    @Test
+    fun `blank partial warning is normalized to null`() = runBlocking {
+        val provider = cloudProvider(id = "webdav-test", name = "WebDAV")
+        val store = CloudLibraryStore(
+            credentialsProvider = { listOf(DebridServiceCredential(provider, "token")) },
+            providerApis = listOf(
+                FakeCloudProviderApi(
+                    provider = provider,
+                    items = listOf(cloudItem(provider, "one")),
+                    warningMessage = "   ",
+                ),
+            ),
+        )
+
+        val providerState = store.refresh().providers.single()
+
+        assertNull(providerState.warningMessage)
+        assertNull(providerState.errorMessage)
     }
 
     @Test
@@ -202,17 +249,76 @@ class CloudLibraryStoreTest {
             cloudLibraryDisplayArtworkUrl(PremiumizeCloudLibraryPosterUrl),
         )
     }
+
+    @Test
+    fun `partial result warning is kept separate from error`() = runBlocking {
+        val provider = cloudProvider(id = "webdav-test", name = "WebDAV")
+        val store = CloudLibraryStore(
+            credentialsProvider = { listOf(DebridServiceCredential(provider, "token")) },
+            providerApis = listOf(
+                FakeCloudProviderApi(
+                    provider = provider,
+                    items = listOf(cloudItem(provider, "one")),
+                    warningMessage = "Some folders were not scanned.",
+                ),
+            ),
+        )
+
+        val state = store.refresh()
+
+        val providerState = state.providers.single()
+        assertEquals(listOf("one"), providerState.items.map { it.id })
+        assertEquals("Some folders were not scanned.", providerState.warningMessage)
+        assertNull(providerState.errorMessage)
+    }
+
+    @Test
+    fun `failure keeping previous items demotes error to warning`() {
+        val provider = cloudProvider(id = "webdav-test", name = "WebDAV")
+        val previous = CloudLibraryUiState(
+            isLoaded = true,
+            providers = listOf(
+                CloudLibraryProviderState(
+                    provider = provider,
+                    items = listOf(cloudItem(provider, "one")),
+                ),
+            ),
+        )
+        val failed = CloudLibraryUiState(
+            isLoaded = true,
+            providers = listOf(
+                CloudLibraryProviderState(
+                    provider = provider,
+                    errorMessage = "request failed",
+                ),
+            ),
+        )
+
+        val merged = failed.keepingItemsOnFailure(previous, "stale warning").providers.single()
+
+        assertEquals(listOf("one"), merged.items.map { it.id })
+        assertNull(merged.errorMessage)
+        // Caller-localized generic warning, not the raw error text:
+        // the warning is persisted in the cache.
+        assertEquals("stale warning", merged.warningMessage)
+    }
 }
 
 private class FakeCloudProviderApi(
     override val provider: DebridProvider,
     private val items: List<CloudLibraryItem>,
+    private val warningMessage: String? = null,
 ) : CloudLibraryProviderApi {
     var resolvePlaybackCalls: Int = 0
         private set
 
     override suspend fun listItems(apiKey: String): Result<List<CloudLibraryItem>> =
         Result.success(items)
+
+    override suspend fun listItemsResult(
+        credential: DebridServiceCredential,
+    ): Result<CloudLibraryListResult> =
+        Result.success(CloudLibraryListResult(items = items, warningMessage = warningMessage))
 
     override suspend fun resolvePlayback(
         apiKey: String,

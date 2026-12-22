@@ -9,13 +9,16 @@ import com.nuvio.app.core.ui.DialogOption
 import com.nuvio.app.core.ui.DialogSurface
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import com.nuvio.app.features.player.LegacyPlayerButtonLayouts
 import com.nuvio.app.features.player.PlayerSettingsRepository
+import com.nuvio.app.features.player.PlayerSkipSecondsOptions
 import com.nuvio.app.features.player.formatPlaybackSpeedLabel
 import com.nuvio.app.isDesktop
 import nuvio.composeapp.generated.resources.*
@@ -28,6 +31,10 @@ internal fun PlaybackInterfaceSettings(
     settings: PlayerSettingsUiState,
 ) {
     var showHoldToSpeedValueDialog by remember { mutableStateOf(false) }
+    var skipDirectionDialog by remember { mutableStateOf<Boolean?>(null) } // true = forward
+    var showToolbarLayoutDialog by remember { mutableStateOf(false) }
+    var showLegacyBottomButtonsDialog by remember { mutableStateOf(false) }
+    var showLegacyTopButtonsDialog by remember { mutableStateOf(false) }
     Column(verticalArrangement = Arrangement.spacedBy(if (isTablet) 18.dp else 12.dp)) {
         SettingsSection(
             title = stringResource(Res.string.settings_playback_page_interface),
@@ -75,6 +82,70 @@ internal fun PlaybackInterfaceSettings(
                     isTablet = isTablet,
                     onCheckedChange = PlayerSettingsRepository::setShowParentalGuide,
                 )
+                SettingsGroupDivider(isTablet = isTablet)
+                SettingsSwitchRow(
+                    title = stringResource(Res.string.settings_playback_show_title_logo),
+                    description = stringResource(Res.string.settings_playback_show_title_logo_description),
+                    checked = settings.showPlayerTitleLogo,
+                    isTablet = isTablet,
+                    onCheckedChange = PlayerSettingsRepository::setShowPlayerTitleLogo,
+                )
+                SettingsGroupDivider(isTablet = isTablet)
+                SettingsSwitchRow(
+                    title = stringResource(Res.string.settings_playback_control_glass),
+                    description = stringResource(Res.string.settings_playback_control_glass_description),
+                    checked = settings.playerControlGlassEnabled,
+                    isTablet = isTablet,
+                    onCheckedChange = PlayerSettingsRepository::setPlayerControlGlassEnabled,
+                )
+                SettingsGroupDivider(isTablet = isTablet)
+                SettingsSwitchRow(
+                    title = stringResource(Res.string.settings_playback_show_skip_buttons),
+                    description = stringResource(Res.string.settings_playback_show_skip_buttons_description),
+                    checked = settings.showSkipButtons,
+                    isTablet = isTablet,
+                    onCheckedChange = PlayerSettingsRepository::setShowSkipButtons,
+                )
+                SettingsGroupDivider(isTablet = isTablet)
+                SettingsSwitchRow(
+                    title = stringResource(Res.string.settings_playback_show_end_time),
+                    description = stringResource(Res.string.settings_playback_show_end_time_description),
+                    checked = settings.showEndTime,
+                    isTablet = isTablet,
+                    onCheckedChange = PlayerSettingsRepository::setShowEndTime,
+                )
+                SettingsGroupDivider(isTablet = isTablet)
+                SettingsSwitchRow(
+                    title = stringResource(Res.string.settings_playback_movie_recommendations),
+                    description = stringResource(Res.string.settings_playback_movie_recommendations_description),
+                    checked = settings.movieRecommendationsEnabled,
+                    isTablet = isTablet,
+                    onCheckedChange = PlayerSettingsRepository::setMovieRecommendationsEnabled,
+                )
+                if (!settings.useLegacyPlayerLayout) {
+                    SettingsGroupDivider(isTablet = isTablet)
+                    SettingsNavigationRow(
+                        title = stringResource(Res.string.settings_playback_toolbar_layout),
+                        description = stringResource(Res.string.settings_playback_toolbar_layout_description),
+                        isTablet = isTablet,
+                        onClick = { showToolbarLayoutDialog = true },
+                    )
+                } else {
+                    SettingsGroupDivider(isTablet = isTablet)
+                    SettingsNavigationRow(
+                        title = stringResource(Res.string.settings_playback_legacy_top_buttons),
+                        description = stringResource(Res.string.settings_playback_legacy_top_buttons_description),
+                        isTablet = isTablet,
+                        onClick = { showLegacyTopButtonsDialog = true },
+                    )
+                    SettingsGroupDivider(isTablet = isTablet)
+                    SettingsNavigationRow(
+                        title = stringResource(Res.string.settings_playback_legacy_bottom_buttons),
+                        description = stringResource(Res.string.settings_playback_legacy_bottom_buttons_description),
+                        isTablet = isTablet,
+                        onClick = { showLegacyBottomButtonsDialog = true },
+                    )
+                }
                 if (!isDesktop) {
                     SettingsGroupDivider(isTablet = isTablet)
                     SettingsSwitchRow(
@@ -84,6 +155,19 @@ internal fun PlaybackInterfaceSettings(
                         enabled = !settings.externalPlayerEnabled,
                         isTablet = isTablet,
                         onCheckedChange = PlayerSettingsRepository::setTouchGesturesEnabled,
+                    )
+                }
+                // Shown on Desktop too (touchscreens such as Surface): there the touch-gestures
+                // row above is hidden, so gating this row on it could strand the toggle.
+                if (isDesktop || settings.touchGesturesEnabled) {
+                    SettingsGroupDivider(isTablet = isTablet)
+                    SettingsSwitchRow(
+                        title = stringResource(Res.string.settings_playback_swipe_to_seek),
+                        description = stringResource(Res.string.settings_playback_swipe_to_seek_description),
+                        checked = settings.swipeToSeekEnabled,
+                        enabled = !settings.externalPlayerEnabled,
+                        isTablet = isTablet,
+                        onCheckedChange = PlayerSettingsRepository::setSwipeToSeekEnabled,
                     )
                 }
                 SettingsGroupDivider(isTablet = isTablet)
@@ -105,6 +189,28 @@ internal fun PlaybackInterfaceSettings(
                     )
                 }
                 SettingsGroupDivider(isTablet = isTablet)
+                SettingsNavigationRow(
+                    title = stringResource(Res.string.settings_playback_skip_backward),
+                    description = stringResource(
+                        Res.string.settings_playback_skip_seconds_value,
+                        settings.skipBackwardSeconds,
+                    ),
+                    enabled = !settings.externalPlayerEnabled,
+                    isTablet = isTablet,
+                    onClick = { skipDirectionDialog = false },
+                )
+                SettingsGroupDivider(isTablet = isTablet)
+                SettingsNavigationRow(
+                    title = stringResource(Res.string.settings_playback_skip_forward),
+                    description = stringResource(
+                        Res.string.settings_playback_skip_seconds_value,
+                        settings.skipForwardSeconds,
+                    ),
+                    enabled = !settings.externalPlayerEnabled,
+                    isTablet = isTablet,
+                    onClick = { skipDirectionDialog = true },
+                )
+                SettingsGroupDivider(isTablet = isTablet)
                 SettingsSwitchRow(
                     title = stringResource(Res.string.settings_playback_exo_chapters),
                     description = stringResource(
@@ -115,6 +221,27 @@ internal fun PlaybackInterfaceSettings(
                     isTablet = isTablet,
                     onCheckedChange = PlayerSettingsRepository::setAndroidExoChaptersEnabled,
                 )
+                if (isDesktop) {
+                    // Seek thumbnails are opt-in (default off) and forced off
+                    // in performance mode; the saved choice is kept either way.
+                    val performanceModeEnabled by PerformanceSettingsRepository
+                        .effectiveEnabled.collectAsState()
+                    SettingsGroupDivider(isTablet = isTablet)
+                    SettingsSwitchRow(
+                        title = stringResource(Res.string.settings_playback_seek_preview),
+                        description = stringResource(
+                            if (performanceModeEnabled) {
+                                Res.string.settings_playback_seek_preview_description_performance
+                            } else {
+                                Res.string.settings_playback_seek_preview_description
+                            },
+                        ),
+                        checked = settings.seekThumbnailsEnabled,
+                        enabled = !settings.externalPlayerEnabled,
+                        isTablet = isTablet,
+                        onCheckedChange = PlayerSettingsRepository::setSeekThumbnailsEnabled,
+                    )
+                }
                 SettingsGroupDivider(isTablet = isTablet)
                 SettingsSwitchRow(
                     title = stringResource(Res.string.settings_playback_chapter_title),
@@ -126,6 +253,54 @@ internal fun PlaybackInterfaceSettings(
                 )
             }
         }
+    }
+
+    if (showToolbarLayoutDialog) {
+        PlayerToolbarSettingsDialog(
+            layout = settings.toolbarLayout,
+            onLayoutChange = PlayerSettingsRepository::setToolbarLayout,
+            onDismiss = { showToolbarLayoutDialog = false },
+        )
+    }
+
+    if (showLegacyTopButtonsDialog) {
+        LegacyPlayerButtonsSettingsDialog(
+            title = stringResource(Res.string.settings_playback_legacy_top_buttons),
+            layout = settings.legacyTopButtons,
+            defaultLayout = LegacyPlayerButtonLayouts.DefaultTop,
+            label = { it.labelRes },
+            onLayoutChange = PlayerSettingsRepository::setLegacyTopButtons,
+            onDismiss = { showLegacyTopButtonsDialog = false },
+        )
+    }
+
+    if (showLegacyBottomButtonsDialog) {
+        LegacyPlayerButtonsSettingsDialog(
+            title = stringResource(Res.string.settings_playback_legacy_bottom_buttons),
+            layout = settings.legacyBottomButtons,
+            defaultLayout = LegacyPlayerButtonLayouts.DefaultBottom,
+            label = { it.labelRes },
+            onLayoutChange = PlayerSettingsRepository::setLegacyBottomButtons,
+            onDismiss = { showLegacyBottomButtonsDialog = false },
+        )
+    }
+
+    skipDirectionDialog?.let { forward ->
+        SkipSecondsDialog(
+            title = stringResource(
+                if (forward) Res.string.settings_playback_skip_forward else Res.string.settings_playback_skip_backward,
+            ),
+            selectedSeconds = if (forward) settings.skipForwardSeconds else settings.skipBackwardSeconds,
+            onSelected = { seconds ->
+                if (forward) {
+                    PlayerSettingsRepository.setSkipForwardSeconds(seconds)
+                } else {
+                    PlayerSettingsRepository.setSkipBackwardSeconds(seconds)
+                }
+                skipDirectionDialog = null
+            },
+            onDismiss = { skipDirectionDialog = null },
+        )
     }
 
     if (showHoldToSpeedValueDialog) {
@@ -170,6 +345,40 @@ private fun HoldToSpeedValueDialog(
         DialogButtons {
             DialogButton(
                 text = stringResource(Res.string.action_done),
+                onClick = onDismiss,
+            )
+        }
+    }
+}
+
+@Composable
+@OptIn(ExperimentalMaterial3Api::class)
+private fun SkipSecondsDialog(
+    title: String,
+    selectedSeconds: Int,
+    onSelected: (Int) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    DialogSurface(
+        onDismissRequest = onDismiss,
+        title = title,
+        message = stringResource(Res.string.settings_playback_skip_description),
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            PlayerSkipSecondsOptions.forEach { seconds ->
+                DialogOption(
+                    text = stringResource(Res.string.settings_playback_skip_seconds_value, seconds),
+                    selected = seconds == selectedSeconds,
+                    onClick = { onSelected(seconds) },
+                )
+            }
+        }
+        DialogButtons {
+            DialogButton(
+                text = stringResource(Res.string.action_cancel),
                 onClick = onDismiss,
             )
         }

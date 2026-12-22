@@ -72,6 +72,7 @@ internal fun LazyListScope.appearanceSettingsContent(
             }
         }
     }
+    appBackgroundSettingsItem(isTablet = isTablet)
     item {
         var showLanguageSheet by remember { mutableStateOf(false) }
         var showLanguageRestartDialog by remember { mutableStateOf(false) }
@@ -109,6 +110,8 @@ internal fun LazyListScope.appearanceSettingsContent(
                         },
                     )
                 }
+                SettingsGroupDivider(isTablet = isTablet)
+                AppFontSettingsRow(isTablet = isTablet)
                 SettingsGroupDivider(isTablet = isTablet)
                 SettingsNavigationRow(
                     title = stringResource(Res.string.settings_appearance_app_language),

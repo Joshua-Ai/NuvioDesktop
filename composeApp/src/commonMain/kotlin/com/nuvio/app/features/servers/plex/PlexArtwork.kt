@@ -30,7 +30,7 @@ internal object PlexArtworkLink {
                     "width" to width.toString(),
                     "height" to height.toString(),
                     "minSize" to "1",
-                    "upscale" to "1",
+                    "upscale" to "0",
                     "url" to path,
                 ),
             )

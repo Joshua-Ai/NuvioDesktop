@@ -91,6 +91,47 @@ class DesktopExternalPlayerTest {
     }
 
     @Test
+    fun mpvAndIinaReceiveArbitraryHeadersButUnsafeOnesAreRefused() {
+        val headers = mapOf(
+            "Authorization" to "Bearer private",
+            "Cookie" to "session=abc",
+            "X-Custom" to "value",
+            "Origin" to "https://example.invalid",
+        )
+        val mpv = assertNotNull(player("mpv").command(request.copy(sourceHeaders = headers)))
+        assertTrue("--http-header-fields-append=Authorization: Bearer private" in mpv)
+        assertTrue("--http-header-fields-append=Cookie: session=abc" in mpv)
+        assertTrue("--http-header-fields-append=X-Custom: value" in mpv)
+        assertTrue("--http-header-fields-append=Origin: https://example.invalid" in mpv)
+        val iina = assertNotNull(
+            player("iina", DesktopHostOs.MACOS).command(request.copy(sourceHeaders = headers)),
+        )
+        assertTrue(iina.any { it.startsWith("--mpv-http-header-fields=Authorization: Bearer private") })
+        for (unsafe in listOf(
+            mapOf("Authorization" to "a,Injected: b"),
+            mapOf("Bad Name" to "value"),
+            mapOf("Host" to "evil.invalid"),
+            mapOf("X-Custom" to "line\nbreak"),
+        )) {
+            assertNull(player("mpv").command(request.copy(sourceHeaders = unsafe)), unsafe.toString())
+        }
+    }
+
+    @Test
+    fun mpvNetIsDetectedAsMpvProtocolOnWindows() {
+        val dir = createTempDirectory().toFile()
+        try {
+            val exe = File(dir, "mpvnet.exe").apply { createNewFile(); setExecutable(true) }
+            val player = assertNotNull(VideoHandler(exe, "mpv.net").toPlayer(DesktopHostOs.WINDOWS))
+            assertEquals("mpv", player.protocol)
+            assertEquals("mpv.net", player.app.name)
+            assertTrue(player.app.supportsArbitraryHeaders)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
     fun localFileUrisAreDecodedAndMissingFilesAreRejected() {
         val directory = createTempDirectory().toFile()
         try {
@@ -128,7 +169,7 @@ class DesktopExternalPlayerTest {
             val state = PlayerSettingsUiState(externalPlayerId = id, externalPlayerApp = player.app)
             assertTrue(state.canOpenExternally(request.sourceHeaders))
             assertEquals(id != "vlc", state.canOpenExternally(origin))
-            assertFalse(state.canOpenExternally(mapOf("Authorization" to "private")))
+            assertEquals(id != "vlc", state.canOpenExternally(mapOf("Authorization" to "Bearer private")))
             assertFalse(state.canOpenExternally(mapOf("user-agent" to "line\nbreak")))
         }
         assertFalse(PlayerSettingsUiState().canOpenExternally(emptyMap()))
@@ -143,7 +184,9 @@ class DesktopExternalPlayerTest {
             }
             assertNull(player.command(request.copy(sourceHeaders = mapOf("User-Agent" to "invalid\r\nvalue"))))
             assertNull(player.command(request.copy(sourceHeaders = mapOf("Origin" to "https://example.invalid,Extra: x"))))
-            assertNull(player.command(request.copy(sourceHeaders = mapOf("Authorization" to "private"))))
+            if (id == "vlc") {
+                assertNull(player.command(request.copy(sourceHeaders = mapOf("Authorization" to "private"))))
+            }
         }
         assertEquals(ExternalPlayerIntentResult.NotConfigured, ExternalPlayerPlatform.buildIntent(request, "missing"))
     }

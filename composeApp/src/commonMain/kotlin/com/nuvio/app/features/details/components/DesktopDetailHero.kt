@@ -29,11 +29,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.CheckCircleOutline
-import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -68,6 +63,9 @@ import androidx.compose.ui.unit.sp
 import com.nuvio.app.core.build.AppFeaturePolicy
 import com.nuvio.app.core.ui.NuvioAsyncImage as AsyncImage
 import com.nuvio.app.core.ui.NuvioDesktopImageScaling
+import com.nuvio.app.core.ui.focusedAlignment
+import com.nuvio.app.core.ui.rememberBackdropFocusState
+import com.nuvio.app.core.ui.revealAlpha
 import com.nuvio.app.core.ui.NuvioTokens
 import com.nuvio.app.core.ui.DesktopBackdropVerticalBias
 import com.nuvio.app.core.ui.CinematicBackground
@@ -95,13 +93,6 @@ import com.nuvio.app.features.details.formatRuntimeForDisplay
 import com.nuvio.app.features.tmdb.originalTmdbImageUrl
 import nuvio.composeapp.generated.resources.Res
 import nuvio.composeapp.generated.resources.detail_logo_content_description
-import nuvio.composeapp.generated.resources.hero_add_to_library
-import nuvio.composeapp.generated.resources.hero_mark_unwatched
-import nuvio.composeapp.generated.resources.playback_unavailable
-import nuvio.composeapp.generated.resources.random_episode_title
-import nuvio.composeapp.generated.resources.shuffle_stop
-import nuvio.composeapp.generated.resources.hero_mark_watched
-import nuvio.composeapp.generated.resources.hero_remove_from_library
 import nuvio.composeapp.generated.resources.rating_imdb
 import nuvio.composeapp.generated.resources.source_imdb
 import org.jetbrains.compose.resources.painterResource
@@ -199,18 +190,25 @@ fun DesktopDetailBackdrop(
             backdropModifier
         }
         if (imageUrl != null) {
+            val modelUrl = originalTmdbImageUrl(imageUrl)
+            // Smart framing stays on in performance mode (capped/cached).
+            val backdropFocus = rememberBackdropFocusState(modelUrl)
             AsyncImage(
-                model = originalTmdbImageUrl(imageUrl),
+                model = modelUrl,
                 contentDescription = meta.name,
                 desktopAnimation = NuvioDesktopAnimation.Always,
-                modifier = artworkModifier,
-                alignment = BiasAlignment(0f, DesktopBackdropVerticalBias),
+                modifier = artworkModifier.graphicsLayer { alpha = backdropFocus.revealAlpha },
+                alignment = backdropFocus.focusedAlignment(
+                    BiasAlignment(0f, DesktopBackdropVerticalBias),
+                ),
                 contentScale = if (useWideArtworkFrame && !cropSideBackdrop) ContentScale.Fit else ContentScale.Crop,
                 desktopImageScaling = NuvioDesktopImageScaling.Disabled,
                 onSuccess = { state ->
                     image = state.result.image
+                    backdropFocus.onImageLoaded(state.result.image)
                     onBackdropLoaded(state.painter)
                 },
+                onError = { backdropFocus.onImageFailed() },
             )
         } else {
             DesktopStripePlaceholder(modifier = backdropModifier)
@@ -284,6 +282,12 @@ fun DesktopDetailHero(
     onWatchedClick: () -> Unit,
     onSaveClick: () -> Unit,
     onSaveLongClick: (() -> Unit)?,
+    onDownloadClick: (() -> Unit)? = null,
+    onPlayFromStartClick: (() -> Unit)? = null,
+    onPlayExternallyClick: (() -> Unit)? = null,
+    iconActionRow: Boolean = false,
+    userRating: Int? = null,
+    onRateClick: (() -> Unit)? = null,
     stretchPx: () -> Float = { 0f },
 ) {
     val colorScheme = MaterialTheme.colorScheme
@@ -382,54 +386,26 @@ fun DesktopDetailHero(
                 )
             }
             Spacer(modifier = Modifier.height(space.s28))
-            val shuffleAction = onShuffleClick?.let { onClick ->
-                DetailSecondaryAction(
-                    label = stringResource(if (shuffleEnabled) Res.string.shuffle_stop else Res.string.random_episode_title),
-                    icon = Icons.Default.Shuffle,
-                    isActive = shuffleEnabled,
-                    onClick = onClick,
-                )
-            }
-            DetailActionButtons(
+            DetailActions(
                 modifier = Modifier.widthIn(max = 520.dp),
-                playLabel = if (isPrimaryPlayEnabled) playButtonLabel else stringResource(Res.string.playback_unavailable),
+                playLabel = playButtonLabel,
                 playEnabled = isPrimaryPlayEnabled,
-                pinnedAction = shuffleAction?.takeIf { shuffleEnabled },
-                secondaryActions = buildList {
-                    if (!shuffleEnabled) shuffleAction?.let(::add)
-                    add(DetailSecondaryAction(
-                        label = if (isWatched) {
-                            stringResource(Res.string.hero_mark_unwatched)
-                        } else {
-                            stringResource(Res.string.hero_mark_watched)
-                        },
-                        icon = if (isWatched) {
-                            Icons.Default.CheckCircle
-                        } else {
-                            Icons.Default.CheckCircleOutline
-                        },
-                        isActive = isWatched,
-                        onClick = onWatchedClick,
-                    ))
-                    add(DetailSecondaryAction(
-                        label = if (isSaved) {
-                            stringResource(Res.string.hero_remove_from_library)
-                        } else {
-                            stringResource(Res.string.hero_add_to_library)
-                        },
-                        icon = if (isSaved) {
-                            Icons.Default.Check
-                        } else {
-                            Icons.Default.Add
-                        },
-                        isActive = isSaved,
-                        onClick = onSaveClick,
-                        onLongClick = onSaveLongClick,
-                    ))
-                },
+                isSaved = isSaved,
+                isWatched = isWatched,
                 isTablet = true,
+                shuffleEnabled = shuffleEnabled,
                 onPlayClick = onPlayClick,
                 onPlayLongClick = onPlayLongClick,
+                onShuffleClick = onShuffleClick,
+                onWatchedClick = onWatchedClick,
+                onSaveClick = onSaveClick,
+                onSaveLongClick = onSaveLongClick,
+                onDownloadClick = onDownloadClick,
+                onPlayFromStartClick = onPlayFromStartClick,
+                onPlayExternallyClick = onPlayExternallyClick,
+                iconActionRow = iconActionRow,
+                userRating = userRating,
+                onRateClick = onRateClick,
             )
         }
 

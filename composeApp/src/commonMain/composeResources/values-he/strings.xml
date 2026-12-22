@@ -1334,7 +1334,7 @@ Therefore, duplicate the values-he directory as values-iw. Keep both directories
     <string name="settings_playback_threshold_mode_percentage">אחוז</string>
     <string name="settings_playback_threshold_percentage">אחוז סף</string>
     <string name="settings_playback_threshold_percentage_description">חלופה כשאין חותמת זמן לסיום.</string>
-    <string name="settings_playback_threshold_percentage_value">%1$s%</string>
+    <string name="settings_playback_threshold_percentage_value">%1$s%%</string>
     <string name="settings_playback_timeout_instant">מיידי</string>
     <string name="settings_playback_timeout_seconds">%1$s שנ׳</string>
     <string name="settings_playback_timeout_unlimited">ללא הגבלה</string>
@@ -1831,7 +1831,7 @@ Therefore, duplicate the values-he directory as values-iw. Keep both directories
     <string name="streams_no_direct_link">אין קישור ישיר לזרם</string>
     <string name="streams_no_metadata">אין מטא-דאטה זמינה</string>
     <string name="streams_refresh">ריענון מקורות</string>
-    <string name="streams_resume_from_percent">המשך מ-%1$d%</string>
+    <string name="streams_resume_from_percent">המשך מ-%1$d%%</string>
     <string name="streams_resume_from_time">המשך מ-%1$s</string>
     <string name="streams_size">גודל %1$s</string>
     <string name="streams_torrent_not_supported">סוג זרם זה אינו נתמך</string>
@@ -1858,7 +1858,7 @@ Therefore, duplicate the values-he directory as values-iw. Keep both directories
     <string name="updates_download_failed">ההורדה נכשלה</string>
     <string name="updates_download_empty_body">גוף ההורדה ריק</string>
     <string name="updates_download_file_missing">קובץ העדכון שהורד חסר.</string>
-    <string name="updates_downloading_progress">מוריד %1$d%</string>
+    <string name="updates_downloading_progress">מוריד %1$d%%</string>
     <string name="updates_debug_test_complete">בדיקת הבאנר הושלמה</string>
     <string name="updates_debug_test_description">תצוגה מקדימה של הבאנר והתקדמות הורדה מדומה.</string>
     <string name="updates_debug_test_title">בדיקת באנר עדכון</string>
@@ -2541,8 +2541,8 @@ Therefore, duplicate the values-he directory as values-iw. Keep both directories
     <string name="player_external_downloading_subtitles">מוריד כתוביות...</string>
     <plurals name="entity_browse_title_count">
         <item quantity="one">כותרת אחת</item>
-        <item quantity="one">שתי כותרות</item>
-        <item quantity="other">%d כותרות</item>
+        <item quantity="two">שתי כותרות</item>
+        <item quantity="other">%1$d כותרות</item>
     </plurals>
     <string name="settings_playback_auto_skip_movie_credits">קרדיטים סופיים</string>
     <string name="settings_playback_auto_skip_movie_credits_description">דילוג על קרדיטים בסרטים, תוך שמירה על סצנות אחרי הקרדיטים.</string>

@@ -59,6 +59,8 @@ import com.nuvio.app.features.streams.StreamBadgeImportResult
 import com.nuvio.app.features.streams.StreamBadgePlacement
 import com.nuvio.app.features.streams.StreamBadgeRules
 import com.nuvio.app.features.streams.StreamBadgeSettingsRepository
+import com.nuvio.app.features.streams.SmartStreamPreferencesSheet
+import com.nuvio.app.features.streams.SmartStreamSettingsRepository
 import com.nuvio.app.features.streams.StreamBackgroundMode
 import kotlinx.coroutines.launch
 import nuvio.composeapp.generated.resources.Res
@@ -98,10 +100,18 @@ import nuvio.composeapp.generated.resources.settings_stream_size_badges_title
 import nuvio.composeapp.generated.resources.settings_stream_addon_logo_title
 import nuvio.composeapp.generated.resources.settings_stream_addon_logo_description
 import nuvio.composeapp.generated.resources.settings_stream_display_section
+import nuvio.composeapp.generated.resources.settings_stream_search_title
+import nuvio.composeapp.generated.resources.settings_stream_search_description
 import nuvio.composeapp.generated.resources.settings_stream_background_title
 import nuvio.composeapp.generated.resources.settings_stream_background_description
 import nuvio.composeapp.generated.resources.settings_meta_background_mode_cinematic
 import nuvio.composeapp.generated.resources.settings_meta_background_mode_normal
+import nuvio.composeapp.generated.resources.settings_smart_sorting_description
+import nuvio.composeapp.generated.resources.settings_smart_sorting_title
+import nuvio.composeapp.generated.resources.smart_streams_preferences_title
+import nuvio.composeapp.generated.resources.smart_streams_settings_row
+import nuvio.composeapp.generated.resources.smart_streams_settings_row_description
+import nuvio.composeapp.generated.resources.smart_streams_settings_section
 import org.jetbrains.compose.resources.stringResource
 
 internal fun LazyListScope.streamsSettingsContent(isTablet: Boolean) {
@@ -115,6 +125,11 @@ internal fun LazyListScope.streamsSettingsContent(isTablet: Boolean) {
         var showBadgePositionDialog by rememberSaveable { mutableStateOf(false) }
         var showPlayerBadgesDialog by rememberSaveable { mutableStateOf(false) }
         var showBackgroundDialog by rememberSaveable { mutableStateOf(false) }
+        var showSmartStreamPreferences by rememberSaveable { mutableStateOf(false) }
+        val smartSettings by remember {
+            SmartStreamSettingsRepository.ensureLoaded()
+            SmartStreamSettingsRepository.state
+        }.collectAsStateWithLifecycle()
         val badgePlacementLabel = streamBadgePlacementLabel(currentSettings.badgePlacement)
 
         SettingsSection(
@@ -167,6 +182,35 @@ internal fun LazyListScope.streamsSettingsContent(isTablet: Boolean) {
         )
 
         SettingsSection(
+            title = stringResource(Res.string.smart_streams_settings_section),
+            isTablet = isTablet,
+        ) {
+            SettingsGroup(isTablet = isTablet) {
+                SettingsSwitchRow(
+                    title = stringResource(Res.string.settings_smart_sorting_title),
+                    description = stringResource(Res.string.settings_smart_sorting_description),
+                    checked = smartSettings.smartSorting,
+                    isTablet = isTablet,
+                    onCheckedChange = { enabled ->
+                        SmartStreamSettingsRepository.update { it.copy(smartSorting = enabled) }
+                    },
+                )
+                SettingsNavigationRow(
+                    title = stringResource(Res.string.smart_streams_settings_row),
+                    description = stringResource(Res.string.smart_streams_settings_row_description),
+                    isTablet = isTablet,
+                    onClick = { showSmartStreamPreferences = true },
+                )
+            }
+        }
+
+        Spacer(
+            modifier = Modifier.height(
+                if (isTablet) NuvioTokens.Space.s18 else MaterialTheme.nuvio.spacing.listGap,
+            ),
+        )
+
+        SettingsSection(
             title = stringResource(Res.string.settings_stream_display_section),
             isTablet = isTablet,
         ) {
@@ -186,7 +230,18 @@ internal fun LazyListScope.streamsSettingsContent(isTablet: Boolean) {
                     isTablet = isTablet,
                     onCheckedChange = StreamBadgeSettingsRepository::setShowAddonLogo,
                 )
+                SettingsSwitchRow(
+                    title = stringResource(Res.string.settings_stream_search_title),
+                    description = stringResource(Res.string.settings_stream_search_description),
+                    checked = currentSettings.showStreamSearch,
+                    isTablet = isTablet,
+                    onCheckedChange = StreamBadgeSettingsRepository::setShowStreamSearch,
+                )
             }
+        }
+
+        if (showSmartStreamPreferences) {
+            SmartStreamPreferencesSheet(onDismiss = { showSmartStreamPreferences = false })
         }
 
         if (showBadgeImportDialog) {

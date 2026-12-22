@@ -38,7 +38,20 @@ internal class HighQualitySkiaImageDecoder(
 ) : Decoder {
 
     override suspend fun decode(): DecodeResult? = withContext(DesktopSkiaDecodeDispatcher) {
-        val bytes = source.source().use { it.readByteArray() }
+        // Dimension/byte bombs: a tiny encoded file can declare gigantic
+        // dimensions, and an unbounded body can OOM the 4 GB target before
+        // Coil's dst-size caps ever apply. Bound both before decoding.
+        val bytes = source.source().use { buffered ->
+            // Fail, don't decline: returning null hands the source to the
+            // next Coil decoder with no caps at all — the fallback bypass
+            // that reopens the Go 2 OOM path (collections-final2 C5).
+            if (buffered.request(MAX_ENCODED_IMAGE_BYTES + 1L)) {
+                throw OversizedAnimatedImageException(
+                    "Image exceeds $MAX_ENCODED_IMAGE_BYTES bytes",
+                )
+            }
+            buffered.readByteArray()
+        }
         if (bytes.isEmpty()) return@withContext null
 
         val skiaImage = runCatching { SkiaImage.makeFromEncoded(bytes) }.getOrNull()
@@ -47,6 +60,11 @@ internal class HighQualitySkiaImageDecoder(
             val srcWidth = skiaImage.width
             val srcHeight = skiaImage.height
             if (srcWidth <= 0 || srcHeight <= 0) return@withContext null
+            if (srcWidth.toLong() * srcHeight.toLong() > MAX_SOURCE_IMAGE_PIXELS) {
+                throw OversizedAnimatedImageException(
+                    "Image ${srcWidth}x$srcHeight exceeds source pixel cap",
+                )
+            }
 
             val target = DecodeUtils.computeDstSize(
                 srcWidth = srcWidth,
@@ -114,6 +132,12 @@ internal class HighQualitySkiaImageDecoder(
         }
     }
 }
+
+private const val MAX_ENCODED_IMAGE_BYTES = 32L * 1024 * 1024
+// 4096x4096: covers 4K backdrops (8.3 MP) with headroom while bounding
+// the transient full-source raster to ~64 MiB; the old 64 MP cap allowed
+// a ~256 MiB allocation on the 4 GB Surface Go 2.
+private const val MAX_SOURCE_IMAGE_PIXELS = 16_777_216L
 
 private fun isSvgSource(result: SourceFetchResult): Boolean {
     val mimeType = result.mimeType

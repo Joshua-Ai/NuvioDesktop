@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="desktop_shortcut_help_title">Pintasan keyboard</string>
+    <string name="desktop_shortcut_section_anywhere">Di mana saja</string>
+    <string name="desktop_shortcut_section_browsing">Menjelajah</string>
+    <string name="desktop_shortcut_action_help">Pintasan keyboard (bantuan ini)</string>
+    <string name="desktop_shortcut_action_back_close">Kembali / tutup panel</string>
+    <string name="desktop_shortcut_action_fullscreen">Alihkan layar penuh</string>
+    <string name="desktop_shortcut_action_fullscreen_macos">Alihkan layar penuh (kombinasi macOS, berfungsi di setiap OS)</string>
+    <string name="desktop_shortcut_action_move_focus">Pindahkan fokus</string>
+    <string name="desktop_shortcut_action_open_focused">Buka / aktifkan item yang difokuskan</string>
+    <string name="desktop_shortcut_action_search">Cari (Cmd di macOS)</string>
+    <string name="desktop_shortcut_action_toggle_navigation">Alihkan navigasi (Cmd di macOS)</string>
+    <string name="desktop_shortcut_action_next_previous_tab">Tab berikutnya / sebelumnya</string>
+    <string name="desktop_shortcut_action_options_focused">Opsi untuk item yang difokuskan</string>
+    <string name="desktop_shortcut_action_play_pause">Putar / jeda (tahan Spasi di overlay untuk dorongan kecepatan)</string>
+    <string name="desktop_shortcut_action_skip_intro_or_play_pause">Lewati intro/rekap saat perintah ditampilkan, jika tidak putar / jeda</string>
+    <string name="desktop_shortcut_action_seek_skip">Lompat sejauh detik lewati yang dikonfigurasi</string>
+    <string name="desktop_shortcut_action_fine_seek">Lompat halus 1 detik</string>
+    <string name="desktop_shortcut_action_mute">Bisukan / bunyikan</string>
+    <string name="desktop_shortcut_action_mini_player">Pemutar mini (gambar-dalam-gambar)</string>
+    <string name="desktop_shortcut_action_audio_tracks">Trek audio</string>
+    <string name="desktop_shortcut_action_next_audio_track">Trek audio berikutnya</string>
+    <string name="desktop_shortcut_action_toggle_subtitles">Tampilkan / sembunyikan subtitle</string>
+    <string name="desktop_shortcut_action_subtitle_delay">Penundaan subtitle lebih awal / lebih lambat (100 ms)</string>
+    <string name="desktop_shortcut_action_subtitle_opacity_toggle">Redupkan / pulihkan opasitas subtitle</string>
+    <string name="desktop_shortcut_action_subtitle_opacity_down">Turunkan opasitas subtitle 10%</string>
+    <string name="desktop_shortcut_action_live_channels">Saluran langsung (sumber di luar Live TV)</string>
+    <string name="desktop_shortcut_action_quality">Kualitas (saluran langsung di Live TV)</string>
+    <string name="desktop_shortcut_action_next_previous_channel">Saluran langsung berikutnya / sebelumnya</string>
+    <string name="desktop_shortcut_action_next_episode">Episode berikutnya</string>
+    <string name="desktop_shortcut_action_speed_step">Kecepatan turun / naik</string>
+    <string name="desktop_shortcut_action_speed_reset">Atur ulang kecepatan ke 1x</string>
+</resources>

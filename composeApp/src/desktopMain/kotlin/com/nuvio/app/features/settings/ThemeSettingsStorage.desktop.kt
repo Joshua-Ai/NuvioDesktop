@@ -29,6 +29,10 @@ internal actual object ThemeSettingsStorage {
     private const val selectedAppLanguageKey = "selected_app_language"
     private const val navBarStyleKey = "nav_bar_style"
     private const val navBarGlowEnabledKey = "nav_bar_glow_enabled"
+    private const val navBarDefaultIconColorEnabledKey = "enhanced_local_nav_bar_default_icon_color_enabled"
+    private const val navBarDefaultIconColorKey = "enhanced_local_nav_bar_default_icon_color"
+    private const val showCatalogAccentEnabledKey = "show_catalog_accent_enabled"
+    private const val dynamicArtworkBackgroundEnabledKey = "dynamic_artwork_background_enabled"
     private val profileScopedSyncKeys = listOf(
         selectedThemeKey,
         customThemeColorsKey,
@@ -37,6 +41,8 @@ internal actual object ThemeSettingsStorage {
         desktopNavigationLayoutKey,
         navBarStyleKey,
         navBarGlowEnabledKey,
+        showCatalogAccentEnabledKey,
+        dynamicArtworkBackgroundEnabledKey,
     )
     private val deviceLocale = Locale.getDefault()
     private val store = DesktopStorage.store("nuvio_theme_settings")
@@ -76,6 +82,20 @@ internal actual object ThemeSettingsStorage {
         store.putString(ProfileScopedKey.of(desktopNavigationLayoutKey), layoutName)
     }
 
+    actual fun loadShowCatalogAccentEnabled(): Boolean? =
+        store.getBoolean(ProfileScopedKey.of(showCatalogAccentEnabledKey))
+
+    actual fun saveShowCatalogAccentEnabled(enabled: Boolean) {
+        store.putBoolean(ProfileScopedKey.of(showCatalogAccentEnabledKey), enabled)
+    }
+
+    actual fun loadDynamicArtworkBackgroundEnabled(): Boolean? =
+        store.getBoolean(ProfileScopedKey.of(dynamicArtworkBackgroundEnabledKey))
+
+    actual fun saveDynamicArtworkBackgroundEnabled(enabled: Boolean) {
+        store.putBoolean(ProfileScopedKey.of(dynamicArtworkBackgroundEnabledKey), enabled)
+    }
+
     actual fun loadSelectedAppLanguage(): String? =
         store.getString(selectedAppLanguageKey)
             ?: Locale.getDefault().toLanguageTag().takeIf { it.isNotBlank() }
@@ -102,6 +122,20 @@ internal actual object ThemeSettingsStorage {
         store.putBoolean(ProfileScopedKey.of(navBarGlowEnabledKey), enabled)
     }
 
+    actual fun loadNavBarDefaultIconColorEnabled(): Boolean? =
+        store.getBoolean(ProfileScopedKey.of(navBarDefaultIconColorEnabledKey))
+
+    actual fun saveNavBarDefaultIconColorEnabled(enabled: Boolean) {
+        store.putBoolean(ProfileScopedKey.of(navBarDefaultIconColorEnabledKey), enabled)
+    }
+
+    actual fun loadNavBarDefaultIconColor(): String? =
+        store.getString(ProfileScopedKey.of(navBarDefaultIconColorKey))
+
+    actual fun saveNavBarDefaultIconColor(color: String) {
+        store.putString(ProfileScopedKey.of(navBarDefaultIconColorKey), color)
+    }
+
     actual fun exportToSyncPayload(): JsonObject = buildJsonObject {
         loadSelectedTheme()?.let { put(selectedThemeKey, encodeSyncString(it)) }
         loadCustomThemeColors()?.let { put(customThemeColorsKey, encodeSyncString(it)) }
@@ -110,6 +144,8 @@ internal actual object ThemeSettingsStorage {
         loadDesktopNavigationLayout()?.let { put(desktopNavigationLayoutKey, encodeSyncString(it)) }
         loadNavBarStyle()?.let { put(navBarStyleKey, encodeSyncString(it)) }
         loadNavBarGlowEnabled()?.let { put(navBarGlowEnabledKey, encodeSyncBoolean(it)) }
+        loadShowCatalogAccentEnabled()?.let { put(showCatalogAccentEnabledKey, encodeSyncBoolean(it)) }
+        loadDynamicArtworkBackgroundEnabled()?.let { put(dynamicArtworkBackgroundEnabledKey, encodeSyncBoolean(it)) }
     }
 
     actual fun replaceFromSyncPayload(payload: JsonObject) {
@@ -121,6 +157,8 @@ internal actual object ThemeSettingsStorage {
         payload.decodeSyncString(desktopNavigationLayoutKey)?.let(::saveDesktopNavigationLayout)
         payload.decodeSyncString(navBarStyleKey)?.let(::saveNavBarStyle)
         payload.decodeSyncBoolean(navBarGlowEnabledKey)?.let(::saveNavBarGlowEnabled)
+        payload.decodeSyncBoolean(showCatalogAccentEnabledKey)?.let(::saveShowCatalogAccentEnabled)
+        payload.decodeSyncBoolean(dynamicArtworkBackgroundEnabledKey)?.let(::saveDynamicArtworkBackgroundEnabled)
         applySelectedAppLanguage(loadSelectedAppLanguage() ?: AppLanguage.ENGLISH.code)
     }
 }

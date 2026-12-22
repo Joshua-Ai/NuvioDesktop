@@ -12,6 +12,7 @@ import com.nuvio.app.features.collection.CollectionRepository
 import com.nuvio.app.features.collection.FolderDetailRepository
 import com.nuvio.app.features.collection.FolderDetailScreen
 import com.nuvio.app.features.home.HomeCatalogSection
+import com.nuvio.app.features.home.MetaPreview
 import com.nuvio.app.features.settings.SettingsScreen
 import com.nuvio.app.navigation.AppRoute
 import com.nuvio.app.navigation.CollectionEditorPageRoute
@@ -43,6 +44,9 @@ internal fun SettingsRootDestination(
     collectionsTitle: String,
     onCheckForUpdates: (() -> Unit)?,
     onTestUpdateBanner: (() -> Unit)?,
+    onSwitchProfile: (() -> Unit)? = null,
+    onEditProfile: (() -> Unit)? = null,
+    onPosterClick: ((MetaPreview) -> Unit)? = null,
 ) {
     val onBack = rememberGuardedPopBackStack(navController, route)
     val watchPartyTitle = stringResource(Res.string.party_title)
@@ -52,6 +56,9 @@ internal fun SettingsRootDestination(
         requestedPageName = route.pageName,
         onRequestedPageConsumed = {},
         rootActionsEnabled = false,
+        // Esc walks internal parents like the on-screen arrow; at the
+        // root the handler disables and Esc pops the promoted route.
+        onExternalBack = onBack,
         onCollectionsClick = {
             navController.navigate(CollectionsRoute(collectionsTitle))
         },
@@ -60,6 +67,9 @@ internal fun SettingsRootDestination(
         },
         onCheckForUpdatesClick = onCheckForUpdates,
         onTestUpdateBannerClick = onTestUpdateBanner,
+        onSwitchProfile = onSwitchProfile,
+        onEditProfile = onEditProfile,
+        onPosterClick = onPosterClick,
     )
 }
 

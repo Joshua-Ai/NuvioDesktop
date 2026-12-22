@@ -9,16 +9,19 @@ import androidx.compose.material.icons.filled.Style
 import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Dns
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.FastForward
 import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.FolderShared
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Hub
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.Link
+import androidx.compose.material.icons.filled.LiveTv
 import androidx.compose.material.icons.filled.NetworkCheck
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Person
@@ -30,6 +33,7 @@ import androidx.compose.material.icons.filled.Subtitles
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.VideoSettings
 import androidx.compose.material.icons.filled.ViewModule
+import androidx.compose.material.icons.rounded.NewReleases
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Settings
@@ -43,6 +47,7 @@ import nuvio.composeapp.generated.resources.compose_settings_page_advanced
 import nuvio.composeapp.generated.resources.compose_settings_page_appearance
 import nuvio.composeapp.generated.resources.compose_settings_page_content_discovery
 import nuvio.composeapp.generated.resources.compose_settings_page_debrid
+import nuvio.composeapp.generated.resources.compose_settings_page_live_tv
 import nuvio.composeapp.generated.resources.compose_settings_page_continue_watching
 import nuvio.composeapp.generated.resources.compose_settings_page_homescreen
 import nuvio.composeapp.generated.resources.compose_settings_page_hover_preview
@@ -102,6 +107,11 @@ internal enum class SettingsPage(
         category = SettingsCategory.You,
         parentPage = Root,
     ),
+    Profile(
+        titleRes = Res.string.compose_settings_page_profile,
+        category = SettingsCategory.You,
+        parentPage = Root,
+    ),
     SupportersContributors(
         titleRes = Res.string.compose_settings_page_supporters_contributors,
         category = SettingsCategory.System,
@@ -109,6 +119,11 @@ internal enum class SettingsPage(
     ),
     LicensesAttributions(
         titleRes = Res.string.compose_settings_page_licenses_attributions,
+        category = SettingsCategory.System,
+        parentPage = About,
+    ),
+    WhatsNew(
+        titleRes = Res.string.compose_settings_page_whats_new,
         category = SettingsCategory.System,
         parentPage = About,
     ),
@@ -192,6 +207,11 @@ internal enum class SettingsPage(
         category = SettingsCategory.System,
         parentPage = Root,
     ),
+    Downloads(
+        titleRes = Res.string.compose_settings_root_downloads_title,
+        category = SettingsCategory.Watch,
+        parentPage = Root,
+    ),
     ContinueWatching(
         titleRes = Res.string.compose_settings_page_continue_watching,
         category = SettingsCategory.Look,
@@ -257,8 +277,23 @@ internal enum class SettingsPage(
         category = SettingsCategory.Services,
         parentPage = Integrations,
     ),
+    Omdb(
+        titleRes = Res.string.compose_settings_page_omdb,
+        category = SettingsCategory.Services,
+        parentPage = Integrations,
+    ),
     Debrid(
         titleRes = Res.string.compose_settings_page_debrid,
+        category = SettingsCategory.Services,
+        parentPage = Integrations,
+    ),
+    LiveTv(
+        titleRes = Res.string.compose_settings_page_live_tv,
+        category = SettingsCategory.Services,
+        parentPage = Integrations,
+    ),
+    WebDav(
+        titleRes = Res.string.compose_settings_page_webdav,
         category = SettingsCategory.Services,
         parentPage = Integrations,
     ),
@@ -269,17 +304,17 @@ internal enum class SettingsPage(
     ),
     UsenetSorting(
         titleRes = Res.string.compose_settings_page_usenet_sorting,
-        category = SettingsCategory.Watch,
+        category = SettingsCategory.Services,
         parentPage = Usenet,
     ),
     UsenetDiagnostics(
         titleRes = Res.string.compose_settings_page_usenet_diagnostics,
-        category = SettingsCategory.Watch,
+        category = SettingsCategory.Services,
         parentPage = Usenet,
     ),
     UsenetStats(
         titleRes = Res.string.compose_settings_page_usenet_stats,
-        category = SettingsCategory.Watch,
+        category = SettingsCategory.Services,
         parentPage = Usenet,
     ),
     TraktAuthentication(
@@ -305,8 +340,10 @@ internal val SettingsPage.icon: ImageVector
     get() = when (this) {
         SettingsPage.Root -> Icons.Rounded.Settings
         SettingsPage.Account -> Icons.Default.Person
+        SettingsPage.Profile -> Icons.Default.Person
         SettingsPage.SupportersContributors -> Icons.Default.Favorite
         SettingsPage.LicensesAttributions -> Icons.Default.Info
+        SettingsPage.WhatsNew -> Icons.Rounded.NewReleases
         SettingsPage.Playback -> Icons.Rounded.PlayArrow
         SettingsPage.Appearance -> Icons.Default.Palette
         SettingsPage.Layout -> Icons.Default.GridView
@@ -315,6 +352,7 @@ internal val SettingsPage.icon: ImageVector
         SettingsPage.Streams -> Icons.AutoMirrored.Filled.ViewList
         SettingsPage.Advanced -> Icons.Default.Build
         SettingsPage.Notifications -> Icons.Rounded.Notifications
+        SettingsPage.Downloads -> Icons.Default.Download
         SettingsPage.ContinueWatching -> Icons.Default.History
         SettingsPage.PosterCustomization -> Icons.Default.RoundedCorner
         SettingsPage.ContentDiscovery -> Icons.Default.Explore
@@ -332,7 +370,10 @@ internal val SettingsPage.icon: ImageVector
         SettingsPage.Integrations -> Icons.Default.Link
         SettingsPage.TmdbEnrichment -> Icons.Default.Link
         SettingsPage.MdbListRatings -> Icons.Default.Link
+        SettingsPage.Omdb -> Icons.Default.Link
         SettingsPage.Debrid -> Icons.Default.Link
+        SettingsPage.LiveTv -> Icons.Default.LiveTv
+        SettingsPage.WebDav -> Icons.Default.FolderShared
         SettingsPage.TraktAuthentication -> Icons.Default.Sync
         SettingsPage.PlaybackPlayer -> Icons.Default.SmartDisplay
         SettingsPage.PlaybackStreamSelection -> Icons.AutoMirrored.Filled.PlaylistPlay

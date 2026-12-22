@@ -2,6 +2,10 @@ package com.nuvio.app.features.streams
 
 import co.touchlab.kermit.Logger
 import com.nuvio.app.core.build.AppFeaturePolicy
+import com.nuvio.app.core.memory.AppMemoryRelief
+// Cloud-as-stream-source hook (Enhanced port): keep this integration small
+// and marked; ordering/pinning/smart ranking stay with the existing code.
+import com.nuvio.app.features.cloud.CloudStreamSource
 import com.nuvio.app.features.addons.AddonRepository
 import com.nuvio.app.features.addons.enabledAddons
 import com.nuvio.app.features.debrid.DirectDebridStreamPreparer
@@ -28,6 +32,10 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import nuvio.composeapp.generated.resources.Res
+import nuvio.composeapp.generated.resources.cloud_stream_source
+import org.jetbrains.compose.resources.getString
 
 object StreamsRepository {
     private val log = Logger.withTag("StreamsRepo")
@@ -49,6 +57,12 @@ object StreamsRepository {
                 }
             }
         }
+    }
+
+    /** Pinned sources lead smart auto-play candidates, as in the smart list. */
+    private fun pinnedSourceIds(): List<String> {
+        PinnedStreamSourcesRepository.ensureLoaded()
+        return PinnedStreamSourcesRepository.pinnedSourceIds.value
     }
 
     fun requestToken(
@@ -124,9 +138,18 @@ object StreamsRepository {
         val debridSettings = DebridSettingsRepository.snapshot()
         val streamBadgeRules = StreamBadgeSettingsRepository.snapshot()
         val autoPlayMode = playerSettings.streamAutoPlayMode
-        val isAutoPlayEnabled = !manualSelection && autoPlayMode != StreamAutoPlayMode.MANUAL &&
-            !(autoPlayMode == StreamAutoPlayMode.REGEX_MATCH &&
-                !StreamAutoPlayPolicy.isRegexSelectionConfigured(playerSettings.streamAutoPlayRegex))
+        SmartStreamSettingsRepository.ensureLoaded()
+        val smartSettings = SmartStreamSettingsRepository.state.value
+        // Smart auto-play is an additional selection mode alongside
+        // first/regex/binge: when on, it ranks every source for this device
+        // instead of taking the first/regex match.
+        val smartAutoPlay = !manualSelection && smartSettings.autoPlay
+        val smartDevice = if (smartAutoPlay) currentSmartDeviceProfile() else null
+        val isAutoPlayEnabled = smartAutoPlay || (
+            !manualSelection && autoPlayMode != StreamAutoPlayMode.MANUAL &&
+                !(autoPlayMode == StreamAutoPlayMode.REGEX_MATCH &&
+                    !StreamAutoPlayPolicy.isRegexSelectionConfigured(playerSettings.streamAutoPlayRegex))
+            )
 
         // Look up persisted binge group when both settings are enabled
         val persistedBingeGroup = if (
@@ -146,7 +169,8 @@ object StreamsRepository {
         // OR if we have a persisted binge group in MANUAL mode
         val bingeGroupDirectFlow = !manualSelection &&
             persistedBingeGroup != null &&
-            autoPlayMode == StreamAutoPlayMode.MANUAL
+            autoPlayMode == StreamAutoPlayMode.MANUAL &&
+            !smartAutoPlay
         val isDirectAutoPlayFlow = isAutoPlayEnabled || bingeGroupDirectFlow
 
         if (isDirectAutoPlayFlow) {
@@ -156,6 +180,33 @@ object StreamsRepository {
                 autoPlayDecided = true,
                 showDirectAutoPlayOverlay = true,
             )
+        }
+
+        // Cloud-as-stream-source hook: matched cloud files for this title.
+        // When the user opened the title from the cloud poster grid, play
+        // from the cloud only (single file auto-plays), skipping reuse and
+        // other sources like Enhanced.
+        val cloudGroup = CloudStreamSource.group(
+            type = type,
+            videoId = videoId,
+            parentMetaId = parentMetaId,
+            season = season,
+            episode = episode,
+            label = runBlocking { getString(Res.string.cloud_stream_source) },
+        )
+        if (cloudGroup != null && CloudStreamSource.isFocused(videoId, parentMetaId)) {
+            val single = cloudGroup.streams.singleOrNull()
+            _uiState.value = StreamsUiState(
+                requestToken = requestToken,
+                groups = listOf(cloudGroup),
+                activeAddonIds = setOf(cloudGroup.addonId),
+                isAnyLoading = false,
+                autoPlayDecided = true,
+                autoPlayStream = single,
+                isDirectAutoPlayFlow = single != null,
+                showDirectAutoPlayOverlay = single != null,
+            )
+            return
         }
 
         val embeddedStreams = MetaDetailsRepository.findEmbeddedStreams(videoId)
@@ -171,12 +222,30 @@ object StreamsRepository {
                 groups = listOf(group),
                 rules = streamBadgeRules,
             ).firstOrNull() ?: group
+            val smartEmbedded = if (smartAutoPlay && smartDevice != null) {
+                SmartStreamRanking.rankForAutoPlay(
+                    streams = presentedGroup.streams,
+                    settings = smartSettings,
+                    device = smartDevice,
+                    debridEnabled = debridSettings.canResolvePlayableLinks,
+                    isEpisode = season != null && episode != null,
+                    preferredBingeGroup = persistedBingeGroup,
+                    pinnedSourceIds = pinnedSourceIds(),
+                ).ranked.map { it.stream }
+            } else {
+                emptyList()
+            }
+            val embeddedGroups = listOfNotNull(cloudGroup, presentedGroup)
             _uiState.value = StreamsUiState(
                 requestToken = requestToken,
-                groups = listOf(presentedGroup),
+                groups = embeddedGroups,
                 autoPlayDecided = true,
-                activeAddonIds = setOf("embedded"),
+                activeAddonIds = embeddedGroups.map { it.addonId }.toSet(),
                 isAnyLoading = false,
+                autoPlayStream = smartEmbedded.firstOrNull(),
+                autoPlayCandidates = smartEmbedded,
+                isDirectAutoPlayFlow = smartEmbedded.isNotEmpty(),
+                showDirectAutoPlayOverlay = smartEmbedded.isNotEmpty(),
             )
             return
         }
@@ -198,12 +267,22 @@ object StreamsRepository {
         val usenetSource = if (isNativeServerRequest) null else UsenetStreamSource.create(type, videoId, season, episode, parentMetaId)
 
         if (installedAddons.isEmpty() && pluginProviderGroups.isEmpty() && serverSources.isEmpty() && usenetSource == null) {
-            _uiState.value = StreamsUiState(
-                requestToken = requestToken,
-                isAnyLoading = false,
-                emptyStateReason = StreamsEmptyStateReason.NoAddonsInstalled,
-                autoPlayDecided = true,
-            )
+            _uiState.value = if (cloudGroup != null) {
+                StreamsUiState(
+                    requestToken = requestToken,
+                    groups = listOf(cloudGroup),
+                    activeAddonIds = setOf(cloudGroup.addonId),
+                    isAnyLoading = false,
+                    autoPlayDecided = true,
+                )
+            } else {
+                StreamsUiState(
+                    requestToken = requestToken,
+                    isAnyLoading = false,
+                    emptyStateReason = StreamsEmptyStateReason.NoAddonsInstalled,
+                    autoPlayDecided = true,
+                )
+            }
             return
         }
 
@@ -223,12 +302,22 @@ object StreamsRepository {
         log.d { "Found ${streamAddons.size} addons for stream type=$type id=$videoId" }
 
         if (streamAddons.isEmpty() && pluginProviderGroups.isEmpty() && serverSources.isEmpty() && usenetSource == null) {
-            _uiState.value = StreamsUiState(
-                requestToken = requestToken,
-                isAnyLoading = false,
-                emptyStateReason = StreamsEmptyStateReason.NoCompatibleAddons,
-                autoPlayDecided = true,
-            )
+            _uiState.value = if (cloudGroup != null) {
+                StreamsUiState(
+                    requestToken = requestToken,
+                    groups = listOf(cloudGroup),
+                    activeAddonIds = setOf(cloudGroup.addonId),
+                    isAnyLoading = false,
+                    autoPlayDecided = true,
+                )
+            } else {
+                StreamsUiState(
+                    requestToken = requestToken,
+                    isAnyLoading = false,
+                    emptyStateReason = StreamsEmptyStateReason.NoCompatibleAddons,
+                    autoPlayDecided = true,
+                )
+            }
             return
         }
 
@@ -264,7 +353,7 @@ object StreamsRepository {
                 streams = emptyList(),
                 isLoading = true,
             )
-        } + serverSources.map { it.loadingGroup() } + listOfNotNull(usenetSource?.loadingGroup()),
+        } + serverSources.map { it.loadingGroup() } + listOfNotNull(usenetSource?.loadingGroup(), cloudGroup),
             installedAddonOrder, preferredGroupIds)
         val isInitiallyLoading = initialGroups.any { it.isLoading }
         _uiState.value = StreamsUiState(
@@ -278,29 +367,61 @@ object StreamsRepository {
             showDirectAutoPlayOverlay = isDirectAutoPlayFlow,
         )
 
-        val badges = DeferredStreamBadges(scope, streamBadgeRules) { matched ->
+        val badges = DeferredStreamBadges(scope, streamBadgeRules) { matched, groupIds ->
             _uiState.update { current ->
-                val groups = StreamBadgePresentation.merge(current.groups, matched)
+                // A previous title's badge batch must not land in this one.
+                if (current.requestToken != requestToken) return@update current
+                val groups = StreamBadgePresentation.merge(current.groups, matched, groupIds)
                 if (groups === current.groups) current else current.copy(groups = groups)
             }
         }
         deferredBadges = badges
+
+        // Shed browse caches before scraping fans out (swarm3 perf C1).
+        // Placed here, not at load() entry, so the dedupe/embedded/cloud/
+        // no-addon early returns above do not trim caches for a search
+        // that never runs. Player-side searches (sources panel, next
+        // episode) go through PlayerStreamsRepository and are not trimmed:
+        // playback entry already relieved memory.
+        AppMemoryRelief.beforeSourceScraping()
 
         activeJob = scope.launch {
             val pluginRemainingByAddonId = pluginProviderGroups
                 .associate { it.addonId to it.scrapers.size }
                 .toMutableMap()
             val pluginFirstErrorByAddonId = mutableMapOf<String, String>()
-                pluginProviderGroups.sumOf { it.scrapers.size } +
-                serverSources.size
+            // Hoisted: re-reading pin state on every ranking is wasted work.
+            val pinnedIds = pinnedSourceIds()
+            var lastSmartRankMs = 0L
 
             val installedAddonNames = installedAddonOrder.toSet()
             val installedAddonIds = streamAddons.map { it.addonId }.toSet()
             val autoPlayAddonIds = installedAddonIds + listOfNotNull(usenetSource?.addonId)
             var autoSelectTriggered = false
             var timeoutElapsed = false
+            fun smartRanking(): SmartAutoPlayRanking? = smartDevice?.let { device ->
+                SmartStreamRanking.rankForAutoPlay(
+                    streams = _uiState.value.groups.flatMap { it.streams },
+                    settings = smartSettings,
+                    device = device,
+                    debridEnabled = debridSettings.canResolvePlayableLinks,
+                    isEpisode = season != null && episode != null,
+                    preferredBingeGroup = persistedBingeGroup,
+                    pinnedSourceIds = pinnedIds,
+                )
+            }
+
+            fun smartEvaluation(ranking: SmartAutoPlayRanking): StreamAutoPlayEvaluation {
+                // Candidates stay in ranked order, so the existing fallback
+                // (skipAutoPlayStream) tries the next-best match on failure.
+                val ready = ranking.ranked.map { it.stream }
+                return StreamAutoPlayEvaluation(stream = ready.firstOrNull(), readyStreams = ready)
+            }
+
             fun evaluateAutoPlay(bingeGroupOnly: Boolean = false): StreamAutoPlayEvaluation =
-                StreamAutoPlaySelector.evaluateAutoPlayStream(
+                if (smartAutoPlay && !bingeGroupOnly) {
+                    smartRanking()?.let(::smartEvaluation) ?: StreamAutoPlayEvaluation()
+                } else StreamAutoPlaySelector.evaluateAutoPlayStream(
                     streams = _uiState.value.groups.flatMap { it.streams },
                     mode = autoPlayMode,
                     regexPattern = playerSettings.streamAutoPlayRegex,
@@ -317,6 +438,7 @@ object StreamsRepository {
 
             fun settleAutoPlay(evaluation: StreamAutoPlayEvaluation) {
                 if (autoSelectTriggered) return
+                if (_uiState.value.requestToken != requestToken) return
                 autoSelectTriggered = true
                 _uiState.update { current ->
                     if (evaluation.stream == null) {
@@ -373,6 +495,41 @@ object StreamsRepository {
                     }
                 }
 
+                if (smartAutoPlay) {
+                    // Wait for sources (up to the auto-play timeout) so the
+                    // ranking sees every addon, reporting progress meanwhile.
+                    // A persisted binge-group filename/infoHash match above
+                    // still wins immediately, and the ranking itself adds a
+                    // binge-group bonus for continuity.
+                    val groups = _uiState.value.groups.filterNot { it.isLocalDownload }
+                    val allLoadedEarly = groups.none { it.isLoading }
+                    // Intermediate rankings only feed the loading summary;
+                    // throttle full re-ranks to ~4/s, always ranking at settle
+                    // (all loaded / timeout) (streams-perf C6).
+                    val nowMs = epochMs()
+                    if (!allLoadedEarly && !timeoutElapsed && nowMs - lastSmartRankMs < 250L) return
+                    lastSmartRankMs = nowMs
+                    val ranking = smartRanking() ?: return
+                    _uiState.update { current ->
+                        if (current.requestToken != requestToken) return@update current
+                        current.copy(
+                            smartAutoPlaySearch = SmartAutoPlaySearch(
+                                loadedSources = groups.count { !it.isLoading },
+                                totalSources = groups.size,
+                                candidateSummary = ranking.ranked.firstOrNull()?.info?.summary(instantLabel = null),
+                            ),
+                        )
+                    }
+                    when {
+                        allLoadedEarly -> settleAutoPlay(smartEvaluation(ranking))
+                        // Settle at the timeout even with nothing ranked (all sources
+                        // hanging/filtered): fall through to the picker instead of
+                        // waiting for the slowest source.
+                        timeoutElapsed -> settleAutoPlay(smartEvaluation(ranking))
+                    }
+                    return
+                }
+
                 val earlyEvaluation = when {
                     timeoutElapsed -> evaluateAutoPlay()
                     persistedBingeGroup != null -> evaluateAutoPlay(bingeGroupOnly = true)
@@ -407,6 +564,9 @@ object StreamsRepository {
 
             fun publishAddonGroup(group: AddonStreamGroup) {
                 _uiState.update { current ->
+                    // Cancellation does not stop a publish already running;
+                    // a previous title's group must not inject into this one.
+                    if (current.requestToken != requestToken) return@update current
                     val updated = StreamAutoPlaySelector.orderAddonStreams(
                         groups = current.groups.map { currentGroup ->
                             if (currentGroup.addonId == group.addonId) group else currentGroup
@@ -426,7 +586,19 @@ object StreamsRepository {
 
             updateAutoPlayAfterStreamsChanged()
 
-            val timeoutJob = if (isDirectAutoPlayFlow) {
+            val timeoutJob = if (smartAutoPlay) {
+                val timeoutSeconds = playerSettings.streamAutoPlayTimeoutSeconds
+                val maxWaitMs = when {
+                    timeoutSeconds <= 0 -> 0L
+                    timeoutSeconds == Int.MAX_VALUE -> SMART_AUTOPLAY_UNLIMITED_WAIT_MS
+                    else -> timeoutSeconds * 1_000L
+                }
+                launch {
+                    delay(maxWaitMs)
+                    timeoutElapsed = true
+                    updateAutoPlayAfterStreamsChanged()
+                }
+            } else if (isDirectAutoPlayFlow) {
                 val timeoutSeconds = playerSettings.streamAutoPlayTimeoutSeconds
                 val isUnlimitedTimeout = timeoutSeconds == Int.MAX_VALUE
                 // Timeout semantics:
@@ -452,14 +624,11 @@ object StreamsRepository {
                     launch {
                         delay(timeoutSeconds * 1_000L)
                         timeoutElapsed = true
+                        // Settle at the bounded timeout even when empty or
+                        // a debrid candidate is still pending: waiting for
+                        // the slowest addon hangs the overlay (C11).
                         if (!autoSelectTriggered) {
-                            val allStreams = _uiState.value.groups.flatMap { it.streams }
-                            if (allStreams.isNotEmpty()) {
-                                val evaluation = evaluateAutoPlay()
-                                if (evaluation.stream != null || !evaluation.hasPendingDebridCandidate) {
-                                    settleAutoPlay(evaluation)
-                                }
-                            }
+                            settleAutoPlay(evaluateAutoPlay())
                         }
                     }
                 }
@@ -485,29 +654,47 @@ object StreamsRepository {
                             pluginFirstErrorByAddonId[completion.addonId] = completion.error
                         }
 
+                        // Present only the newly arrived streams, outside
+                        // StateFlow.update: re-presenting the whole merged
+                        // group per scraper (and again on CAS retry) was
+                        // quadratic (streams-perf C2). Existing streams were
+                        // presented when they arrived; badge merges that land
+                        // meanwhile are preserved by merging into the current
+                        // group inside update below.
+                        val currentGroup = _uiState.value.groups
+                            .firstOrNull { it.addonId == completion.addonId }
+                        val presentedNew = if (completion.streams.isEmpty() || currentGroup == null) {
+                            emptyList()
+                        } else {
+                            presentStreamGroup(
+                                currentGroup.copy(streams = completion.streams, isLoading = false, error = null),
+                            ).streams
+                        }
                         _uiState.update { current ->
+                            if (current.requestToken != requestToken) return@update current
                             val updated = StreamAutoPlaySelector.orderAddonStreams(
                                 groups = current.groups.map { group ->
                                     if (group.addonId != completion.addonId) {
                                         group
                                     } else {
-                                        val mergedStreams = if (completion.streams.isEmpty()) {
+                                        val mergedStreams = if (presentedNew.isEmpty()) {
                                             group.streams
                                         } else {
-                                            (group.streams + completion.streams).sortedForGroupedDisplay()
+                                            (group.streams + presentedNew).sortedForGroupedDisplay()
                                         }
                                         val stillLoading = remaining > 0
-                                        val finalError = if (mergedStreams.isEmpty() && !stillLoading) {
+                                        // Keep a partial failure visible (error
+                                        // dot + retry) even when other scrapers
+                                        // in the group returned streams.
+                                        val finalError = if (!stillLoading) {
                                             pluginFirstErrorByAddonId[completion.addonId]
                                         } else {
                                             null
                                         }
-                                        presentStreamGroup(
-                                            group.copy(
-                                                streams = mergedStreams,
-                                                isLoading = stillLoading,
-                                                error = finalError,
-                                            ),
+                                        group.copy(
+                                            streams = mergedStreams,
+                                            isLoading = stillLoading,
+                                            error = finalError,
                                         )
                                     }
                                 },
@@ -528,7 +715,9 @@ object StreamsRepository {
             }
 
             // A search dropped before it finished leaves its remaining sources without a result.
-            _uiState.update { it.withoutPendingGroups() }
+            _uiState.update {
+                if (it.requestToken != requestToken) it else it.withoutPendingGroups()
+            }
 
             launch {
                 DirectDebridStreamPreparer.prepare(
@@ -541,6 +730,7 @@ object StreamsRepository {
                     installedAddonNames = installedAddonNames,
                 ) { original, prepared ->
                     _uiState.update { current ->
+                        if (current.requestToken != requestToken) return@update current
                         current.copy(
                             groups = DirectDebridStreamPreparer.replacePreparedStream(
                                 groups = current.groups,
@@ -638,3 +828,5 @@ object StreamsRepository {
         _uiState.update { it.copy(showDirectAutoPlayOverlay = visible, overlayMessage = message) }
     }
 }
+
+private const val SMART_AUTOPLAY_UNLIMITED_WAIT_MS = 60_000L

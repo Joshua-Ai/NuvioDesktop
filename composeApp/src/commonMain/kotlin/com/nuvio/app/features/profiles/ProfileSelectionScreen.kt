@@ -88,11 +88,15 @@ fun ProfileSelectionScreen(
     val profileState by ProfileRepository.state.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     var pinDialogProfile by remember { mutableStateOf<NuvioProfile?>(null) }
+    // True when the PIN prompt gates editing (manage mode) rather than
+    // entering the profile; verification then proceeds to the editor.
+    var pinDialogForEdit by remember { mutableStateOf(false) }
     var isEditMode by remember { mutableStateOf(false) }
     var hoveredProfileIndex by remember { mutableStateOf<Int?>(null) }
 
     LaunchedEffect(startupUnlockProfileIndex) {
         if (startupUnlockProfileIndex != null && interactionEnabled && !isEditMode) {
+            pinDialogForEdit = false
             pinDialogProfile = profileState.profiles.find { it.profileIndex == startupUnlockProfileIndex && it.pinEnabled }
         }
     }
@@ -108,14 +112,27 @@ fun ProfileSelectionScreen(
                 activeProfileIndex = activeProfileIndex,
                 onEditProfile = onEditProfile,
                 onActiveProfileSelected = { scope.launch { showAlreadyActiveProfileToast(it) } },
-                onPinRequired = { pinDialogProfile = it },
+                onPinRequired = {
+                    pinDialogForEdit = false
+                    pinDialogProfile = it
+                },
                 onProfileSelected = onProfileSelected,
+                onEditPinRequired = {
+                    pinDialogForEdit = true
+                    pinDialogProfile = it
+                },
             )
         }
     }
 
     LaunchedEffect(Unit) {
         AvatarRepository.refreshAvatars()
+    }
+
+    // Pick up PIN lock changes made on another device before the user
+    // taps a profile, instead of trusting cached pinEnabled flags.
+    LaunchedEffect(Unit) {
+        ProfileRepository.pullProfileLocks()
     }
 
     LaunchedEffect(Unit) {
@@ -192,7 +209,13 @@ fun ProfileSelectionScreen(
             Spacer(modifier = Modifier.height(if (isTabletLayout) 22.dp else 18.dp))
 
             Text(
-                text = stringResource(Res.string.profile_who_is_watching),
+                text = stringResource(
+                    if (profileState.profiles.isEmpty()) {
+                        Res.string.profile_create_profile
+                    } else {
+                        Res.string.profile_who_is_watching
+                    },
+                ),
                 style = MaterialTheme.typography.headlineLarge.copy(
                     fontSize = 30.sp,
                     letterSpacing = 0.sp,
@@ -208,7 +231,10 @@ fun ProfileSelectionScreen(
             Spacer(modifier = Modifier.height(if (isTabletLayout) 28.dp else 48.dp))
 
             val profiles = profileState.profiles
-            val items = profiles.size + if (isEditMode && profiles.size < MAX_PROFILES) 1 else 0
+            // First run (zero profiles): always show the Add card — otherwise this
+            // screen is a dead end with nobody to pick and no visible way forward.
+            val items = profiles.size +
+                if ((isEditMode || profiles.isEmpty()) && profiles.size < MAX_PROFILES) 1 else 0
 
             if (isTabletLayout) {
                 Box(
@@ -292,7 +318,7 @@ fun ProfileSelectionScreen(
 
             Spacer(modifier = Modifier.height(if (isTabletLayout) 28.dp else 48.dp))
 
-            Box(
+            if (profiles.isNotEmpty()) Box(
                 modifier = Modifier
                     .graphicsLayer { alpha = manageAlpha.value }
                     .clip(RoundedCornerShape(24.dp))
@@ -344,12 +370,23 @@ fun ProfileSelectionScreen(
             profileName = profile.name,
             onVerify = { pin -> ProfileRepository.verifyPin(profile.profileIndex, pin) },
             onVerified = {
+                val forEdit = pinDialogForEdit
                 pinDialogProfile = null
-                if (interactionEnabled && profile.profileIndex != activeProfileIndex) {
+                pinDialogForEdit = false
+                if (!interactionEnabled) return@PinEntryDialog
+                if (forEdit) {
+                    onEditProfile(profile)
+                } else if (profile.profileIndex != activeProfileIndex) {
                     onProfileSelected(profile)
                 }
             },
-            onDismiss = { pinDialogProfile = null },
+            onDismiss = {
+                pinDialogProfile = null
+                pinDialogForEdit = false
+            },
+            onRecoverWithPassword = { password ->
+                ProfileRepository.clearPinWithPassword(profile.profileIndex, password)
+            },
         )
     }
 }
@@ -509,10 +546,12 @@ private fun ProfileAvatarCard(
                 }
             }
 
-            if (profile.pinEnabled && !isEditMode) {
+            if (profile.pinEnabled) {
                 Box(
                     modifier = Modifier
-                        .align(Alignment.BottomEnd)
+                        // Keep the lock visible in edit mode (editing now
+                        // requires the PIN); move it clear of the edit badge.
+                        .align(if (isEditMode) Alignment.TopEnd else Alignment.BottomEnd)
                         .size(30.dp)
                         .clip(CircleShape)
                         .background(MaterialTheme.colorScheme.surfaceVariant)

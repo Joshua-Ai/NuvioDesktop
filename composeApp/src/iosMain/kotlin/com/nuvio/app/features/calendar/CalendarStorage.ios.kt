@@ -23,4 +23,13 @@ internal actual object CalendarStorage {
     actual fun saveViewMode(value: String) {
         NSUserDefaults.standardUserDefaults.setObject(value, forKey = ProfileScopedKey.of(viewModeKey))
     }
+
+    actual fun removePayload(profileId: Int) {
+        NSUserDefaults.standardUserDefaults.removeObjectForKey(
+            ProfileScopedKey.of(payloadKey, profileId),
+        )
+        NSUserDefaults.standardUserDefaults.removeObjectForKey(
+            ProfileScopedKey.of(viewModeKey, profileId),
+        )
+    }
 }

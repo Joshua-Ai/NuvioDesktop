@@ -64,6 +64,8 @@ import com.nuvio.app.core.auth.DeviceSessionRegistration
 import com.nuvio.app.core.build.AppFeaturePolicy
 import com.nuvio.app.core.deeplink.AppDeepLink
 import com.nuvio.app.core.deeplink.AppDeepLinkRepository
+import com.nuvio.app.core.deeplink.DeepLinkAddonInstallConfirmation
+import com.nuvio.app.core.deeplink.DeepLinkAddonInstallConfirmationDialog
 import com.nuvio.app.core.format.formatReleaseDateForDisplay
 import com.nuvio.app.core.network.NetworkCondition
 import com.nuvio.app.core.network.NetworkStatusRepository
@@ -81,6 +83,7 @@ import com.nuvio.app.core.ui.NuvioPosterZoomActionOverlay
 import com.nuvio.app.core.ui.NuvioStatusModal
 import com.nuvio.app.core.ui.NuvioToastController
 import com.nuvio.app.core.ui.NuvioToastHost
+import com.nuvio.app.core.ui.NuvioToastSeverity
 import com.nuvio.app.core.ui.PosterZoomAnchor
 import com.nuvio.app.core.ui.PosterZoomAnchorHolder
 import com.nuvio.app.core.ui.PosterZoomOverlayAction
@@ -90,7 +93,9 @@ import com.nuvio.app.core.ui.isLiquidGlassNativeTabBarSupported
 import com.nuvio.app.core.ui.localizedContinueWatchingSubtitle
 import com.nuvio.app.core.ui.nuvio
 import com.nuvio.app.core.ui.platformExitApp
-import com.nuvio.app.features.addons.AddAddonResult
+import com.nuvio.app.features.anilist.AniListAuthError
+import com.nuvio.app.features.anilist.AniListAuthState
+import com.nuvio.app.features.anilist.AniListTracker
 import com.nuvio.app.features.addons.AddonRepository
 import com.nuvio.app.features.addons.enabledAddons
 import com.nuvio.app.features.addons.isWaitingForFirstEnabledManifest
@@ -119,6 +124,11 @@ import com.nuvio.app.features.home.buildHomeCatalogDefinitions
 import com.nuvio.app.features.home.opensDetails
 import com.nuvio.app.features.home.components.shouldBlurContinueWatchingArtwork
 import com.nuvio.app.features.library.LibraryItem
+import com.nuvio.app.features.livetv.LiveTvChannel
+import com.nuvio.app.features.livetv.LiveTvRepository
+import com.nuvio.app.features.livetv.LiveTvVodPlayback
+import com.nuvio.app.features.livetv.toPlaybackStreamItem
+import com.nuvio.app.features.player.isUnsupportedByMpv
 import com.nuvio.app.features.library.LibraryMembershipLookup
 import com.nuvio.app.features.library.LocalLibraryMembershipLookup
 import com.nuvio.app.features.library.LibraryRepository
@@ -139,6 +149,7 @@ import com.nuvio.app.features.p2p.P2pSettingsRepository
 import com.nuvio.app.features.usenet.UsenetPlayback
 import com.nuvio.app.features.party.PartyEvent
 import com.nuvio.app.features.party.PartyMedia
+import com.nuvio.app.features.party.isLive
 import com.nuvio.app.features.party.PartyRepository
 import com.nuvio.app.features.party.PartyScreen
 import com.nuvio.app.features.party.PartySync
@@ -148,6 +159,7 @@ import com.nuvio.app.features.player.externalPlaybackSession
 import com.nuvio.app.features.player.infusePlaybackCallbacks
 import com.nuvio.app.features.player.recordExternalPlaybackProgress
 import com.nuvio.app.features.player.ExternalPlayerPlatform
+import com.nuvio.app.features.player.ExternalPlayerTorrentKeepAlive
 import com.nuvio.app.features.player.PlayerLaunch
 import com.nuvio.app.features.player.PlayerLaunchStore
 import com.nuvio.app.features.player.PlayerSettingsRepository
@@ -174,6 +186,12 @@ import com.nuvio.app.features.streams.PlaybackAvailability
 import com.nuvio.app.features.streams.rememberPlaybackAvailability
 import com.nuvio.app.features.streams.StreamLaunchStore
 import com.nuvio.app.features.streams.StreamsRepository
+import com.nuvio.app.features.home.ContinueWatchingRewatchMarks
+import com.nuvio.app.features.home.isRewatchRunCard
+import com.nuvio.app.features.simkl.SimklMutationRepository
+import com.nuvio.app.features.simkl.SimklSyncRepository
+import com.nuvio.app.features.simkl.mediaReference
+import com.nuvio.app.features.tracking.RewatchPromptHost
 import com.nuvio.app.features.tracking.TrackingLibraryTab
 import com.nuvio.app.features.tracking.TrackingMembershipApplyResult
 import com.nuvio.app.features.tracking.TrackingProviderId
@@ -181,6 +199,7 @@ import com.nuvio.app.features.tracking.toggleTrackingLibraryMembership
 import com.nuvio.app.features.updater.AppUpdaterHost
 import com.nuvio.app.features.updater.AppUpdaterPlatform
 import com.nuvio.app.features.updater.rememberAppUpdaterController
+import com.nuvio.app.features.whatsnew.WhatsNewPromptHost
 import com.nuvio.app.features.watched.WatchedRepository
 import com.nuvio.app.features.watching.application.WatchingActions
 import com.nuvio.app.features.watching.application.WatchingState
@@ -194,6 +213,7 @@ import com.nuvio.app.features.watchprogress.continueWatchingItemKey
 import com.nuvio.app.features.watchprogress.nextUpDismissKey
 import com.nuvio.app.features.watchprogress.toContinueWatchingItem
 import com.nuvio.app.navigation.*
+import com.nuvio.app.core.ui.background.rememberLiveBlurEnabled
 import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.rememberHazeState
 import com.nuvio.app.features.servers.ServerRepository
@@ -235,10 +255,11 @@ internal fun MainAppContent(
     onGoBack: (() -> Unit)? = null,
     onReplace: ((AppRoute) -> Unit)? = null,
     onActivate: ((AppScreenTab) -> Unit)? = null,
-    onTabTitles: ((home: String, search: String, library: String, profile: String, switchProfile: String, addProfile: String) -> Unit)? = null,
+    onTabTitles: ((home: String, search: String, library: String, liveTv: String, profile: String, switchProfile: String, addProfile: String) -> Unit)? = null,
     appGateController: AppGateController? = null,
     onRootContentReady: ((Boolean) -> Unit)? = null,
     onSwitchProfile: () -> Unit = {},
+    onEditProfile: (() -> Unit)? = null,
 ) {
         val navBackStack = rememberNavBackStack(navigationSavedStateConfiguration, initialRoute)
         val posterNavigation = remember { PosterNavigationState() }
@@ -264,6 +285,7 @@ internal fun MainAppContent(
             )
         }
         val appUpdaterController = rememberAppUpdaterController()
+        RewatchPromptHost()
         val hapticFeedback = LocalHapticFeedback.current
         val focusManager = LocalFocusManager.current
         val uriHandler = LocalUriHandler.current
@@ -274,6 +296,7 @@ internal fun MainAppContent(
         val searchScrollToTopRequests = remember { MutableSharedFlow<Unit>(extraBufferCapacity = 1) }
         val searchListState = rememberLazyListState()
         val libraryScrollToTopRequests = remember { MutableSharedFlow<Unit>(extraBufferCapacity = 1) }
+        val liveTvScrollToTopRequests = remember { MutableSharedFlow<Unit>(extraBufferCapacity = 1) }
         val settingsRootActionRequests = remember { MutableSharedFlow<Unit>(extraBufferCapacity = 1) }
 
         LaunchedEffect(ownsAppRuntime) {
@@ -334,6 +357,12 @@ internal fun MainAppContent(
         val libraryMembershipLookup = remember(libraryUiStateForBadge, showLibraryBadge) {
             if (showLibraryBadge) LibraryRepository.membershipLookup() else LibraryMembershipLookup.NONE
         }
+        // Only the saved source configuration is read here (no channel/EPG
+        // preload); channels load when the Live TV tab or player panel opens.
+        val showLiveTvInNavigation by remember {
+            LiveTvRepository.ensureLoaded()
+            LiveTvRepository.uiState
+        }.collectMappedAsState { it.showInNavigation }
         val authState by AuthRepository.state.collectAsStateWithLifecycle()
         val openPosterActions: (PosterActionTarget) -> Unit = { target ->
             hapticFeedback.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -385,6 +414,7 @@ internal fun MainAppContent(
     val nativeTabHomeTitle = stringResource(Res.string.compose_nav_home)
     val nativeTabSearchTitle = stringResource(Res.string.compose_nav_search)
     val nativeTabLibraryTitle = stringResource(Res.string.compose_nav_library)
+    val nativeTabLiveTvTitle = stringResource(Res.string.compose_nav_live_tv)
     val nativeTabProfileTitle = stringResource(Res.string.compose_nav_profile)
     val nativeSwitchProfileTitle = stringResource(Res.string.compose_settings_root_switch_profile_title)
     val nativeAddProfileTitle = stringResource(Res.string.compose_profile_add_profile)
@@ -393,6 +423,7 @@ internal fun MainAppContent(
     val metaScreenSettingsTitle = stringResource(Res.string.compose_settings_page_meta_screen)
     val continueWatchingSettingsTitle = stringResource(Res.string.compose_settings_page_continue_watching)
     val debridSettingsTitle = stringResource(Res.string.compose_settings_page_debrid)
+    val trackingSettingsTitle = stringResource(Res.string.compose_settings_page_tracking)
     val downloadsTitle = stringResource(Res.string.compose_settings_root_downloads_title)
     val calendarTitle = stringResource(Res.string.calendar_title)
     val addonsSettingsTitle = stringResource(Res.string.compose_settings_page_addons)
@@ -400,6 +431,7 @@ internal fun MainAppContent(
     val accountSettingsTitle = stringResource(Res.string.compose_settings_page_account)
     val supportersSettingsTitle = stringResource(Res.string.compose_settings_page_supporters_contributors)
     val licensesSettingsTitle = stringResource(Res.string.compose_settings_page_licenses_attributions)
+    val whatsNewSettingsTitle = stringResource(Res.string.compose_settings_page_whats_new)
     val collectionsTitle = stringResource(Res.string.collections_header)
     val newCollectionTitle = stringResource(Res.string.collections_new)
     val detailsFallbackTitle = stringResource(Res.string.meta_section_details_title)
@@ -440,14 +472,23 @@ internal fun MainAppContent(
     }
 
     fun activateTab(tab: AppScreenTab) {
-        if (useNativeNavigation && onActivate != null) {
-            onActivate(tab)
+        val destination = if (tab == AppScreenTab.LiveTv && !showLiveTvInNavigation) {
+            AppScreenTab.Home
         } else {
-            selectedTab = tab
+            tab
+        }
+        if (useNativeNavigation && onActivate != null) {
+            onActivate(destination)
+        } else {
+            selectedTab = destination
         }
     }
 
     fun handleRootTabClick(tab: AppScreenTab) {
+        if (tab == AppScreenTab.LiveTv && !showLiveTvInNavigation) {
+            activateTab(AppScreenTab.Home)
+            return
+        }
         if (selectedTab != tab) {
             activateTab(tab)
             return
@@ -460,7 +501,30 @@ internal fun MainAppContent(
                 searchScrollToTopRequests.tryEmit(Unit)
             }
             AppScreenTab.Library -> libraryScrollToTopRequests.tryEmit(Unit)
+            AppScreenTab.LiveTv -> liveTvScrollToTopRequests.tryEmit(Unit)
             AppScreenTab.Settings -> settingsRootActionRequests.tryEmit(Unit)
+        }
+    }
+
+    // Once-per-version What's New prompt (seeded silently on fresh
+    // installs); the full history lives in Settings -> About.
+    WhatsNewPromptHost(
+        onOpenWhatsNew = {
+            if (useNativeNavigation) {
+                activateTab(AppScreenTab.Settings)
+                navController.navigate(
+                    SettingsPageRoute(pageName = "WhatsNew", title = whatsNewSettingsTitle),
+                )
+            } else {
+                requestedSettingsPageName = "WhatsNew"
+                activateTab(AppScreenTab.Settings)
+            }
+        },
+    )
+
+    LaunchedEffect(showLiveTvInNavigation, selectedTab) {
+        if (!showLiveTvInNavigation && selectedTab == AppScreenTab.LiveTv) {
+            activateTab(AppScreenTab.Home)
         }
     }
 
@@ -471,9 +535,14 @@ internal fun MainAppContent(
         onActivate,
         initialTab,
         currentRoute,
+        showLiveTvInNavigation,
     ) {
         NativeTabBridge.requestedTabs.collectLatest { requestedTab ->
             val requestedAppTab = requestedTab.toAppScreenTab()
+            if (requestedAppTab == AppScreenTab.LiveTv && !showLiveTvInNavigation) {
+                activateTab(AppScreenTab.Home)
+                return@collectLatest
+            }
             if (
                 useNativeNavigation &&
                 currentRoute is TabsRoute &&
@@ -494,6 +563,7 @@ internal fun MainAppContent(
         nativeTabHomeTitle,
         nativeTabSearchTitle,
         nativeTabLibraryTitle,
+        nativeTabLiveTvTitle,
         nativeTabProfileTitle,
         nativeSwitchProfileTitle,
         nativeAddProfileTitle,
@@ -503,12 +573,14 @@ internal fun MainAppContent(
             home = nativeTabHomeTitle,
             search = nativeTabSearchTitle,
             library = nativeTabLibraryTitle,
+            liveTv = nativeTabLiveTvTitle,
             profile = nativeTabProfileTitle,
         )
         onTabTitles?.invoke(
             nativeTabHomeTitle,
             nativeTabSearchTitle,
             nativeTabLibraryTitle,
+            nativeTabLiveTvTitle,
             nativeTabProfileTitle,
             nativeSwitchProfileTitle,
             nativeAddProfileTitle,
@@ -538,6 +610,45 @@ internal fun MainAppContent(
     }
 
     var profileSwitchLoading by remember { mutableStateOf(false) }
+
+    // Profile isolation for shell state: a profile switch (tab picker,
+    // native switcher, or returning from the gate's profile selection,
+    // where saveable state may restore the previous profile's stack)
+    // must not leak the previous profile's routes or shell overlays into
+    // the new profile. lastSeenProfileIndex is saveable so the gate
+    // remount case compares against the profile the restored state
+    // belongs to; a null previous value is first composition, not a
+    // switch, so deep-link initial routes survive startup.
+    var lastSeenProfileIndex by rememberSaveable { mutableStateOf<Int?>(null) }
+    LaunchedEffect(activeProfileIndex) {
+        val current = activeProfileIndex ?: return@LaunchedEffect
+        val previous = lastSeenProfileIndex
+        lastSeenProfileIndex = current
+        if (previous == null || previous == current) return@LaunchedEffect
+        selectedPosterActionTarget = null
+        selectedPosterAnchor = null
+        selectedContinueWatchingForActions = null
+        selectedContinueWatchingZoomAnchor = null
+        showLibraryListPicker = false
+        pickerItem = null
+        pickerTitle = ""
+        pickerTabs = emptyList()
+        pickerMembership = emptyMap()
+        pickerPending = false
+        pickerError = null
+        pendingTrackingRemoval = null
+        requestedSettingsPageName = null
+        showExitConfirmation = false
+        searchFocusRequestCount = 0
+        posterNavigation.clear()
+        // Local stack only: with external (native) navigation the stack
+        // holds just TabsRoute and popBackStack would delegate to the
+        // native coordinator, whose per-tab stacks the gate resets.
+        while (navBackStack.size > 1 && navController.popBackStack()) {
+            // Pop until only the root (TabsRoute) remains.
+        }
+        activateTab(AppScreenTab.Home)
+    }
 
     val rootContentReady = !ownsAppRuntime || (initialHomeReady && !profileSwitchLoading)
 
@@ -596,11 +707,17 @@ internal fun MainAppContent(
 
         when (condition) {
             NetworkCondition.NoInternet -> {
-                NuvioToastController.show(getString(Res.string.network_no_internet_connection))
+                NuvioToastController.show(
+                    getString(Res.string.network_no_internet_connection),
+                    severity = NuvioToastSeverity.Error,
+                )
             }
 
             NetworkCondition.ServersUnreachable -> {
-                NuvioToastController.show(getString(Res.string.network_cannot_reach_servers))
+                NuvioToastController.show(
+                    getString(Res.string.network_cannot_reach_servers),
+                    severity = NuvioToastSeverity.Error,
+                )
             }
 
             NetworkCondition.Online -> {
@@ -609,7 +726,10 @@ internal fun MainAppContent(
                     previousConditionName == NetworkCondition.ServersUnreachable.name
                 ) {
                     MemberAccessRepository.refresh()
-                    NuvioToastController.show(getString(Res.string.network_back_online))
+                    NuvioToastController.show(
+                        getString(Res.string.network_back_online),
+                        severity = NuvioToastSeverity.Success,
+                    )
                 }
             }
 
@@ -776,71 +896,117 @@ internal fun MainAppContent(
         }
     }
 
+        // Deep links and auth callbacks can arrive on cold start, before the
+        // app gate is ready; the native shell drops routes pushed before
+        // then, so wait for readiness (Party already did) for every link.
+        // collect (not collectLatest): a second link must not cancel an
+        // in-flight addon install halfway through.
         LaunchedEffect(navController) {
             if (!ownsAppRuntime) return@LaunchedEffect
-            AppDeepLinkRepository.pendingDeepLink.collectLatest { deepLink ->
+            fun navigateDeepLink(route: AppRoute) {
+                navController.navigate(route) {
+                    launchSingleTop = true
+                    // Don't stack a browsing/settings destination on top of
+                    // playback: Back would return to the still-playing player.
+                    val top = navController.currentRoute
+                    if (top is PlayerRoute || top is StreamRoute) {
+                        popUpTo<TabsRoute> { }
+                    }
+                }
+            }
+            AppDeepLinkRepository.pendingDeepLink.collect { deepLink ->
+                if (deepLink == null) return@collect
+                appGateController?.appReady?.first { it }
                 when (deepLink) {
                     is AppDeepLink.Meta -> {
                         activateTab(AppScreenTab.Home)
                         val routeTitle = runCatching {
                             MetaDetailsRepository.fetch(deepLink.type, deepLink.id)?.name
                         }.getOrNull().orEmpty().ifBlank { detailsFallbackTitle }
-                        navController.navigate(
+                        navigateDeepLink(
                             DetailRoute(
                                 type = deepLink.type,
                                 id = deepLink.id,
                                 title = routeTitle,
                             )
-                        ) {
-                            launchSingleTop = true
-                        }
+                        )
                         AppDeepLinkRepository.markConsumed(deepLink)
                     }
 
                     is AppDeepLink.AddonInstall -> {
+                        // Any web page/app can fire nuvio:// or stremio://,
+                        // so never install straight from the link: park the
+                        // URL for the confirmation dialog (parsed host +
+                        // full URL) and let it run the install on consent.
                         activateTab(AppScreenTab.Settings)
-                        navController.navigate(AddonsSettingsRoute(addonsSettingsTitle)) {
-                            launchSingleTop = true
-                        }
-                        NuvioToastController.show(getString(Res.string.addons_modal_checking_title))
-                        AddonRepository.initialize()
-                        when (val result = AddonRepository.addAddon(deepLink.manifestUrl)) {
-                            is AddAddonResult.Success -> {
-                                NuvioToastController.show(
-                                    getString(Res.string.addons_modal_success_message, result.manifest.name),
-                                )
-                            }
-
-                            is AddAddonResult.TrackingConsentRequired -> {
-                                AddonRepository.requestTrackingConsent(result.manifest)
-                            }
-
-                            is AddAddonResult.Error -> {
-                                NuvioToastController.show(result.message)
-                            }
-                        }
+                        navigateDeepLink(AddonsSettingsRoute(addonsSettingsTitle))
+                        DeepLinkAddonInstallConfirmation.request(deepLink.manifestUrl)
                         AppDeepLinkRepository.markConsumed(deepLink)
                     }
 
                     AppDeepLink.Downloads -> {
                         if (AppFeaturePolicy.downloadsEnabled) {
                             activateTab(AppScreenTab.Library)
-                            navController.navigate(DownloadsRoute(downloadsTitle)) {
-                                launchSingleTop = true
-                            }
+                            navigateDeepLink(DownloadsRoute(downloadsTitle))
                         }
                         AppDeepLinkRepository.markConsumed(deepLink)
                     }
 
                     is AppDeepLink.Party -> {
-                        appGateController?.appReady?.first { it }
-                        navController.navigate(PartyRoute(code = deepLink.code, title = watchPartyTitle)) {
-                            launchSingleTop = true
-                        }
+                        navigateDeepLink(PartyRoute(code = deepLink.code, title = watchPartyTitle))
                         AppDeepLinkRepository.markConsumed(deepLink)
                     }
+                }
+            }
+        }
 
-                    null -> Unit
+        // AniList OAuth returns through nuvio://auth/anilist, handled outside
+        // navigation (TrackingProviderRegistry). Without this the user is
+        // dropped back wherever they were with no sign the connect worked or
+        // was denied: bring the Tracking settings page (AniList card) forward
+        // when a pending authorization resolves.
+        val currentRouteState = rememberUpdatedState(currentRoute)
+        val trackingSettingsTitleState = rememberUpdatedState(trackingSettingsTitle)
+        LaunchedEffect(navController) {
+            if (!ownsAppRuntime) return@LaunchedEffect
+            var previous: AniListAuthState? = null
+            AniListTracker.authState.collect { state ->
+                val prev = previous
+                previous = state
+                val resolvedPending = prev != null && prev.awaitingApproval && !state.awaitingApproval &&
+                    prev.scope.profileId == state.scope.profileId &&
+                    (state.isAuthenticated ||
+                        state.error == AniListAuthError.ACCESS_DENIED ||
+                        state.error == AniListAuthError.INVALID_CALLBACK)
+                // Cold start straight from the callback URL: the authorization
+                // already resolved before this collector started. An in-memory
+                // denial/invalid error, or a still-busy viewer load, can only
+                // come from a callback handled this session.
+                val resolvedBeforeCollect = prev == null &&
+                    (state.error == AniListAuthError.ACCESS_DENIED ||
+                        state.error == AniListAuthError.INVALID_CALLBACK ||
+                        (state.isAuthenticated && state.isBusy))
+                if (!resolvedPending && !resolvedBeforeCollect) return@collect
+                appGateController?.appReady?.first { it }
+                val top = currentRouteState.value
+                if (top is SettingsPageRoute && top.pageName == "TraktAuthentication") return@collect
+                activateTab(AppScreenTab.Settings)
+                if (!useNativeNavigation && top is TabsRoute) {
+                    // In-tab settings page machine (desktop/tablet/classic):
+                    // also covers already being on Settings on another page.
+                    requestedSettingsPageName = "TraktAuthentication"
+                } else {
+                    navController.navigate(
+                        SettingsPageRoute(
+                            pageName = "TraktAuthentication",
+                            title = trackingSettingsTitleState.value,
+                        )
+                    ) {
+                        launchSingleTop = true
+                        if (top is PlayerRoute || top is StreamRoute) {
+                            popUpTo<TabsRoute> { }
+                        }
+                    }
                 }
             }
         }
@@ -877,6 +1043,11 @@ internal fun MainAppContent(
                 onOverlayMessage = { message -> StreamsRepository.setOverlayVisible(true, message) },
             )
             StreamsRepository.setOverlayVisible(false)
+            // Torrent: the external player plays the engine's local URL, so
+            // lease the engine until that process exits (desktop launcher).
+            if (launch.torrentInfoHash != null) {
+                ExternalPlayerTorrentKeepAlive.acquire(launch.sourceUrl)
+            }
             return when (
                 val intentResult = ExternalPlayerPlatform.buildIntent(
                     request = enrichedRequest,
@@ -901,6 +1072,9 @@ internal fun MainAppContent(
             }.also { launched ->
                 // A Usenet session opened for a player that never started has no owner.
                 if (!launched) UsenetPlayback.release(launch.sourceUrl)
+                if (!launched && launch.torrentInfoHash != null) {
+                    ExternalPlayerTorrentKeepAlive.release(launch.sourceUrl)
+                }
             }
         }
 
@@ -976,6 +1150,8 @@ internal fun MainAppContent(
                         profileId = activePlaybackProfileId,
                         title = playbackTitle,
                         sourceUrl = resolved.url,
+                        // WebDAV playback needs its Authorization header.
+                        sourceHeaders = resolved.headers,
                         streamTitle = playbackTitle,
                         streamSubtitle = item.name.takeIf { it != playbackTitle },
                         providerName = item.providerName,
@@ -1020,6 +1196,7 @@ internal fun MainAppContent(
             resumeProgressFraction: Float?,
             manualSelection: Boolean,
             startFromBeginning: Boolean,
+            forceExternalPlayer: Boolean = false,
         ) {
             val targetResumePositionMs = if (startFromBeginning) 0L else (resumePositionMs ?: 0L)
             val targetResumeProgressFraction = if (startFromBeginning) null else resumeProgressFraction
@@ -1059,7 +1236,9 @@ internal fun MainAppContent(
                         initialPositionMs = targetResumePositionMs,
                         initialProgressFraction = targetResumeProgressFraction,
                     )
-                    if (externalPlayerSupported && playerSettingsUiState.externalPlayerEnabled) {
+                    if (externalPlayerSupported &&
+                        (forceExternalPlayer || playerSettingsUiState.externalPlayerEnabled)
+                    ) {
                         coroutineScope.launch { openExternalPlayback(playerLaunch) }
                         return
                     }
@@ -1094,6 +1273,7 @@ internal fun MainAppContent(
                     resumeProgressFraction = targetResumeProgressFraction,
                     manualSelection = manualSelection,
                     startFromBeginning = startFromBeginning,
+                    forceExternalPlayer = forceExternalPlayer,
                 ),
             )
             navController.navigate(
@@ -1102,6 +1282,7 @@ internal fun MainAppContent(
         }
 
         fun openPartyMedia(media: PartyMedia) {
+            if (media.isLive) return // Live TV never launches through a party (party-final2 C6)
             if (navController.currentRoute is PlayerRoute) navController.popBackStack()
             val resumePositionMs = PartyRepository.playback.value
                 ?.takeIf { it.mediaKey == null || it.mediaKey == media.key }
@@ -1173,6 +1354,33 @@ internal fun MainAppContent(
                 )
             }
 
+        // Details-page external-player icon: same flow as Play, but the
+        // chosen stream opens in the external player regardless of the
+        // internal/external default. Not configured -> existing toast.
+        val onPlayExternally: ContentPlayAction =
+            { type, videoId, parentMetaId, parentMetaType, title, logo, poster, background, seasonNumber, episodeNumber, episodeTitle, episodeThumbnail, pauseDescription, resumePositionMs ->
+                launchPlaybackWithDownloadPreference(
+                    type = type,
+                    videoId = videoId,
+                    parentMetaId = parentMetaId,
+                    parentMetaType = parentMetaType,
+                    title = title,
+                    logo = logo,
+                    poster = poster,
+                    background = background,
+                    seasonNumber = seasonNumber,
+                    episodeNumber = episodeNumber,
+                    episodeTitle = episodeTitle,
+                    episodeThumbnail = episodeThumbnail,
+                    pauseDescription = pauseDescription,
+                    resumePositionMs = resumePositionMs,
+                    resumeProgressFraction = null,
+                    manualSelection = false,
+                    startFromBeginning = false,
+                    forceExternalPlayer = true,
+                )
+            }
+
         LaunchedEffect(Unit) {
             if (!ownsAppRuntime) return@LaunchedEffect
             PartyRepository.events.collect { event ->
@@ -1201,7 +1409,10 @@ internal fun MainAppContent(
             LibrarySourceMode.LOCAL -> stringResource(Res.string.compose_catalog_subtitle_library)
             LibrarySourceMode.TRAKT -> stringResource(Res.string.compose_catalog_subtitle_trakt_library)
             LibrarySourceMode.SIMKL -> stringResource(Res.string.compose_catalog_subtitle_simkl_library)
-                                    LibrarySourceMode.MDBLIST -> stringResource(Res.string.library_mdblist_title)
+            LibrarySourceMode.MDBLIST -> stringResource(Res.string.library_mdblist_title)
+            LibrarySourceMode.ANILIST -> stringResource(Res.string.library_anilist_title)
+            LibrarySourceMode.WETRAKR -> stringResource(Res.string.library_wetrakr_title)
+            LibrarySourceMode.PUBLICMETADB -> stringResource(Res.string.library_publicmetadb_title)
         }
 
         val resolveLibrarySectionTitle = rememberLibrarySectionTitleResolver()
@@ -1327,7 +1538,44 @@ internal fun MainAppContent(
 
         val onContinueWatchingRemove: (ContinueWatchingItem) -> Unit = { item ->
             continueWatchingDisintegrationRequests.arm(continueWatchingItemKey(item))
-            if (item.isNextUp) {
+            // A card of a run the account is in is dropped by closing the session: that takes it out
+            // of the row on every device and keeps the watch history, which a local key cannot do.
+            // Only the run's own card ends the run on the account. The row places cards with the
+            // optimistic runs too, so the card is matched against the same list.
+            val accountRuns = SimklSyncRepository.state.value.snapshot.rewatchRuns
+            val run = if (
+                item.isNextUp &&
+                isRewatchRunCard(
+                    runs = ContinueWatchingRewatchMarks.rowRuns(accountRuns),
+                    contentId = item.parentMetaId,
+                    seedSeason = item.nextUpSeedSeasonNumber,
+                    seedEpisode = item.nextUpSeedEpisodeNumber,
+                )
+            ) {
+                accountRuns.firstOrNull { candidate -> candidate.matches(item.parentMetaId) }
+            } else {
+                null
+            }
+            if (run != null) {
+                val closeProfileId = ProfileRepository.activeProfileId
+                coroutineScope.launch {
+                    val snapshot = SimklSyncRepository.state.value.snapshot
+                    val media = snapshot.mediaReference(
+                        contentId = run.contentId,
+                        contentType = "series",
+                    )
+                    if (!SimklMutationRepository.closeRunningRewatchSession(media)) return@launch
+                    // A close is not a dismissal: a later run of the same title must be able to show up
+                    // again. So every dismissal saved under any id form of the run goes, the card's
+                    // own one included, and only for the profile that asked for the close.
+                    if (ProfileRepository.activeProfileId != closeProfileId) return@launch
+                    (run.matchKeys + item.parentMetaId)
+                        .map(String::trim)
+                        .filter(String::isNotEmpty)
+                        .distinct()
+                        .forEach(ContinueWatchingPreferencesRepository::removeDismissedNextUpKeysForContent)
+                }
+            } else if (item.isNextUp) {
                 ContinueWatchingPreferencesRepository.addDismissedNextUpKey(
                     nextUpDismissKey(
                         item.parentMetaId,
@@ -1342,6 +1590,7 @@ internal fun MainAppContent(
 
         val onContinueWatchingMarkWatched: (ContinueWatchingItem) -> Unit = { item ->
             continueWatchingDisintegrationRequests.arm(continueWatchingItemKey(item))
+            ContinueWatchingRewatchMarks.recordMark(item)
             WatchingActions.markContinueWatchingWatched(item)
         }
 
@@ -1350,6 +1599,69 @@ internal fun MainAppContent(
             val zoomAnchor = PosterZoomAnchorHolder.consume()
             selectedContinueWatchingZoomAnchor = zoomAnchor
             selectedContinueWatchingForActions = item
+        }
+
+        val onLiveTvChannelClick: (LiveTvChannel) -> Unit = { channel ->
+            coroutineScope.launch {
+                // Never fall back to the unresolved channel: a failed Stalker
+                // portal resolution would launch the raw portal URL (and
+                // runCatching also swallowed CancellationException). The error
+                // toast is already shown by prepareForPlayback.
+                val playableChannel = LiveTvRepository.prepareForPlaybackOrNull(channel)
+                    ?: return@launch
+                if (playableChannel.drm.isUnsupportedByMpv()) {
+                    // Desktop mpv cannot do Widevine / license-server DRM; only
+                    // local ClearKey pairs from the playlist are playable.
+                    NuvioToastController.show(getString(Res.string.live_tv_drm_not_supported_desktop))
+                    return@launch
+                }
+                val launchId = PlayerLaunchStore.put(
+                    PlayerLaunch(
+                        profileId = activePlaybackProfileId,
+                        title = playableChannel.name,
+                        sourceUrl = playableChannel.streamUrl,
+                        sourceHeaders = playableChannel.headers,
+                        streamType = playableChannel.streamType,
+                        logo = playableChannel.logoUrl,
+                        streamTitle = playableChannel.name,
+                        streamSubtitle = playableChannel.group,
+                        providerName = "Live TV",
+                        providerAddonId = "live-tv",
+                        contentType = "live",
+                        videoId = playableChannel.id,
+                        parentMetaId = playableChannel.id,
+                        parentMetaType = "live",
+                        stream = playableChannel.toPlaybackStreamItem(),
+                    ),
+                )
+                navController.navigate(PlayerRoute(launchId = launchId))
+            }
+        }
+
+        val onLiveTvVodClick: (LiveTvVodPlayback) -> Unit = { vod ->
+            val launchId = PlayerLaunchStore.put(
+                PlayerLaunch(
+                    profileId = activePlaybackProfileId,
+                    title = vod.title,
+                    sourceUrl = vod.streamUrl,
+                    sourceHeaders = vod.headers,
+                    streamType = vod.streamType,
+                    poster = vod.posterUrl,
+                    background = vod.episodeThumbnail ?: vod.posterUrl,
+                    seasonNumber = vod.seasonNumber,
+                    episodeNumber = vod.episodeNumber,
+                    episodeTitle = vod.episodeTitle,
+                    episodeThumbnail = vod.episodeThumbnail,
+                    streamTitle = vod.episodeTitle ?: vod.title,
+                    providerName = "Live TV",
+                    providerAddonId = "live-tv",
+                    contentType = "vod",
+                    videoId = null,
+                    parentMetaId = vod.id,
+                    parentMetaType = "live",
+                ),
+            )
+            navController.navigate(PlayerRoute(launchId = launchId))
         }
 
         // Desktop has no system back, so mouse Back joins Esc in Compose's window back
@@ -1391,11 +1703,16 @@ internal fun MainAppContent(
                         }
                     },
             ) {
+            // Gate the full-screen hazeSource on live blur: in perf mode the
+            // overlay consumer skips hazeEffect, so capturing is pure cost.
+            val posterOverlayLiveBlur = rememberLiveBlurEnabled()
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .then(
-                        if (selectedPosterActionTarget != null || selectedContinueWatchingZoomAnchor != null) {
+                        if (posterOverlayLiveBlur &&
+                            (selectedPosterActionTarget != null || selectedContinueWatchingZoomAnchor != null)
+                        ) {
                             Modifier.hazeSource(state = posterOverlayHazeState)
                         } else {
                             Modifier
@@ -1441,8 +1758,7 @@ internal fun MainAppContent(
                     },
                     onBumperLeft = {
                         if (currentRoute is TabsRoute) {
-                            val tabs = AppScreenTab.entries
-                            activateTab(tabs[(selectedTab.ordinal - 1 + tabs.size) % tabs.size])
+                            activateTab(selectedTab.cycledTab(showLiveTvInNavigation, -1))
                             true
                         } else {
                             false
@@ -1450,8 +1766,7 @@ internal fun MainAppContent(
                     },
                     onBumperRight = {
                         if (currentRoute is TabsRoute) {
-                            val tabs = AppScreenTab.entries
-                            activateTab(tabs[(selectedTab.ordinal + 1) % tabs.size])
+                            activateTab(selectedTab.cycledTab(showLiveTvInNavigation, 1))
                             true
                         } else {
                             false
@@ -1468,16 +1783,15 @@ internal fun MainAppContent(
                     },
                     onOpenNavigation = {
                         ControllerFocusEngine.setNavigationZoneExpanded(true)
-                        val tabName = when (selectedTab) {
-                            AppScreenTab.Home -> "home"
-                            AppScreenTab.Search -> "search"
-                            AppScreenTab.Library -> "library"
-                            AppScreenTab.Settings -> "settings"
-                        }
+                        val tabName = selectedTab.controllerFocusName
                         // The navigation rail can be a sidebar or the floating top bar depending on
                         // the Desktop Navigation setting; try the top bar first, then the sidebar.
-                        ControllerFocusEngine.requestFocus("top_nav_$tabName", triggerScroll = false) ||
-                            ControllerFocusEngine.requestFocus("sidebar_$tabName", triggerScroll = false)
+                        // Top-bar ids are identity-based (FloatingNavigationItem.focusId
+                        // from AppScreenTab.controllerFocusName), incl. Live TV.
+                        val candidates = listOf("top_nav_$tabName", "sidebar_$tabName")
+                        candidates.any { id ->
+                            ControllerFocusEngine.requestFocus(id, triggerScroll = false)
+                        }
                     },
                 )
 
@@ -1505,16 +1819,19 @@ internal fun MainAppContent(
                         liquidGlassNativeTabBarSupported = liquidGlassNativeTabBarSupported,
                         liquidGlassNativeTabBarEnabled = liquidGlassNativeTabBarEnabled,
                         desktopNavigationLayout = desktopNavigationLayout,
+                        showLiveTvInNavigation = showLiveTvInNavigation,
                         requests = remember(
                             homeScrollToTopRequests,
                             searchScrollToTopRequests,
                             libraryScrollToTopRequests,
+                            liveTvScrollToTopRequests,
                             settingsRootActionRequests,
                         ) {
                             AppTabRequests(
                                 homeScrollToTopRequests = homeScrollToTopRequests,
                                 searchScrollToTopRequests = searchScrollToTopRequests,
                                 libraryScrollToTopRequests = libraryScrollToTopRequests,
+                                liveTvScrollToTopRequests = liveTvScrollToTopRequests,
                                 settingsRootActionRequests = settingsRootActionRequests,
                             )
                         },
@@ -1596,11 +1913,28 @@ internal fun MainAppContent(
                                         activateTab(AppScreenTab.Settings)
                                     }
                                 },
+                                onConnectTrackingClick = {
+                                    if (useNativeNavigation && !isTabletLayout) {
+                                        activateTab(AppScreenTab.Settings)
+                                        navController.navigate(
+                                            SettingsPageRoute(
+                                                pageName = "TraktAuthentication",
+                                                title = trackingSettingsTitle,
+                                            )
+                                        )
+                                    } else {
+                                        requestedSettingsPageName = "TraktAuthentication"
+                                        activateTab(AppScreenTab.Settings)
+                                    }
+                                },
                                 onDownloadsClick = { navController.navigate(DownloadsRoute(downloadsTitle)) },
                                 onCalendarClick = { navController.navigate(CalendarRoute(calendarTitle)) },
                                 onContinueWatchingClick = onContinueWatchingClick,
                                 onContinueWatchingLongPress = onContinueWatchingLongPress,
+                                onLiveTvChannelClick = onLiveTvChannelClick,
+                                onLiveTvVodClick = onLiveTvVodClick,
                                 onSwitchProfile = onSwitchProfile,
+                                onEditProfile = onEditProfile,
                                 onSettingsPageClick = if (useNativeNavigation && !isTabletLayout) {
                                     { pageName, title ->
                                         navController.navigate(SettingsPageRoute(pageName, title))
@@ -1701,6 +2035,7 @@ internal fun MainAppContent(
                         navController = navController,
                         onPlay = onPlay,
                         onPlayManually = onPlayManually,
+                        onPlayExternally = onPlayExternally.takeIf { externalPlayerSupported },
                         sharedTransitionScope = this@SharedTransitionLayout,
                         animatedVisibilityScope = LocalNavAnimatedContentScope.current,
                     )
@@ -1819,6 +2154,9 @@ internal fun MainAppContent(
                         onTestUpdateBanner = if (
                             AppFeaturePolicy.inAppUpdaterEnabled && AppUpdaterPlatform.isDebugBuild
                         ) appUpdaterController::showDebugTestUpdate else null,
+                        onSwitchProfile = onSwitchProfile,
+                        onEditProfile = onEditProfile,
+                        onPosterClick = navController::openPreview,
                     )
                 }
                 entry<DownloadsRoute> { route ->
@@ -2291,6 +2629,8 @@ internal fun MainAppContent(
                     .align(Alignment.BottomCenter)
                     .zIndex(15f),
             )
+
+            DeepLinkAddonInstallConfirmationDialog()
 
             NuvioToastHost(
                 modifier = Modifier

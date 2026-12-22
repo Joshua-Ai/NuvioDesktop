@@ -1,9 +1,11 @@
 package com.nuvio.app.features.servers
 
+import com.nuvio.app.features.debrid.DebridSettings
 import com.nuvio.app.features.streams.AddonStreamGroup
 import com.nuvio.app.features.streams.StreamBehaviorHints
 import com.nuvio.app.features.streams.StreamItem
 import com.nuvio.app.features.streams.StreamProxyHeaders
+import com.nuvio.app.features.usenet.StreamResultFormatter
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -44,16 +46,21 @@ internal object ServerStreams {
 
     fun isServerSourceId(addonId: String?): Boolean = addonId?.startsWith(GROUP_PREFIX) == true
 
+    /**
+     * [streamTemplates] holds the stream formatter's templates, passed only when the user turned
+     * formatting on for media server results; without them results keep their usual text.
+     */
     fun sources(
         type: String,
         videoId: String,
         season: Int?,
         episode: Int?,
         forceRefresh: Boolean = false,
+        streamTemplates: DebridSettings? = null,
     ): List<ServerStreamSource> {
         ServerItemRef.parse(videoId)?.let { ref ->
             val connection = ServerRepository.connection(ref.connectionId) ?: return emptyList()
-            return listOf(source(connection, preferred = true) { candidates(ref) })
+            return listOf(source(connection, preferred = true) { candidates(ref, streamTemplates) })
         }
         val connections = ServerRepository.enabledConnections().ifEmpty { return emptyList() }
         val request = ServerMatcher.shared.request(type, videoId, season, episode) ?: return emptyList()
@@ -61,7 +68,7 @@ internal object ServerStreams {
             .filter { ServerMatcher.shared.supports(it, request.kind) }
             .map { connection ->
                 source(connection, preferred = connection.useCatalogMetadata) {
-                    ServerMatcher.shared.match(connection, request, forceRefresh).flatMap { candidates(it) }
+                    ServerMatcher.shared.match(connection, request, forceRefresh).flatMap { candidates(it, streamTemplates) }
                 }
             }
     }
@@ -78,14 +85,22 @@ internal object ServerStreams {
             loader = loader,
         )
 
-    suspend fun candidates(ref: ServerItemRef): List<StreamItem> {
+    /** With [streamTemplates], the stream formatter's, they name and describe each result. */
+    suspend fun candidates(ref: ServerItemRef, streamTemplates: DebridSettings? = null): List<StreamItem> {
         val connection = ServerRepository.connection(ref.connectionId) ?: throw ServerException(ServerFailure.NOT_FOUND)
         val label = ServerRepository.sourceLabel(connection)
+        val service = ServerRepository.provider(connection)?.displayName ?: connection.providerId
         return ServerRepository.call(ref.connectionId) { provider, session -> provider.candidates(session, ref.itemId) }
             .map { candidate ->
+                // With templates, they name and describe the result; either keeps the usual text when its
+                // template renders nothing.
+                val formatted = streamTemplates?.let {
+                    StreamResultFormatter.render(it, ServerResultValues.of(candidate, service, connection.name, label,
+                        StreamResultFormatter::languageEmoji))
+                }
                 StreamItem(
-                    name = candidate.title,
-                    description = candidate.description,
+                    name = formatted?.first?.ifBlank { null } ?: candidate.title,
+                    description = formatted?.second?.ifBlank { null } ?: candidate.description,
                     sourceName = label,
                     addonName = label,
                     addonId = groupId(connection.id),

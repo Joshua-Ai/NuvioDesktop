@@ -2,6 +2,7 @@ package com.nuvio.app.features.watchprogress
 
 import co.touchlab.kermit.Logger
 import com.nuvio.app.core.auth.AuthRepository
+import com.nuvio.app.core.concurrent.PlaybackWorkGate
 import com.nuvio.app.core.auth.AuthState
 import com.nuvio.app.core.tracking.ensureTrackingProvidersRegistered
 import com.nuvio.app.features.addons.AddonManifest
@@ -13,6 +14,7 @@ import com.nuvio.app.features.details.MetaDetailsRepository
 import com.nuvio.app.features.player.PlayerPlaybackSnapshot
 import com.nuvio.app.features.profiles.ProfilePreload
 import com.nuvio.app.features.profiles.ProfileRepository
+import com.nuvio.app.features.settings.PerformanceSettingsRepository
 import com.nuvio.app.features.servers.ServerItemRef
 import com.nuvio.app.features.tracking.TrackingProgressProvider
 import com.nuvio.app.features.tracking.TrackingProgressSnapshot
@@ -50,7 +52,10 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 
 private const val WATCH_PROGRESS_METADATA_RESOLUTION_CONCURRENCY = 4
+private const val WATCH_PROGRESS_METADATA_RESOLUTION_CONCURRENCY_PERFORMANCE_MODE = 2
 private const val WATCH_PROGRESS_METADATA_RESOLUTION_LIMIT = 64
+private const val WATCH_PROGRESS_METADATA_RESOLUTION_LIMIT_PERFORMANCE_MODE = 24
+private const val WATCH_PROGRESS_METADATA_PUBLISH_INTERVAL_MS = 400L
 private const val WATCH_PROGRESS_METADATA_FETCH_ATTEMPTS = 3
 private const val WATCH_PROGRESS_METADATA_ENRICHMENT_MAX_ATTEMPTS = 3
 private const val WATCH_PROGRESS_METADATA_RETRY_BASE_DELAY_MS = 750L
@@ -58,6 +63,8 @@ private const val WATCH_PROGRESS_DELTA_PAGE_SIZE = 900
 private const val WATCH_PROGRESS_DELTA_OPERATION_UPSERT = "upsert"
 private const val WATCH_PROGRESS_DELTA_OPERATION_DELETE = "delete"
 private const val WATCH_PROGRESS_REMOTE_WRITE_DEDUP_WINDOW_MS = 5_000L
+// Min interval between whole-payload disk writes during playback (sync-perf C2).
+private const val WATCH_PROGRESS_PERSIST_COALESCE_MS = 90_000L
 
 private data class RemoteMetadataResolutionResult(
     val key: WatchProgressMetadataKey,
@@ -266,6 +273,7 @@ object WatchProgressRepository {
     private var entriesByProgressKey: MutableMap<String, WatchProgressEntry> = mutableMapOf()
     private var dirtyProgressKeys: MutableSet<String> = mutableSetOf()
     private var metadataResolutionJob: Job? = null
+    private var activeMetadataKeys: Set<WatchProgressMetadataKey>? = null
     private val metadataResolutionRetryCoordinator = MetadataResolutionRetryCoordinator()
     private val metadataEnrichmentLock = SynchronizedObject()
     private val metadataEnrichmentAttempts = mutableMapOf<String, Int>()
@@ -273,6 +281,8 @@ object WatchProgressRepository {
     private var persistSequence = 0L
     private var persistedSequence = 0L
     private val pendingPersists = mutableMapOf<Int, PendingWatchProgressPayload>()
+    private var lastPersistWriteMs = 0L
+    private var persistFlushJob: Job? = null
     private val payloadPreload = ProfilePreload<StoredWatchProgressPayload>()
     private val providerMetadataOverlay = ProviderProgressMetadataOverlay()
     private val nuvioPullMutex = Mutex()
@@ -348,6 +358,9 @@ object WatchProgressRepository {
             }
         }
         previousAccountJob.cancel()
+        persistFlushJob?.cancel()
+        persistFlushJob = null
+        synchronized(persistLock) { pendingPersists.clear() }
         cancelMetadataResolution(resetProviderHistory = true)
         hasLoaded = false
         hasLoadedNuvioRemoteProgress = false
@@ -1012,6 +1025,7 @@ object WatchProgressRepository {
         }
         metadataResolutionJob?.cancel()
         metadataResolutionJob = null
+        activeMetadataKeys = null
     }
 
     private fun isMetadataEnrichmentBackedOff(entry: WatchProgressEntry): Boolean =
@@ -1048,13 +1062,30 @@ object WatchProgressRepository {
         val missingMetadataEntries = currentEntries()
             .filter(WatchProgressEntry::needsRemoteMetadataEnrichment)
             .filterNot { entry -> isMetadataEnrichmentBackedOff(entry) }
+        // Performance mode resolves a smaller batch per pass; the rest stay
+        // unenriched until a later load/pull instead of bursting at startup.
         val entriesToResolve = missingMetadataEntries.continueWatchingEntries(
-            limit = WATCH_PROGRESS_METADATA_RESOLUTION_LIMIT,
+            limit = if (PerformanceSettingsRepository.isEnabled) {
+                WATCH_PROGRESS_METADATA_RESOLUTION_LIMIT_PERFORMANCE_MODE
+            } else {
+                WATCH_PROGRESS_METADATA_RESOLUTION_LIMIT
+            },
         )
         val needsResolution = entriesToResolve
             .groupBy(WatchProgressEntry::metadataKey)
 
         if (needsResolution.isEmpty()) return
+
+        // Don't cancel + restart an in-flight fan-out for the same key set:
+        // the 60 s persist tick / seek / pause re-enter here, and restarting
+        // a 64-item network fan-out every minute is exactly the burst that
+        // stutters playback on low-end hardware (sync-perf C1).
+        if (metadataResolutionJob?.isActive == true &&
+            activeMetadataKeys == needsResolution.keys
+        ) {
+            return
+        }
+        activeMetadataKeys = needsResolution.keys.toSet()
 
         val providersAtStart = AddonRepository.uiState.value.metadataProviderReadiness()
         val resolutionGeneration = metadataResolutionRetryCoordinator.beginResolution(
@@ -1064,6 +1095,11 @@ object WatchProgressRepository {
         metadataResolutionJob = syncScope.launch(start = CoroutineStart.LAZY) {
             try {
                 if (!isActiveMetadataTarget(targetProfileId, targetGeneration, targetSource)) return@launch
+                // Playback gate: defer enrichment until playback ends in
+                // performance mode; cap concurrency during playback on every
+                // device (sync-perf C1).
+                PlaybackWorkGate.awaitNonessentialWorkAllowed()
+                if (!isActiveMetadataTarget(targetProfileId, targetGeneration, targetSource)) return@launch
                 AddonRepository.initialize()
                 val providerReadiness = AddonRepository.uiState.value.metadataProviderReadiness()
                 if (providerReadiness.isReady) {
@@ -1072,7 +1108,14 @@ object WatchProgressRepository {
                         providerFingerprint = providerReadiness.fingerprint,
                     )
                 }
-                val semaphore = Semaphore(WATCH_PROGRESS_METADATA_RESOLUTION_CONCURRENCY)
+                val semaphore = Semaphore(
+                    when {
+                        PlaybackWorkGate.isPlaybackActive -> 1
+                        PerformanceSettingsRepository.isEnabled ->
+                            WATCH_PROGRESS_METADATA_RESOLUTION_CONCURRENCY_PERFORMANCE_MODE
+                        else -> WATCH_PROGRESS_METADATA_RESOLUTION_CONCURRENCY
+                    },
+                )
                 val resolutionResults = Channel<RemoteMetadataResolutionResult>(Channel.UNLIMITED)
                 needsResolution.forEach { (key, entries) ->
                     launch {
@@ -1084,6 +1127,8 @@ object WatchProgressRepository {
                 }
 
                 var resolvedEntries = 0
+                var lastPublishEpochMs = 0L
+                var hasUnpublishedResolution = false
                 repeat(needsResolution.size) {
                     val result = resolutionResults.receive()
                     ensureActive()
@@ -1114,11 +1159,26 @@ object WatchProgressRepository {
 
                     resolvedEntries += appliedEntries
 
-                    if (isActiveMetadataTarget(targetProfileId, targetGeneration, targetSource)) {
+                    // Publishing re-sorts/projects the whole history and
+                    // re-runs the home continue-watching derivation, so batch
+                    // per-group results instead of publishing each one.
+                    hasUnpublishedResolution = true
+                    val nowEpochMs = WatchProgressClock.nowEpochMs()
+                    if (nowEpochMs - lastPublishEpochMs >=
+                        WATCH_PROGRESS_METADATA_PUBLISH_INTERVAL_MS &&
+                        isActiveMetadataTarget(targetProfileId, targetGeneration, targetSource)
+                    ) {
+                        lastPublishEpochMs = nowEpochMs
+                        hasUnpublishedResolution = false
                         publish()
                     }
                 }
                 resolutionResults.close()
+                if (hasUnpublishedResolution &&
+                    isActiveMetadataTarget(targetProfileId, targetGeneration, targetSource)
+                ) {
+                    publish()
+                }
                 if (
                     targetSource.providerId == null &&
                     resolvedEntries > 0 &&
@@ -1127,6 +1187,7 @@ object WatchProgressRepository {
                     persist()
                 }
             } finally {
+                if (activeMetadataKeys == needsResolution.keys) activeMetadataKeys = null
                 val currentReadiness = AddonRepository.uiState.value.metadataProviderReadiness()
                 val shouldRetry = metadataResolutionRetryCoordinator.finishResolution(
                     resolutionGeneration = resolutionGeneration,
@@ -1425,7 +1486,9 @@ object WatchProgressRepository {
         markProgressDirty(entry)
         progressProvider?.applyOptimisticProgress(entry)
         publish()
-        if (persist) persist()
+        // Flush/seek/pause (syncRemote) writes immediately; the 60 s tick
+        // (syncRemote = false) coalesces during playback.
+        if (persist) persist(urgent = syncRemote)
         if (entry.needsRemoteMetadataEnrichment() && !isMetadataEnrichmentBackedOff(entry)) {
             resolveRemoteMetadata()
         }
@@ -1515,7 +1578,17 @@ object WatchProgressRepository {
 
     private fun publish() {
         val entries = currentEntries()
-        val sortedEntries = entries.sortedByDescending { it.lastUpdatedEpochMs }
+        // Progress ticks republish the whole history; when it is already in
+        // publish order (the ticked entry is the newest) the stable sort
+        // would return the same order, so skip the sort and its allocation.
+        val alreadySorted = entries.zipWithNext().all { (first, second) ->
+            first.lastUpdatedEpochMs >= second.lastUpdatedEpochMs
+        }
+        val sortedEntries = if (alreadySorted) {
+            entries
+        } else {
+            entries.sortedByDescending { it.lastUpdatedEpochMs }
+        }
         val providerSnapshot = activeProgressProvider()?.snapshot()
         _uiState.value = projectWatchProgressUiState(
             source = activeSource,
@@ -1525,7 +1598,7 @@ object WatchProgressRepository {
         )
     }
 
-    private fun persist() {
+    private fun persist(urgent: Boolean = false) {
         val profileId = currentProfileId
         val snapshot = PendingWatchProgressPayload(
             entries = localEntriesSnapshot(),
@@ -1538,9 +1611,34 @@ object WatchProgressRepository {
             persistSequence += 1
             snapshot.copy(sequence = persistSequence).also { pendingPersists[profileId] = it }
         }
-        // The JSON encode and the SharedPreferences write run off the caller's dispatcher:
-        // the player persists progress ticks from the main thread.
+        // Coalesce whole-payload encode+rewrite during playback (sync-perf
+        // C2): in-memory state (and the pending snapshot above, which reload
+        // prefers over disk) is authoritative, urgent flushes write at once,
+        // and a scheduled flush writes the latest snapshot when the window
+        // ends. Sequence guarding makes superseded writes no-ops.
+        val nowMs = WatchProgressClock.nowEpochMs()
+        if (!urgent && PlaybackWorkGate.isPlaybackActive && lastPersistWriteMs != 0L) {
+            val elapsedMs = nowMs - lastPersistWriteMs
+            if (elapsedMs < WATCH_PROGRESS_PERSIST_COALESCE_MS) {
+                if (persistFlushJob?.isActive != true) {
+                    persistFlushJob = syncScope.launch {
+                        delay(WATCH_PROGRESS_PERSIST_COALESCE_MS - elapsedMs)
+                        val latest = synchronized(persistLock) { pendingPersists[profileId] }
+                        if (latest != null) writePersist(profileId, latest)
+                    }
+                }
+                return
+            }
+        }
+        lastPersistWriteMs = nowMs
+        writePersist(profileId, pending)
+    }
+
+    private fun writePersist(profileId: Int, pending: PendingWatchProgressPayload) {
+        // The JSON encode and the storage write run off the caller's
+        // dispatcher: the player persists progress ticks from the main thread.
         syncScope.launch {
+            if (synchronized(persistLock) { pending.sequence <= persistedSequence }) return@launch
             val payload = WatchProgressCodec.encodePayload(
                 entries = pending.entries,
                 lastSuccessfulPushEpochMs = pending.lastSuccessfulPushEpochMs,
@@ -1551,6 +1649,7 @@ object WatchProgressRepository {
             synchronized(persistLock) {
                 if (pending.sequence <= persistedSequence) return@synchronized
                 persistedSequence = pending.sequence
+                lastPersistWriteMs = WatchProgressClock.nowEpochMs()
                 WatchProgressStorage.savePayload(profileId, payload)
                 if (pendingPersists[profileId]?.sequence == pending.sequence) {
                     pendingPersists.remove(profileId)

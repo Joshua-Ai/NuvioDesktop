@@ -1,6 +1,7 @@
 package com.nuvio.app.features.membership
 
 import com.nuvio.app.features.profiles.NuvioProfile
+import com.nuvio.app.features.profiles.normalizedAvatarUrl
 
 sealed interface ProfileBackgroundSelection {
     data class Catalog(val id: String) : ProfileBackgroundSelection
@@ -12,7 +13,9 @@ fun resolveProfileBackground(
     entitlements: CosmeticEntitlements,
 ): ProfileBackgroundSelection? {
     if (!entitlements.includes(CosmeticEntitlement.PROFILE_BACKGROUNDS)) return null
-    profile.profileBackgroundUrl?.trim()?.takeIf { it.isNotBlank() }?.let {
+    // Re-validate at consumption: a synced/imported value must not reach
+    // the image loader as file://, data: or another local scheme.
+    normalizedAvatarUrl(profile.profileBackgroundUrl)?.let {
         return ProfileBackgroundSelection.Custom(it)
     }
     profile.profileBackgroundId?.trim()?.takeIf { it.isNotBlank() }?.let {

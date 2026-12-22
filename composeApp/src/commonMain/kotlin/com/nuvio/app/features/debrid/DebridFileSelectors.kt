@@ -74,14 +74,21 @@ private fun <T> selectDebridFile(
         .map { it.normalizedPath() }
         .filter { it.isNotBlank() }
         .distinct()
+    // An ambiguous match (duplicate basename, several encodes of one episode)
+    // no longer fails the resolve outright: the pool is narrowed below by
+    // episode pattern, then fileIdx, then largest among the matches (D10).
+    // No match at all still fails rather than guessing another file.
+    var ambiguous: List<T>? = null
     for (name in names) {
         val matches = playable.matchingFiles(name, path)
-        if (matches.isNotEmpty()) return matches.singleOrNull()
+        if (matches.size == 1) return matches.single()
+        if (matches.isNotEmpty() && ambiguous == null) ambiguous = matches
     }
     // Some addons send the release/folder name without an extension; try only after every strict match.
     for (name in names) {
         val matches = playable.matchingReleaseName(name, path)
-        if (matches.isNotEmpty()) return matches.singleOrNull()
+        if (matches.size == 1) return matches.single()
+        if (matches.isNotEmpty() && ambiguous == null) ambiguous = matches
     }
 
     val episodePattern = buildEpisodePattern(season ?: resolve.season, episode ?: resolve.episode)
@@ -89,7 +96,22 @@ private fun <T> selectDebridFile(
         val matches = playable.filter {
             episodePattern.containsMatchIn(path(it).normalizedPath().substringAfterLast('/'))
         }
-        if (matches.isNotEmpty()) return matches.singleOrNull()
+        if (matches.size == 1) return matches.single()
+        if (matches.isNotEmpty()) ambiguous = matches
+    }
+
+    if (ambiguous != null) {
+        var pool = ambiguous
+        if (episodePattern != null) {
+            val narrowed = pool.filter {
+                episodePattern.containsMatchIn(path(it).normalizedPath().substringAfterLast('/'))
+            }
+            if (narrowed.isNotEmpty()) pool = narrowed
+        }
+        resolve.fileIdx?.let { index ->
+            files.getOrNull(index)?.takeIf { it in pool }?.let { return it }
+        }
+        return pool.maxByOrNull(size)
     }
 
     if (names.isNotEmpty() || episodePattern != null) return null

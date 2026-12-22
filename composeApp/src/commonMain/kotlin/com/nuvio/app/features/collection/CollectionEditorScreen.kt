@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -60,6 +61,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.animation.core.animateDpAsState
 import com.nuvio.app.core.ui.NuvioInputField
+import com.nuvio.app.core.ui.withDuplicateSafeLazyKeys
 import com.nuvio.app.core.ui.NuvioModalBottomSheet
 import com.nuvio.app.core.ui.NuvioPrimaryButton
 import com.nuvio.app.core.ui.NuvioScreen
@@ -509,8 +511,13 @@ private fun FolderReorderableList(
         state = lazyListState,
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        itemsIndexed(folders, key = { _, folder -> folder.id }) { _, folder ->
-            ReorderableItem(reorderableLazyListState, key = folder.id) { isDragging ->
+        // Duplicate folder ids (legacy/remote payloads) must not crash
+        // the lazy list; index suffix keeps keys unique.
+        itemsIndexed(
+            folders,
+            key = { index, folder -> "${folder.id}#$index" },
+        ) { index, folder ->
+            ReorderableItem(reorderableLazyListState, key = "${folder.id}#$index") { isDragging ->
                 val elevation by animateDpAsState(if (isDragging) 4.dp else 0.dp)
 
                 Surface(
@@ -901,6 +908,30 @@ private fun FolderEditorPage(
                                         onRemove = { CollectionEditorRepository.removeCatalogSource(index) },
                                         onOpenGenrePicker = { CollectionEditorRepository.showGenrePicker(index) },
                                     )
+                                } else {
+                                    // Malformed/unknown-provider source:
+                                    // previously rendered nothing, so it
+                                    // was invisible and undeletable.
+                                    NuvioSurfaceCard {
+                                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                            Text(
+                                                text = source.title?.takeIf { it.isNotBlank() }
+                                                    ?: source.provider,
+                                                style = MaterialTheme.typography.bodyLarge,
+                                                fontWeight = FontWeight.Medium,
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                            )
+                                            TextButton(
+                                                onClick = {
+                                                    CollectionEditorRepository.removeCatalogSource(index)
+                                                },
+                                            ) {
+                                                Text(
+                                                    text = stringResource(Res.string.action_remove),
+                                                )
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -948,6 +979,21 @@ private fun CatalogPickerScreen(
         onBack()
     }
 
+    // Remembered grouping + selection set: groupBy and
+    // O(catalogs x selected) any{} ran on every recomposition.
+    val grouped = remember(availableCatalogs) {
+        availableCatalogs.groupBy { it.addonName }
+    }
+    val selectedKeys = remember(selectedSources) {
+        selectedSources.mapTo(mutableSetOf()) {
+            listOf(it.addonId, it.type, it.catalogId, it.genre.orEmpty())
+        }
+    }
+    fun isCatalogSelected(catalog: AvailableCatalog): Boolean {
+        val genre = if (catalog.genreRequired) catalog.genreOptions.firstOrNull() else null
+        return listOf(catalog.addonId, catalog.type, catalog.catalogId, genre.orEmpty()) in selectedKeys
+    }
+
     NuvioScreen(modifier = Modifier.fillMaxSize()) {
         stickyHeader {
             NuvioScreenHeader(
@@ -974,16 +1020,9 @@ private fun CatalogPickerScreen(
             }
         }
 
-        val grouped = availableCatalogs.groupBy { it.addonName }
         grouped.forEach { (addonName, catalogs) ->
-            item {
-                val selectedCount = catalogs.count { catalog ->
-                    selectedSources.any {
-                        it.addonId == catalog.addonId &&
-                            it.type == catalog.type &&
-                            it.catalogId == catalog.catalogId
-                    }
-                }
+            item(key = "catalog_group_$addonName") {
+                val selectedCount = catalogs.count { catalog -> isCatalogSelected(catalog) }
                 PickerPanel(
                     title = addonName,
                     subtitle = if (selectedCount > 0) {
@@ -993,11 +1032,7 @@ private fun CatalogPickerScreen(
                     },
                 ) {
                     catalogs.forEachIndexed { index, catalog ->
-                        val isSelected = selectedSources.any {
-                            it.addonId == catalog.addonId &&
-                                it.type == catalog.type &&
-                                it.catalogId == catalog.catalogId
-                        }
+                        val isSelected = isCatalogSelected(catalog)
                         PickerOptionRow(
                             title = catalog.catalogName,
                             subtitle = catalog.type.replaceFirstChar {
@@ -1130,7 +1165,11 @@ private fun TmdbSourcePickerScreen(
                 item {
                     PickerSectionLabel(stringResource(Res.string.collections_editor_tmdb_search_results))
                 }
-                itemsIndexed(state.tmdbCompanyResults) { _, result ->
+                items(
+                    state.tmdbCompanyResults.withDuplicateSafeLazyKeys { it.id },
+                    key = { it.lazyKey },
+                ) { entry ->
+                    val result = entry.value
                     val title = result.name ?: stringResource(Res.string.collections_editor_tmdb_company_fallback, result.id)
                     val movieSuffix = stringResource(Res.string.collections_editor_tmdb_movies)
                     val seriesSuffix = stringResource(Res.string.collections_editor_tmdb_series)
@@ -1163,7 +1202,11 @@ private fun TmdbSourcePickerScreen(
                 item {
                     PickerSectionLabel(stringResource(Res.string.collections_editor_tmdb_search_results))
                 }
-                itemsIndexed(state.tmdbCollectionResults) { _, result ->
+                items(
+                    state.tmdbCollectionResults.withDuplicateSafeLazyKeys { it.id },
+                    key = { it.lazyKey },
+                ) { entry ->
+                    val result = entry.value
                     val title = result.name ?: stringResource(Res.string.collections_editor_tmdb_collection_fallback, result.id)
                     PickerOptionRow(
                         title = title,
@@ -1566,7 +1609,11 @@ private fun TmdbSourcePickerScreen(
                 PickerSectionLabel(stringResource(Res.string.collections_editor_tmdb_presets))
             }
             if (state.tmdbBuilderMode == TmdbBuilderMode.PRESETS) {
-                itemsIndexed(TmdbCollectionSourceResolver.presets()) { _, preset ->
+                items(
+                    TmdbCollectionSourceResolver.presets().withDuplicateSafeLazyKeys { it.label },
+                    key = { it.lazyKey },
+                ) { entry ->
+                    val preset = entry.value
                     PickerOptionRow(
                         title = preset.label,
                         subtitle = tmdbSourceSubtitle(preset.source),
@@ -1824,7 +1871,11 @@ private fun LazyListScope.TraktResultSection(
     item {
         PickerSectionLabel(title)
     }
-    itemsIndexed(results) { _, result ->
+    items(
+        results.withDuplicateSafeLazyKeys { it.traktListId },
+        key = { it.lazyKey },
+    ) { entry ->
+        val result = entry.value
         PickerOptionRow(
             title = result.title,
             subtitle = result.subtitle,
@@ -2075,8 +2126,13 @@ private fun GenrePickerSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
         containerColor = MaterialTheme.colorScheme.surface,
+        // The LazyColumn below owns scrolling; the sheet's default
+        // verticalScroll wrapper would measure it with infinite height
+        // and crash on desktop's non-native sheet.
+        scrollContent = false,
     ) {
         LazyColumn(
+            modifier = Modifier.heightIn(max = 560.dp),
             contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
@@ -2106,7 +2162,12 @@ private fun GenrePickerSheet(
                 }
             }
 
-            itemsIndexed(genreOptions) { _, genre ->
+            // Addon manifests can repeat genre names; key duplicate-safely.
+            items(
+                genreOptions.withDuplicateSafeLazyKeys { it },
+                key = { it.lazyKey },
+            ) { entry ->
+                val genre = entry.value
                 GenrePickerOptionRow(
                     title = genre,
                     selected = selectedGenre == genre,

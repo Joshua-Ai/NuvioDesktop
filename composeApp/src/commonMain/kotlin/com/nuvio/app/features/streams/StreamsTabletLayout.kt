@@ -62,10 +62,12 @@ import com.nuvio.app.core.ui.LocalOnBackdrop
 import com.nuvio.app.core.ui.LocalVerticalBarPadding
 import com.nuvio.app.isIos
 import com.nuvio.app.isDesktop
+import com.nuvio.app.core.ui.background.rememberLiveBlurEnabled
 import dev.chrisbanes.haze.HazeInputScale
 import dev.chrisbanes.haze.hazeEffect
 import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.rememberHazeState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import nuvio.composeapp.generated.resources.*
 import org.jetbrains.compose.resources.stringResource
 import com.nuvio.app.core.i18n.localizedEpisodeTitle
@@ -73,6 +75,9 @@ import com.nuvio.app.core.i18n.localizedEpisodeTitle
 @Composable
 internal fun TabletStreamsLayout(
     isEpisode: Boolean,
+    showSearchField: Boolean,
+    searchQuery: String,
+    onSearchQueryChange: (String) -> Unit,
     title: String,
     logo: String?,
     poster: String?,
@@ -96,6 +101,9 @@ internal fun TabletStreamsLayout(
     if (!isDesktop) {
         LegacyTabletStreamsLayout(
             isEpisode = isEpisode,
+            showSearchField = showSearchField,
+            searchQuery = searchQuery,
+            onSearchQueryChange = onSearchQueryChange,
             title = title,
             logo = logo,
             poster = poster,
@@ -119,6 +127,9 @@ internal fun TabletStreamsLayout(
     }
 
     val hazeState = rememberHazeState()
+    // Performance mode: no live capture/blur over artwork; the panel
+    // keeps its frosted look via a stronger static fill below.
+    val liveBlurEnabled = rememberLiveBlurEnabled()
     val opacity = com.nuvio.app.core.ui.NuvioTokens.Opacity
     val tabletBackdrop = remember(background, poster) {
         background ?: poster
@@ -168,7 +179,7 @@ internal fun TabletStreamsLayout(
             modifier = Modifier
                 .fillMaxSize()
                 .background(if (useWideArtworkFrame) wideFadeColor else colorScheme.background)
-                .hazeSource(state = hazeState),
+                .then(if (liveBlurEnabled) Modifier.hazeSource(state = hazeState) else Modifier),
         ) {
             if (tabletBackdrop != null) {
                 AsyncImage(
@@ -253,11 +264,17 @@ internal fun TabletStreamsLayout(
                 modifier = Modifier
                     .fillMaxSize()
                     .clip(RoundedCornerShape(24.dp))
-                    .hazeEffect(state = hazeState) {
-                        inputScale = HazeInputScale.Fixed(0.66f)
-                        blurRadius = 56.dp
-                    }
-                    .background(Color.Black.copy(alpha = 0.36f)),
+                    .then(
+                        if (liveBlurEnabled) {
+                            Modifier.hazeEffect(state = hazeState) {
+                                inputScale = HazeInputScale.Fixed(0.66f)
+                                blurRadius = 56.dp
+                            }
+                        } else {
+                            Modifier
+                        },
+                    )
+                    .background(Color.Black.copy(alpha = if (liveBlurEnabled) 0.36f else 0.58f)),
             ) {
                 Column(
                     modifier = Modifier
@@ -284,8 +301,51 @@ internal fun TabletStreamsLayout(
                         modifier = Modifier.padding(bottom = 4.dp),
                     )
 
+                    val smartSettings by remember {
+                        SmartStreamSettingsRepository.ensureLoaded()
+                        SmartStreamSettingsRepository.state
+                    }.collectAsStateWithLifecycle()
+                    val searchResult = rememberStreamSearchResult(uiState, searchQuery, showSearchField)
+                    val smartStreams = if (smartSettings.smartSorting) {
+                        rememberSmartStreams(
+                            listState = searchResult.uiState,
+                            allState = uiState,
+                            debridEnabled = debridEnabled,
+                            isEpisode = isEpisode,
+                            intentKey = searchQuery,
+                        ).also { state ->
+                            SmartStreamControls(
+                                state = state,
+                                onPlay = { stream -> onStreamSelected(stream, resumePositionMs, resumeProgressFraction) },
+                                modifier = Modifier.padding(bottom = 8.dp),
+                            )
+                        }
+                    } else {
+                        null
+                    }
+
+                    if (showSearchField) {
+                        StreamSearchField(
+                            query = searchQuery,
+                            onQueryChange = onSearchQueryChange,
+                            modifier = Modifier.padding(bottom = 8.dp),
+                        )
+                    }
+
+                    val listUiState = searchResult
+                    if (listUiState.isEmptyBecauseOfSearch) {
+                        StreamSearchEmptyBlock(modifier = Modifier.weight(1f))
+                        return@Column
+                    }
+                    if (smartStreams?.result?.emptyBecauseOfFilters == true) {
+                        SmartFiltersEmptyBlock(modifier = Modifier.weight(1f))
+                        return@Column
+                    }
+
                     StreamList(
-                        uiState = uiState,
+                        uiState = smartStreams?.result?.listState ?: listUiState.uiState,
+                        smartStreams = smartStreams?.result?.sortedStreams,
+                        bestStream = smartStreams?.result?.best?.stream,
                         debridEnabled = debridEnabled,
                         appendInstantServiceToDefaultName = appendInstantServiceToDefaultName,
                         onStreamSelected = onStreamSelected,
@@ -293,6 +353,7 @@ internal fun TabletStreamsLayout(
                         onStreamSecondaryClick = onStreamSecondaryClick,
                         resumePositionMs = resumePositionMs,
                         resumeProgressFraction = resumeProgressFraction,
+                        onRefresh = onRefresh,
                         modifier = Modifier.weight(1f),
                     )
                 }
@@ -304,6 +365,9 @@ internal fun TabletStreamsLayout(
 @Composable
 private fun LegacyTabletStreamsLayout(
     isEpisode: Boolean,
+    showSearchField: Boolean,
+    searchQuery: String,
+    onSearchQueryChange: (String) -> Unit,
     title: String,
     logo: String?,
     poster: String?,
@@ -324,6 +388,9 @@ private fun LegacyTabletStreamsLayout(
     modifier: Modifier = Modifier,
 ) {
     val hazeState = rememberHazeState()
+    // Performance mode: no live capture/blur over artwork; the panel
+    // keeps its frosted look via a stronger static fill below.
+    val liveBlurEnabled = rememberLiveBlurEnabled()
     val tabletBackdrop = remember(background, poster) {
         background ?: poster
     }
@@ -351,7 +418,7 @@ private fun LegacyTabletStreamsLayout(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .hazeSource(state = hazeState),
+                .then(if (liveBlurEnabled) Modifier.hazeSource(state = hazeState) else Modifier),
         ) {
             if (tabletBackdrop != null) {
                 AsyncImage(
@@ -431,11 +498,17 @@ private fun LegacyTabletStreamsLayout(
                     modifier = Modifier
                         .fillMaxSize()
                         .clip(RoundedCornerShape(24.dp))
-                        .hazeEffect(state = hazeState) {
-                            inputScale = HazeInputScale.Fixed(0.66f)
-                            blurRadius = 56.dp
-                        }
-                        .background(Color.Black.copy(alpha = 0.36f)),
+                        .then(
+                            if (liveBlurEnabled) {
+                                Modifier.hazeEffect(state = hazeState) {
+                                    inputScale = HazeInputScale.Fixed(0.66f)
+                                    blurRadius = 56.dp
+                                }
+                            } else {
+                                Modifier
+                            },
+                        )
+                        .background(Color.Black.copy(alpha = if (liveBlurEnabled) 0.36f else 0.58f)),
                 ) {
                     CompositionLocalProvider(LocalOnBackdrop provides true) {
                         Column(
@@ -463,8 +536,51 @@ private fun LegacyTabletStreamsLayout(
                                 modifier = Modifier.padding(bottom = 4.dp),
                             )
 
+                            val smartSettings by remember {
+                                SmartStreamSettingsRepository.ensureLoaded()
+                                SmartStreamSettingsRepository.state
+                            }.collectAsStateWithLifecycle()
+                            val searchResult = rememberStreamSearchResult(uiState, searchQuery, showSearchField)
+                            val smartStreams = if (smartSettings.smartSorting) {
+                                rememberSmartStreams(
+                                    listState = searchResult.uiState,
+                                    allState = uiState,
+                                    debridEnabled = debridEnabled,
+                                    isEpisode = isEpisode,
+                                    intentKey = searchQuery,
+                                ).also { state ->
+                                    SmartStreamControls(
+                                        state = state,
+                                        onPlay = { stream -> onStreamSelected(stream, resumePositionMs, resumeProgressFraction) },
+                                        modifier = Modifier.padding(bottom = 8.dp),
+                                    )
+                                }
+                            } else {
+                                null
+                            }
+
+                            if (showSearchField) {
+                                StreamSearchField(
+                                    query = searchQuery,
+                                    onQueryChange = onSearchQueryChange,
+                                    modifier = Modifier.padding(bottom = 8.dp),
+                                )
+                            }
+
+                            val listUiState = searchResult
+                            if (listUiState.isEmptyBecauseOfSearch) {
+                                StreamSearchEmptyBlock(modifier = Modifier.weight(1f))
+                                return@Column
+                            }
+                            if (smartStreams?.result?.emptyBecauseOfFilters == true) {
+                                SmartFiltersEmptyBlock(modifier = Modifier.weight(1f))
+                                return@Column
+                            }
+
                             StreamList(
-                                uiState = uiState,
+                                uiState = smartStreams?.result?.listState ?: listUiState.uiState,
+                                smartStreams = smartStreams?.result?.sortedStreams,
+                                bestStream = smartStreams?.result?.best?.stream,
                                 debridEnabled = debridEnabled,
                                 appendInstantServiceToDefaultName = appendInstantServiceToDefaultName,
                                 onStreamSelected = onStreamSelected,
@@ -472,6 +588,7 @@ private fun LegacyTabletStreamsLayout(
                                 onStreamSecondaryClick = onStreamSecondaryClick,
                                 resumePositionMs = resumePositionMs,
                                 resumeProgressFraction = resumeProgressFraction,
+                                onRefresh = onRefresh,
                                 modifier = Modifier.weight(1f),
                             )
                         }

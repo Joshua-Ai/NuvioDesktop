@@ -29,6 +29,7 @@ internal fun HomePosterHoverTrailer(
     startPositionSeconds: Int,
     modifier: Modifier = Modifier,
     onFinished: () -> Unit = {},
+    onReadyChange: (Boolean) -> Unit = {},
 ) {
     var trailerReady by remember(playbackSource?.videoUrl, playbackSource?.audioUrl) { mutableStateOf(false) }
     var trailerFinished by remember(playbackSource?.videoUrl, playbackSource?.audioUrl) { mutableStateOf(false) }
@@ -52,7 +53,9 @@ internal fun HomePosterHoverTrailer(
     playbackSource?.takeIf { playerMounted }?.let { source ->
         HeroTrailerPlayerSurface(
             sourceUrl = source.videoUrl,
-            sourceAudioUrl = source.audioUrl,
+            // Muted is the default: don't download/decode a separate
+            // highest-bitrate audio stream just to silence it.
+            sourceAudioUrl = source.audioUrl.takeIf { soundEnabled },
             playWhenReady = !trailerFinished,
             muted = !soundEnabled,
             startPositionMillis = startPositionSeconds.toLong() * 1_000L,
@@ -61,15 +64,18 @@ internal fun HomePosterHoverTrailer(
             onReady = {
                 if (!trailerFinished) {
                     trailerReady = true
+                    onReadyChange(true)
                 }
             },
             onEnded = {
                 trailerReady = false
                 trailerFinished = true
+                onReadyChange(false)
             },
             onError = {
                 trailerReady = false
                 trailerFinished = true
+                onReadyChange(false)
             },
         )
     }
@@ -77,13 +83,17 @@ internal fun HomePosterHoverTrailer(
 
 internal suspend fun resolveHomePosterHoverTrailerPlaybackSource(
     item: MetaPreview,
+    maxHeight: Int? = null,
 ): TrailerPlaybackSource? {
     val meta = MetaDetailsRepository.peek(type = item.type, id = item.id)
         ?: MetaDetailsRepository.fetch(type = item.type, id = item.id)
     val trailer = selectHeroTrailer(meta?.trailers.orEmpty())
         ?: return null
     return try {
-        TrailerPlaybackResolver.resolveFromYouTubeUrl(trailer.youtubePlaybackUrl())
+        TrailerPlaybackResolver.resolveFromYouTubeUrl(
+            trailer.youtubePlaybackUrl(),
+            maxHeight = maxHeight,
+        )
     } catch (cancellation: CancellationException) {
         throw cancellation
     } catch (_: Throwable) {

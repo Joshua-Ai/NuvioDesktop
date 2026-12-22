@@ -14,6 +14,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
@@ -26,9 +28,13 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -36,6 +42,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
+import com.nuvio.app.controller.ControllerManager
+import com.nuvio.app.core.ui.background.appGlassBackdrop
+import kotlinx.coroutines.delay
 
 enum class DialogButtonStyle {
     Primary,
@@ -51,25 +60,49 @@ fun DialogSurface(
     title: String? = null,
     message: String? = null,
     properties: DialogProperties = DialogProperties(),
+    scrollContent: Boolean = true,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val tokens = MaterialTheme.nuvio
+    // Escape is captured by the desktop AWT dispatcher before Compose sees it, and the
+    // dialog lives in its own popup focus owner. Mirror NuvioModalBottomSheet: register
+    // on the back stack so Escape/controller-B dismiss this dialog instead of the page
+    // underneath (unless the caller opted out of back dismissal).
+    PlatformBackHandler(enabled = properties.dismissOnBackPress) {
+        onDismissRequest()
+    }
     BasicAlertDialog(
         onDismissRequest = onDismissRequest,
         modifier = Modifier.platformTouchScroll(),
         properties = properties,
     ) {
+        // Inside the dialog composition LocalFocusManager is the popup's own manager;
+        // publish it so desktop arrows/gamepad move focus in here, not in the root.
+        val focusManager = LocalFocusManager.current
+        DisposableEffect(focusManager) {
+            ComposePopupFocus.push(focusManager)
+            onDispose { ComposePopupFocus.pop(focusManager) }
+        }
+        LaunchedEffect(Unit) {
+            if (!ControllerManager.isNavigationActive.value) return@LaunchedEffect
+            delay(220)
+            focusManager.clearFocus(force = true)
+            focusManager.moveFocus(FocusDirection.Next)
+        }
         Surface(
             modifier = modifier
                 .fillMaxWidth()
-                .widthIn(max = tokens.components.dialogMaxWidth),
+                .widthIn(max = tokens.components.dialogMaxWidth)
+                .appGlassBackdrop(tokens.shapes.dialog),
             shape = tokens.shapes.dialog,
             color = tokens.colors.surfaceDialog,
             contentColor = tokens.colors.textPrimary,
             border = BorderStroke(tokens.borders.thin, SurfaceEdge),
         ) {
             Column(
-                modifier = Modifier.padding(tokens.spacing.dialogPadding),
+                modifier = Modifier
+                    .then(if (scrollContent) Modifier.verticalScroll(rememberScrollState()) else Modifier)
+                    .padding(tokens.spacing.dialogPadding),
                 verticalArrangement = Arrangement.spacedBy(tokens.spacing.listGap),
             ) {
                 if (title != null) {

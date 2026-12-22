@@ -40,6 +40,7 @@ import com.nuvio.app.features.player.desktop.desktopFullscreenChanges
 import com.nuvio.app.features.audiosync.createDesktopAudioSyncFallback
 import com.nuvio.app.features.autosync.AutoSyncMpvCoordinator
 import com.nuvio.app.features.autosync.DesktopAutoSyncMpvPlatform
+import com.nuvio.app.features.settings.PerformanceSettingsRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.drop
@@ -184,6 +185,10 @@ private fun NativePlayerSurface(
     val latestOnPlayerControlsScrubFinished = rememberUpdatedState(onPlayerControlsScrubFinished)
     val latestOnInitialPositionHandled = rememberUpdatedState(onInitialPositionHandled)
     val latestOnError = rememberUpdatedState(onError)
+    // Identity of the last attach, so a re-attach of the same source (decoder
+    // priority / RTX toggled mid-playback) can resume at the live position
+    // instead of restarting from initialPositionMs.
+    val lastAttachKey = remember { mutableStateOf<String?>(null) }
     val playerSettings by PlayerSettingsRepository.uiState.collectAsState()
     val decoderPriority = playerSettings.decoderPriority
     val nvidiaRtxSuperResolutionEnabled = playerSettings.nvidiaRtxSuperResolutionEnabled
@@ -261,17 +266,34 @@ private fun NativePlayerSurface(
             return@LaunchedEffect
         }
         delay(16L)
+        // RTX Video is forced off in performance mode (low-end GPUs cannot
+        // run it, and a stored/synced-on value must not disable the fast
+        // profile) and with software decoding (d3d11vpp needs D3D11VA
+        // frames). Read at attach time, not as an effect key, so toggling
+        // performance mode mid-playback does not restart the stream; the
+        // Windows bridge additionally requires a real NVIDIA adapter.
+        val rtxAllowed = !PerformanceSettingsRepository.isEnabled && decoderPriority != 2
+        val attachKey = "$sourceUrl\n$sourceAudioUrl\n$initialPositionRequestKey"
+        val resumePositionMs = if (lastAttachKey.value == attachKey) {
+            // Same source re-attaching: keep playing where we are. A fresh
+            // source or explicit resume request keeps its initial position.
+            withContext(Dispatchers.IO) { controller.snapshot().positionMs }
+                .takeIf { it > 0L } ?: initialPositionMs
+        } else {
+            initialPositionMs
+        }
+        lastAttachKey.value = attachKey
         controller.attach(
             sourceUrl = sourceUrl,
             sourceAudioUrl = sourceAudioUrl,
             sourceHeaders = playbackHeaders,
-            lavfOptions = clearKeys?.let(::clearKeyLavfOptions).orEmpty(),
+            lavfOptions = mpvDemuxerLavfOptions(clearKeys, sourceUrl),
             playWhenReady = playWhenReady,
-            initialPositionMs = initialPositionMs,
-            initialProgressFraction = initialProgressFraction,
+            initialPositionMs = resumePositionMs,
+            initialProgressFraction = if (resumePositionMs > 0L && resumePositionMs != initialPositionMs) null else initialProgressFraction,
             decoderPriority = decoderPriority,
-            nvidiaRtxSuperResolutionEnabled = nvidiaRtxSuperResolutionEnabled,
-            nvidiaRtxHdrEnabled = nvidiaRtxHdrEnabled,
+            nvidiaRtxSuperResolutionEnabled = nvidiaRtxSuperResolutionEnabled && rtxAllowed,
+            nvidiaRtxHdrEnabled = nvidiaRtxHdrEnabled && rtxAllowed,
             onError = { message -> latestOnError.value(message) },
         )
         initialPositionRequestKey?.let { key ->
@@ -340,13 +362,29 @@ private fun NativePlayerSurface(
     }
 
     LaunchedEffect(controller) {
+        // 250 ms cadence while anything is changing (position, buffering,
+        // loading): skip-prompt and progress logic rely on it. A snapshot
+        // identical to the last one sent (paused, or ended) carries no new
+        // information, so it is only re-sent as a 2 s heartbeat — that keeps
+        // the runtime's rate-limited track-list poll alive while paused
+        // without running the snapshot callback four times per second.
+        var lastSentSnapshot: PlayerPlaybackSnapshot? = null
+        var ticksSinceSend = 0
         while (true) {
             if (!controller.isReleasing) {
-                val (snapshot, paused) = withContext(Dispatchers.IO) {
-                    controller.snapshot() to controller.isPausedForMediaControls()
+                // Paused-for-media-controls is derived from the snapshot
+                // instead of two extra JNI reads (isPaused + isEnded) per
+                // tick: ended, or not playing while not loading, is paused.
+                val snapshot = withContext(Dispatchers.IO) { controller.snapshot() }
+                val paused = snapshot.isEnded ||
+                    (!snapshot.isPlaying && !snapshot.isLoading)
+                ticksSinceSend++
+                if (snapshot != lastSentSnapshot || ticksSinceSend >= 8) {
+                    lastSentSnapshot = snapshot
+                    ticksSinceSend = 0
+                    onSnapshot(snapshot)
+                    mprisPlayer?.setPlaying(!paused)
                 }
-                onSnapshot(snapshot)
-                mprisPlayer?.setPlaying(!paused)
             }
             delay(250L)
         }

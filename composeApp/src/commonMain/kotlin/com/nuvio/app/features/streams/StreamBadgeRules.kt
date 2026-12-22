@@ -209,6 +209,7 @@ object StreamBadgeMatcher {
                     ),
                     regex = regex,
                     groupId = filter.groupId,
+                    pattern = filter.pattern,
                 )
             }
         }
@@ -235,10 +236,19 @@ object StreamBadgeMatcher {
         if (filters.isEmpty() || candidates.isEmpty()) return emptyList()
 
         val normalized = candidates.map { it.replace(WHITESPACE_PATTERN, " ") }
+        // badgeMatchCandidates appends every field joined with spaces as the
+        // last candidate; scanning it doubles the text every regex sees.
+        // Only patterns that can match across the inserted space need it.
+        val joined = normalized.lastOrNull()?.takeIf { last ->
+            normalized.size > 1 && last == normalized.dropLast(1).joinToString(" ")
+        }
+        val singles = if (joined != null) normalized.dropLast(1) else normalized
         val matched = linkedMapOf<String, StreamBadge>()
         filters.forEach { filter ->
             ensureActive()
-            if (normalized.any { candidate -> filter.regex.containsMatchIn(candidate) }) {
+            val hit = singles.any { candidate -> filter.regex.containsMatchIn(candidate) } ||
+                (joined != null && filter.maySpanFields && filter.regex.containsMatchIn(joined))
+            if (hit) {
                 val key = filter.badge.dedupeKey()
                 if (key !in matched) matched[key] = filter.badge
             }
@@ -332,7 +342,13 @@ data class CompiledStreamBadgeFilter(
     val badge: StreamBadge,
     val regex: BadgeRegex,
     val groupId: String = "",
-)
+    val pattern: String = "",
+) {
+    /** True when [pattern] could match across the space joining two fields. */
+    val maySpanFields: Boolean
+        get() = pattern.isEmpty() || ' ' in pattern || "\\s" in pattern ||
+            ".*" in pattern || ".+" in pattern || "[^" in pattern || "\\W" in pattern
+}
 
 private fun StreamBadge.dedupeKey(): String =
     (imageURL.takeIf { it.isNotBlank() } ?: name).lowercase()

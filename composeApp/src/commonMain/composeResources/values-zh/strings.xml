@@ -624,14 +624,11 @@
     <string name="detail_tab_trailer">预告片</string>
     <string name="detail_trailer_category_count">%1$s（%2$d）</string>
     <string name="detail_trailers_title">预告片</string>
-    <string name="downloads_empty_episodes">没有已完成的剧集</string>
     <string name="downloads_empty_title">还没有下载内容</string>
-    <string name="downloads_episode_count">已下载 %1$d 集</string>
     <string name="downloads_open_directory">打开下载文件夹</string>
     <string name="downloads_open_directory_failed">无法打开下载文件夹</string>
     <string name="downloads_section_active">进行中</string>
     <string name="downloads_section_movies">电影</string>
-    <string name="downloads_section_shows">剧集</string>
     <string name="downloads_show_downloads">显示下载</string>
     <string name="downloads_status_completed">已完成 • %1$s</string>
     <string name="downloads_status_downloading">下载中 • %1$s</string>
@@ -1232,7 +1229,7 @@
     <string name="settings_playback_threshold_mode_percentage">百分比</string>
     <string name="settings_playback_threshold_percentage">阈值百分比</string>
     <string name="settings_playback_threshold_percentage_description">没有片尾时间点时的备用方案。</string>
-    <string name="settings_playback_threshold_percentage_value">%1$s%</string>
+    <string name="settings_playback_threshold_percentage_value">%1$s%%</string>
     <string name="settings_playback_timeout_instant">立即</string>
     <string name="settings_playback_timeout_seconds">%1$ss</string>
     <string name="settings_playback_timeout_unlimited">不限</string>
@@ -1710,7 +1707,7 @@
     <string name="streams_no_direct_link">没有可用的直连播放地址</string>
     <string name="streams_no_metadata">暂无元数据</string>
     <string name="streams_refresh">刷新播放源</string>
-    <string name="streams_resume_from_percent">从 %1$d% 处继续</string>
+    <string name="streams_resume_from_percent">从 %1$d%% 处继续</string>
     <string name="streams_resume_from_time">从 %1$s 处继续</string>
     <string name="streams_size">大小 %1$s</string>
     <string name="streams_torrent_not_supported">不支持该播放源类型</string>
@@ -1737,7 +1734,7 @@
     <string name="updates_download_failed">下载失败</string>
     <string name="updates_download_empty_body">下载内容为空</string>
     <string name="updates_download_file_missing">已下载的更新文件不存在。</string>
-    <string name="updates_downloading_progress">正在下载 %1$d%</string>
+    <string name="updates_downloading_progress">正在下载 %1$d%%</string>
     <string name="updates_debug_test_complete">横幅测试已完成</string>
     <string name="updates_debug_test_description">预览更新横幅及模拟的下载进度。</string>
     <string name="updates_debug_test_title">测试更新横幅</string>
@@ -2387,8 +2384,8 @@
     <string name="player_external_loading_subtitles">正在从扩展加载字幕…</string>
     <string name="player_external_downloading_subtitles">正在下载字幕…</string>
     <plurals name="entity_browse_title_count">
-        <item quantity="one">%d 部作品</item>
-        <item quantity="other">%d 部作品</item>
+        <item quantity="one">%1$d 部作品</item>
+        <item quantity="other">%1$d 部作品</item>
     </plurals>
     <string name="settings_playback_auto_skip_segments">自动跳过</string>
     <string name="settings_playback_auto_skip_none">关闭</string>

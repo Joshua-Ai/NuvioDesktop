@@ -7,4 +7,6 @@ internal actual object DiscordRichPresencePlatform {
 internal actual object DiscordRichPresenceStorage {
     actual fun loadEnabled(): Boolean? = null
     actual fun saveEnabled(enabled: Boolean) = Unit
+    actual fun loadSettings(): String? = null
+    actual fun saveSettings(payload: String) = Unit
 }

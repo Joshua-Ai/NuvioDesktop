@@ -14,14 +14,16 @@ internal actual object StreamBadgeSettingsStorage {
     private const val streamBadgeRulesKey = "stream_badge_rules"
     private const val showFileSizeBadgesKey = "show_file_size_badges"
     private const val showAddonLogoKey = "show_addon_logo"
+    private const val showStreamSearchKey = "show_stream_search"
     private const val showInPlayerKey = "show_badges_in_player"
     private const val playerBadgeSourceKey = "player_badge_source"
     private const val streamBackgroundModeKey = "stream_background_mode"
     private const val streamBadgePlacementKey = "stream_badge_placement"
+    private const val pinnedStreamSourcesKey = "pinned_stream_sources"
     private const val legacyDebridStreamBadgeRulesKey = "debrid_stream_badge_rules"
-    private val syncKeys = listOf(streamBadgeRulesKey, showFileSizeBadgesKey, showInPlayerKey, playerBadgeSourceKey, streamBadgePlacementKey, streamBackgroundModeKey)
+    private val syncKeys = listOf(streamBadgeRulesKey, showFileSizeBadgesKey, showAddonLogoKey, showStreamSearchKey, showInPlayerKey, playerBadgeSourceKey, streamBadgePlacementKey, streamBackgroundModeKey, pinnedStreamSourcesKey)
     private val store = DesktopStorage.store("nuvio_stream_badge_settings")
-    private val legacyDebridStore = DesktopStorage.store("nuvio_debrid_settings")
+    private val legacyDebridStore = DesktopStorage.secureStore("nuvio_debrid_settings")
 
     actual fun loadStreamBadgeRules(): String? = loadString(streamBadgeRulesKey)
     actual fun saveStreamBadgeRules(rules: String) = saveString(streamBadgeRulesKey, rules)
@@ -29,6 +31,8 @@ internal actual object StreamBadgeSettingsStorage {
     actual fun saveShowFileSizeBadges(enabled: Boolean) = saveBoolean(showFileSizeBadgesKey, enabled)
     actual fun loadShowAddonLogo(): Boolean? = loadBoolean(showAddonLogoKey)
     actual fun saveShowAddonLogo(enabled: Boolean) = saveBoolean(showAddonLogoKey, enabled)
+    actual fun loadShowStreamSearch(): Boolean? = loadBoolean(showStreamSearchKey)
+    actual fun saveShowStreamSearch(enabled: Boolean) = saveBoolean(showStreamSearchKey, enabled)
     actual fun loadShowInPlayer(): Boolean? = loadBoolean(showInPlayerKey)
     actual fun saveShowInPlayer(enabled: Boolean) = saveBoolean(showInPlayerKey, enabled)
     actual fun loadPlayerBadgeSource(): String? = loadString(playerBadgeSourceKey)
@@ -37,6 +41,12 @@ internal actual object StreamBadgeSettingsStorage {
     actual fun saveStreamBackgroundMode(mode: String) = saveString(streamBackgroundModeKey, mode)
     actual fun loadStreamBadgePlacement(): String? = loadString(streamBadgePlacementKey)
     actual fun saveStreamBadgePlacement(placement: String) = saveString(streamBadgePlacementKey, placement)
+
+    actual fun loadPinnedStreamSources(): String? = loadString(pinnedStreamSourcesKey)
+    actual fun savePinnedStreamSources(sources: String) = saveString(pinnedStreamSourcesKey, sources)
+    actual fun removePinnedStreamSources(profileId: Int) {
+        store.remove(ProfileScopedKey.of(pinnedStreamSourcesKey, profileId))
+    }
 
     actual fun loadLegacyDebridStreamBadgeRules(): String? =
         legacyDebridStore.getString(ProfileScopedKey.of(legacyDebridStreamBadgeRulesKey))
@@ -53,19 +63,25 @@ internal actual object StreamBadgeSettingsStorage {
     actual fun exportToSyncPayload(): JsonObject = buildJsonObject {
         loadStreamBadgeRules()?.let { put(streamBadgeRulesKey, encodeSyncString(it)) }
         loadShowFileSizeBadges()?.let { put(showFileSizeBadgesKey, encodeSyncBoolean(it)) }
+        loadShowAddonLogo()?.let { put(showAddonLogoKey, encodeSyncBoolean(it)) }
+        loadShowStreamSearch()?.let { put(showStreamSearchKey, encodeSyncBoolean(it)) }
         loadShowInPlayer()?.let { put(showInPlayerKey, encodeSyncBoolean(it)) }
         loadPlayerBadgeSource()?.let { put(playerBadgeSourceKey, encodeSyncString(it)) }
         loadStreamBackgroundMode()?.let { put(streamBackgroundModeKey, encodeSyncString(it)) }
         loadStreamBadgePlacement()?.let { put(streamBadgePlacementKey, encodeSyncString(it)) }
+        loadPinnedStreamSources()?.let { put(pinnedStreamSourcesKey, encodeSyncString(it)) }
     }
 
     actual fun replaceFromSyncPayload(payload: JsonObject) {
         store.removeAll(syncKeys.map(ProfileScopedKey::of))
         payload.decodeSyncString(streamBadgeRulesKey)?.let(::saveStreamBadgeRules)
         payload.decodeSyncBoolean(showFileSizeBadgesKey)?.let(::saveShowFileSizeBadges)
+        payload.decodeSyncBoolean(showAddonLogoKey)?.let(::saveShowAddonLogo)
+        payload.decodeSyncBoolean(showStreamSearchKey)?.let(::saveShowStreamSearch)
         payload.decodeSyncBoolean(showInPlayerKey)?.let(::saveShowInPlayer)
         payload.decodeSyncString(playerBadgeSourceKey)?.let(::savePlayerBadgeSource)
         payload.decodeSyncString(streamBackgroundModeKey)?.let(::saveStreamBackgroundMode)
         payload.decodeSyncString(streamBadgePlacementKey)?.let(::saveStreamBadgePlacement)
+        payload.decodeSyncString(pinnedStreamSourcesKey)?.let(::savePinnedStreamSources)
     }
 }

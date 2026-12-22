@@ -122,8 +122,13 @@ internal class PlayerScreenRuntime(
     val initialProgressFraction: Float? get() = args.initialProgressFraction
     var externalSubtitles by mutableStateOf(args.externalSubtitles)
     val isSeries: Boolean get() = parentMetaType == "series"
+    val isLiveTvPlayback: Boolean get() = contentType == "live"
+    val isMoviePlayback: Boolean get() = parentMetaType == "movie" && !isLiveTvPlayback
 
     lateinit var scope: CoroutineScope
+
+    /** Snapshots can arrive before composition assigns [scope]; guard launches on this. */
+    val isScopeInitialized: Boolean get() = ::scope.isInitialized
     lateinit var hapticFeedback: HapticFeedback
 
     var playerSettingsUiState by mutableStateOf(PlayerSettingsUiState())
@@ -209,6 +214,8 @@ internal class PlayerScreenRuntime(
     var activeInitialProgressFraction by mutableStateOf(percentOnlyResumeFraction ?: initialProgressFraction)
     var shouldPlay by mutableStateOf(true)
     var resizeMode by mutableStateOf(playerSettingsUiState.resizeMode.supportedOnCurrentPlatform())
+    var videoZoom by mutableStateOf(1f)
+    var rawVideoZoom: Float = 1f
     var layoutSize by mutableStateOf(IntSize.Zero)
     var playbackSnapshot by mutableStateOf(PlayerPlaybackSnapshot())
     var playbackSnapshotKey by mutableStateOf<PlaybackKey?>(null)
@@ -220,6 +227,9 @@ internal class PlayerScreenRuntime(
     var audioOnlyFallbackAvailable by mutableStateOf(false)
     var isScrubbingTimeline by mutableStateOf(false)
     var scrubbingPositionMs by mutableStateOf<Long?>(null)
+    /** Native-overlay seek-bar hover target (controls.js), null when not hovering. */
+    var seekThumbnailHoverMs by mutableStateOf<Long?>(null)
+    var abruptEndPositionMs by mutableStateOf<Long?>(null)
     var pausedOverlayVisible by mutableStateOf(false)
     var gestureFeedback by mutableStateOf<GestureFeedbackState?>(null)
     var liveGestureFeedback by mutableStateOf<GestureFeedbackState?>(null)
@@ -241,13 +251,32 @@ internal class PlayerScreenRuntime(
     var scrobbleStartRequestGeneration by mutableStateOf(0L)
     var pendingSeekScrobbleRestart by mutableStateOf(false)
     var hasSentCompletionScrobbleForCurrentItem by mutableStateOf(false)
+    var hasSentStartAboveCompletionBarForCurrentItem by mutableStateOf(false)
+    var hasOpenedScrobbleSessionForCurrentItem by mutableStateOf(false)
+    var scrobblePlaybackId by mutableStateOf(0L)
+    var scrobbleStartProgressPercent by mutableStateOf<Double?>(null)
+    /** Item key (source-independent) the trackers were last prepared for; see prepareTrackersOnce. */
+    var preparedScrobbleItemKey: String? = null
     var currentTrackingMedia by mutableStateOf<TrackingMediaReference?>(null)
     var activeAddonPlayerEventTarget: AddonPlayerEventTarget? = null
     var lastAddonPlayerAction: AddonPlayerAction? = null
 
     var showSourcesPanel by mutableStateOf(false)
+    // HLS quality chooser: variants resolved for [playerQualityState.sourceUrl];
+    // [qualityPlaybackUrl] overrides the surface source once a variant is picked
+    // (or auto-picked under the performance-mode cap).
+    var playerQualityState by mutableStateOf(PlayerQualitySelectionState())
+    var selectedPlayerQualityId by mutableStateOf<String?>(null)
+    var qualityPlaybackUrl by mutableStateOf<String?>(null)
+    var showQualityPanel by mutableStateOf(false)
+    var showLiveChannelsPanel by mutableStateOf(false)
     var showEpisodesPanel by mutableStateOf(false)
     var showChaptersPanel by mutableStateOf(false)
+    var showToolbarEditorPanel by mutableStateOf(false)
+    var showAnimeEnhancementPanel by mutableStateOf(false)
+    var showDiscTitlesPanel by mutableStateOf(false)
+    /** The source whose disc titles were probed, so a rebuffer does not read them again. */
+    var discTitlesLoadedForSourceUrl: String? = null
     /** The file's chapters, sorted; empty when it has fewer than two. */
     var chapters by mutableStateOf<List<PlayerChapter>>(emptyList())
     /** The source whose chapters [chapters] holds, so a rebuffer does not read them again. */
@@ -286,6 +315,11 @@ internal class PlayerScreenRuntime(
     var nextEpisodeInfo by mutableStateOf<NextEpisodeInfo?>(null)
     var showNextEpisodeCard by mutableStateOf(false)
     var nextEpisodeCardDismissed by mutableStateOf(false)
+    var playerMoreLikeThis by mutableStateOf<List<com.nuvio.app.features.home.MetaPreview>?>(null)
+    var movieRecommendationsLoadedForMetaId: String? = null
+    var showMovieRecommendationCard by mutableStateOf(false)
+    var movieRecommendationDismissedStage by mutableStateOf(0)
+    var movieRecommendationStage by mutableStateOf(0)
     var nextEpisodeAutoPlaySearching by mutableStateOf(false)
     var nextEpisodeAutoPlaySourceName by mutableStateOf<String?>(null)
     var nextEpisodeAutoPlayCountdown by mutableStateOf<Int?>(null)
@@ -326,8 +360,11 @@ internal class PlayerScreenRuntime(
     var showPartyChat by mutableStateOf(false)
     var partyChatVisible by mutableStateOf(false)
     val isPanelOpen: Boolean
-        get() = showAudioModal || showSubtitleModal || showVideoSettingsModal || showStreamInfo ||
-            showPartyPanel || showSourcesPanel || showEpisodesPanel || showSubmitIntroModal
+        get() = showAudioModal || showSubtitleModal || showVideoSettingsModal || showStreamInfo || showQualityPanel ||
+            showPartyPanel || showSourcesPanel || showLiveChannelsPanel || showEpisodesPanel ||
+            showSubmitIntroModal || showSubtitleSyncByEar || showChaptersPanel || showDiscTitlesPanel ||
+            showToolbarEditorPanel || showAnimeEnhancementPanel ||
+            showSwitchEngineConfirm
     var partyBehind by mutableStateOf(false)
     var partyBehindMs by mutableStateOf<Long?>(null)
     var partyRateNudge: Float? = null
@@ -335,6 +372,9 @@ internal class PlayerScreenRuntime(
     var partyAppInBackground = false
     var playbackSnapshotMark: TimeMark? = null
     var pendingSeekTarget: Pair<Long, TimeMark>? = null
+    /** Held plain-skip coalescing: repeats inside the window sum into one trailing seek. */
+    var plainSeekCoalesceJob: Job? = null
+    var pendingPlainSeekOffsetMs: Long = 0L
     var streamMediaInfo by mutableStateOf(PlayerMediaInfo())
     var playbackEngineOverride by mutableStateOf<AndroidPlaybackEngine?>(null)
     var engineFailoverTriggered by mutableStateOf(false)
@@ -350,7 +390,17 @@ internal class PlayerScreenRuntime(
     var selectedAudioIndex by mutableStateOf(-1)
     var selectedSubtitleIndex by mutableStateOf(-1)
     var selectedAddonSubtitleId by mutableStateOf<String?>(null)
+    // Auto-show subtitles (on rewind / on mute): see PlayerScreenRuntimeAutoSubtitles.kt.
+    var isAutoSubtitleShowing by mutableStateOf(false)
+    var autoSubtitleRewindWatermarkMs by mutableStateOf<Long?>(null)
+    var isAutoSubtitleMuteActive by mutableStateOf(false)
+    var wasAutoSubtitleVolumeMuted by mutableStateOf(false)
+    var autoSubtitleMuteActivationJob by mutableStateOf<Job?>(null)
     var useCustomSubtitles by mutableStateOf(false)
+    // Keyboard parity (M/V/O): pre-mute level, V-hidden flag, saved opacity.
+    var preMuteVolumeLevel: Float? = null
+    var subtitlesHiddenByShortcut by mutableStateOf(false)
+    var savedSubtitleTextOpacityPercent: Int? = null
     var preferredAudioSelectionApplied by mutableStateOf(false)
     var appliedAudioPreferences: AppliedAudioPreferences? = null
     var preferredSubtitleSelectionApplied by mutableStateOf(false)
@@ -361,6 +411,9 @@ internal class PlayerScreenRuntime(
     var autoFetchedAddonSubtitlesForKey by mutableStateOf<String?>(null)
     var trackPreferenceRestoreApplied by mutableStateOf(false)
     var subtitleDelayMs by mutableStateOf(0)
+    var showSubtitleSyncByEar by mutableStateOf(false)
+    var subtitleSyncHeardPositionMs by mutableStateOf<Long?>(null)
+    var subtitleSyncSawPositionMs by mutableStateOf<Long?>(null)
     var subtitleFontImportToken by mutableStateOf(0)
     var subtitleFontsRevision by mutableStateOf(0)
     var subtitleFontImportFailed by mutableStateOf(false)

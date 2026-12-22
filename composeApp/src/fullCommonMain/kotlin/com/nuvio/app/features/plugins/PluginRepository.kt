@@ -1,7 +1,12 @@
 package com.nuvio.app.features.plugins
 
 import co.touchlab.kermit.Logger
+import com.nuvio.app.core.auth.AuthRepository
+import com.nuvio.app.core.auth.AuthState
 import com.nuvio.app.core.network.SupabaseProvider
+import com.nuvio.app.core.sync.putSyncOriginClientId
+import com.nuvio.app.core.network.isLocalDevHost
+import com.nuvio.app.core.network.untrustedUrlHost
 import com.nuvio.app.features.addons.encodeUnsafeHttpUrlCharacters
 import com.nuvio.app.features.addons.httpGetText
 import com.nuvio.app.features.profiles.NuvioProfile
@@ -15,6 +20,7 @@ import io.github.jan.supabase.postgrest.rpc
 import kotlinx.atomicfu.atomic
 import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -62,8 +68,17 @@ private data class PluginPersistenceSnapshot(
     val profileId: Int,
     val generation: Long,
     val revision: Long,
+    /** Profile-deletion epoch at capture time; a bump invalidates the write. */
+    val removalEpoch: Long,
     val state: PluginsUiState,
 )
+
+internal fun shouldPushPluginsToServer(authState: AuthState): Boolean =
+    authState is AuthState.Authenticated && !authState.isAnonymous
+
+/** Bounds for a hostile/bloated repository manifest (swarm3 addons C5). */
+private const val MAX_SCRAPERS_PER_REPOSITORY = 64
+private const val MAX_SCRAPER_CODE_CHARS = 2 * 1024 * 1024
 
 private data class LoadedPluginState(
     val state: PluginsUiState,
@@ -79,6 +94,7 @@ actual object PluginRepository {
     actual val uiState: StateFlow<PluginsUiState> = _uiState.asStateFlow()
 
     private var initialized = false
+    private var pulledFromServer = false
     private var currentProfileId = 1
     private val statePreload = ProfilePreload<LoadedPluginState>()
     private var preloadedState: LoadedPluginState? = null
@@ -87,6 +103,11 @@ actual object PluginRepository {
     private val persistenceRevision = atomic(0L)
     private val persistenceLock = SynchronizedObject()
     private val persistedRevisionByProfile = mutableMapOf<Int, Long>()
+
+    // Bumped on profile deletion (guarded by persistenceLock) so a persist
+    // captured before the deletion cannot resurrect the erased state/code
+    // for a recreated profile reusing the index.
+    private val profileRemovalEpochs = mutableMapOf<Int, Long>()
 
     actual fun initialize() {
         val effectiveProfileId = resolveEffectiveProfileId(ProfileRepository.activeProfileId)
@@ -118,6 +139,7 @@ actual object PluginRepository {
         cancelActiveRefreshes()
         currentProfileId = effectiveProfileId
         initialized = false
+        pulledFromServer = false
         preloadedState = preloaded
         _uiState.value = PluginsUiState()
     }
@@ -127,8 +149,34 @@ actual object PluginRepository {
         persistenceGeneration.incrementAndGet()
         currentProfileId = 1
         initialized = false
+        pulledFromServer = false
         preloadedState = null
         _uiState.value = PluginsUiState()
+    }
+
+    /**
+     * Profile deletion: erase [profileId]'s own stored repositories/scrapers
+     * and cached scraper code, active or not, so a recreated index inherits
+     * none of it. Erases the index directly, bypassing usesPrimaryPlugins
+     * resolution: deleting a secondary profile must not touch the primary's
+     * plugins, and in-memory state is dropped only when the deleted index
+     * is the one currently loaded.
+     */
+    actual fun removeProfile(profileId: Int) {
+        synchronized(persistenceLock) {
+            profileRemovalEpochs[profileId] =
+                (profileRemovalEpochs[profileId] ?: 0L) + 1L
+            persistedRevisionByProfile.remove(profileId)
+        }
+        statePreload.evict(profileId)
+        runCatching { PluginStorage.removeProfile(profileId) }
+        if (currentProfileId == profileId) {
+            cancelActiveRefreshes()
+            initialized = false
+            pulledFromServer = false
+            preloadedState = null
+            _uiState.value = PluginsUiState()
+        }
     }
 
     actual suspend fun pullFromServer(profileId: Int) {
@@ -138,12 +186,38 @@ actual object PluginRepository {
             val rows = SupabaseProvider.client.postgrest
                 .from("plugins")
                 .select {
-                    filter { eq("profile_id", currentProfileId) }
+                    filter { eq("profile_id", effectiveProfileId) }
                     order("sort_order", Order.ASCENDING)
                 }
                 .decodeList<PluginRow>()
 
+            // Profile switched while the request was in flight: applying
+            // (and persisting) now would write this profile's plugins
+            // under the new profile (swarm3 addons C2).
+            if (currentProfileId != effectiveProfileId) return@runCatching
+
             val urls = dedupeManifestUrls(rows.map { it.url })
+            if (urls.isEmpty() && _uiState.value.repositories.isNotEmpty()) {
+                // Mirror the addon empty-server guard: zero rows (new
+                // account, never-synced profile, server reset) must not
+                // wipe local repositories; migrate them on first pull.
+                log.w {
+                    "pullFromServer — server empty while local has " +
+                        "${_uiState.value.repositories.size} repositories; preserving local plugins"
+                }
+                val nowEpochMs = currentEpochMillis()
+                _uiState.value.repositories.filter { repo ->
+                    shouldRefreshRepository(repo, _uiState.value.scrapers, nowEpochMs)
+                }.forEach { repo ->
+                    refreshRepository(repo.manifestUrl, pushAfterRefresh = false)
+                }
+                if (!pulledFromServer && shouldPushPluginsToServer(AuthRepository.state.value)) {
+                    pushPluginsToServer(effectiveProfileId, _uiState.value.repositories)
+                }
+                pulledFromServer = true
+                initialized = true
+                return@runCatching
+            }
             val existingState = _uiState.value
             val existingReposByUrl = existingState.repositories.associateBy { it.manifestUrl }
             val nowEpochMs = currentEpochMillis()
@@ -183,14 +257,17 @@ actual object PluginRepository {
                 refreshRepository(repository.manifestUrl, pushAfterRefresh = false)
             }
 
+            pulledFromServer = true
             initialized = true
         }.onFailure { error ->
+            if (error is CancellationException) throw error
             log.e(error) { "pullFromServer failed" }
         }
     }
 
     actual suspend fun addRepository(rawUrl: String): AddPluginRepositoryResult {
         initialize()
+        val profileIdAtEntry = currentProfileId
         val manifestUrl = try {
             normalizeManifestUrl(rawUrl)
         } catch (error: IllegalArgumentException) {
@@ -206,16 +283,38 @@ actual object PluginRepository {
             val (repo, scrapers) = fetchRepositoryData(
                 manifestUrl = manifestUrl,
                 previousScrapers = previousById,
+                profileId = profileIdAtEntry,
             )
+            if (currentProfileId != profileIdAtEntry) {
+                return AddPluginRepositoryResult.Error(
+                    getString(Res.string.plugins_repository_install_failed),
+                )
+            }
+            // Re-check duplicate inside the atomic update: the pre-fetch
+            // check alone lets a double-submit append twice.
+            var added = false
             _uiState.update { state ->
-                state.copy(
-                    repositories = state.repositories + repo,
-                    scrapers = state.scrapers.filterNot { it.repositoryUrl == manifestUrl } + scrapers,
+                if (state.repositories.any { it.manifestUrl == manifestUrl }) {
+                    added = false
+                    state
+                } else {
+                    added = true
+                    state.copy(
+                        repositories = state.repositories + repo,
+                        scrapers = state.scrapers.filterNot { it.repositoryUrl == manifestUrl } + scrapers,
+                    )
+                }
+            }
+            if (!added) {
+                return AddPluginRepositoryResult.Error(
+                    getString(Res.string.plugins_repository_already_installed),
                 )
             }
             persist()
             pushToServer()
             AddPluginRepositoryResult.Success(repo)
+        } catch (error: CancellationException) {
+            throw error
         } catch (error: Throwable) {
             AddPluginRepositoryResult.Error(error.message ?: getString(Res.string.plugins_repository_install_failed))
         }
@@ -255,14 +354,19 @@ actual object PluginRepository {
         val existingJob = activeRefreshJobs[manifestUrl]
         if (existingJob?.isActive == true) return
 
+        val profileIdAtEntry = currentProfileId
         markRefreshing(manifestUrl)
         var refreshJob: Job? = null
         refreshJob = scope.launch {
             try {
                 val result = runCatching {
                     val previous = _uiState.value.scrapers.associateBy { it.id }
-                    fetchRepositoryData(manifestUrl, previous)
+                    fetchRepositoryData(manifestUrl, previous, profileIdAtEntry)
                 }
+                // Blocking HTTP can outlive refresh cancellation on a
+                // profile switch; never apply/persist/push under the
+                // new profile.
+                if (currentProfileId != profileIdAtEntry) return@launch
 
                 _uiState.update { state ->
                     if (state.repositories.none { it.manifestUrl == manifestUrl }) return@update state
@@ -391,16 +495,22 @@ actual object PluginRepository {
             mediaType = mediaType,
         )
 
-        return runCatching {
-            PluginRuntime.executePlugin(
-                code = scraper.code,
-                tmdbId = resolvedTmdbId,
-                mediaType = jsPluginMediaType(normalizePluginType(mediaType), scraper.supportedTypes, season, episode),
-                season = season,
-                episode = episode,
-                scraperId = scraper.id,
-                respectSearchPause = respectSearchPause,
+        return try {
+            Result.success(
+                PluginRuntime.executePlugin(
+                    code = scraper.code,
+                    tmdbId = resolvedTmdbId,
+                    mediaType = jsPluginMediaType(normalizePluginType(mediaType), scraper.supportedTypes, season, episode),
+                    season = season,
+                    episode = episode,
+                    scraperId = scraper.id,
+                    respectSearchPause = respectSearchPause,
+                ),
             )
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Throwable) {
+            Result.failure(error)
         }
     }
 
@@ -420,8 +530,10 @@ actual object PluginRepository {
     private suspend fun fetchRepositoryData(
         manifestUrl: String,
         previousScrapers: Map<String, PluginScraper>,
+        profileId: Int,
     ): Pair<PluginRepositoryItem, List<PluginScraper>> {
-        val storageProfileId = currentProfileId
+        val storageProfileId = profileId
+        requireHttpsPluginUrl(manifestUrl)
         return withContext(Dispatchers.Default) {
             val payload = httpGetText(manifestUrl)
             val manifest = PluginManifestParser.parse(payload)
@@ -429,15 +541,32 @@ actual object PluginRepository {
 
             val scrapers = manifest.scrapers
                 .filter { scraper -> scraper.isSupportedOnCurrentPlatform() }
+                .take(MAX_SCRAPERS_PER_REPOSITORY)
                 .mapNotNull { info ->
                     val codeUrl = if (info.filename.startsWith("http://") || info.filename.startsWith("https://")) {
                         info.filename
                     } else {
                         "$baseUrl/${info.filename.trimStart('/')}"
                     }
-                    runCatching {
-                        val code = httpGetText(codeUrl)
+                    try {
+                        requireHttpsPluginUrl(codeUrl)
                         val scraperId = "${manifestUrl.lowercase()}:${info.id}"
+                        val previousForCode = previousScrapers[scraperId]
+                        // Unchanged version+filename: reuse cached code
+                        // instead of re-downloading on every refresh.
+                        val code = if (
+                            previousForCode != null &&
+                            previousForCode.version == info.version &&
+                            previousForCode.filename == info.filename &&
+                            previousForCode.code.isNotEmpty()
+                        ) {
+                            previousForCode.code
+                        } else {
+                            httpGetText(codeUrl)
+                        }
+                        require(code.length <= MAX_SCRAPER_CODE_CHARS) {
+                            "Plugin scraper ${info.id} exceeds size limit"
+                        }
                         val cached = PluginStorage.saveScraperCode(
                             profileId = storageProfileId,
                             scraperId = scraperId,
@@ -470,7 +599,12 @@ actual object PluginRepository {
                             formats = info.formats ?: info.supportedFormats,
                             code = code,
                         )
-                    }.getOrNull()
+                    } catch (error: CancellationException) {
+                        throw error
+                    } catch (error: Throwable) {
+                        log.w(error) { "Failed to fetch plugin scraper ${info.id}" }
+                        null
+                    }
                 }
 
             val repo = PluginRepositoryItem(
@@ -518,26 +652,45 @@ actual object PluginRepository {
     }
 
     private fun pushToServer() {
+        if (!shouldPushPluginsToServer(AuthRepository.state.value)) {
+            log.d { "pushToServer — skipped: registered authenticated session required" }
+            return
+        }
+        // Snapshot profile + repositories now; reading them inside the
+        // launched coroutine could push under a switched profile.
+        val profileId = currentProfileId
+        val repositories = _uiState.value.repositories
         scope.launch {
             runCatching {
-                val repos = _uiState.value.repositories.mapIndexed { index, repo ->
-                    PluginPushItem(
-                        url = repo.manifestUrl,
-                        name = repo.name,
-                        enabled = true,
-                        sortOrder = index,
-                    )
-                }
-
-                val params = buildJsonObject {
-                    put("p_profile_id", currentProfileId)
-                    put("p_plugins", json.encodeToJsonElement(repos))
-                }
-                SupabaseProvider.client.postgrest.rpc("sync_push_plugins", params)
+                if (!shouldPushPluginsToServer(AuthRepository.state.value)) return@runCatching
+                pushPluginsToServer(profileId, repositories)
             }.onFailure { error ->
+                if (error is CancellationException) throw error
                 log.e(error) { "pushToServer failed" }
             }
         }
+    }
+
+    private suspend fun pushPluginsToServer(
+        profileId: Int,
+        repositories: List<PluginRepositoryItem>,
+    ) {
+        val repos = repositories.distinctBy { it.manifestUrl }.mapIndexed { index, repo ->
+            PluginPushItem(
+                url = repo.manifestUrl,
+                name = repo.name,
+                // Repository-level flag; per-scraper enabled state is
+                // local-only and not part of the sync row.
+                enabled = true,
+                sortOrder = index,
+            )
+        }
+        val params = buildJsonObject {
+            put("p_profile_id", profileId)
+            put("p_plugins", json.encodeToJsonElement(repos))
+            putSyncOriginClientId()
+        }
+        SupabaseProvider.client.postgrest.rpc("sync_push_plugins", params)
     }
 
     private fun persist() {
@@ -545,6 +698,9 @@ actual object PluginRepository {
             profileId = currentProfileId,
             generation = persistenceGeneration.value,
             revision = persistenceRevision.incrementAndGet(),
+            removalEpoch = synchronized(persistenceLock) {
+                profileRemovalEpochs[currentProfileId] ?: 0L
+            },
             state = _uiState.value,
         )
         val requiresCodeWrite = snapshot.state.scrapers.any { scraper ->
@@ -559,6 +715,10 @@ actual object PluginRepository {
 
     private fun persist(snapshot: PluginPersistenceSnapshot) {
         if (snapshot.generation != persistenceGeneration.value) return
+        val epochStale = synchronized(persistenceLock) {
+            (profileRemovalEpochs[snapshot.profileId] ?: 0L) != snapshot.removalEpoch
+        }
+        if (epochStale) return
         var cached = true
         snapshot.state.scrapers.forEach { scraper ->
             val scraperCached = PluginStorage.saveScraperCode(
@@ -578,6 +738,9 @@ actual object PluginRepository {
 
         synchronized(persistenceLock) {
             if (snapshot.generation != persistenceGeneration.value) return@synchronized
+            if ((profileRemovalEpochs[snapshot.profileId] ?: 0L) != snapshot.removalEpoch) {
+                return@synchronized
+            }
             val persistedRevision = persistedRevisionByProfile[snapshot.profileId] ?: Long.MIN_VALUE
             if (snapshot.revision < persistedRevision) return@synchronized
             val payload = snapshot.state.toStoredPluginsState()
@@ -662,14 +825,35 @@ actual object PluginRepository {
         return manifestUrl.encodeUnsafeHttpUrlCharacters()
     }
 
+    /**
+     * Plugin code runs with network access; fetching it over plaintext HTTP
+     * from a public host lets any on-path attacker substitute scrapers.
+     * HTTP stays allowed for loopback/LAN dev repositories only.
+     */
+    private fun requireHttpsPluginUrl(url: String) {
+        if (url.startsWith("https://", ignoreCase = true)) return
+        // Provably-local literals only: the old prefix checks also
+        // treated public names like 127.evil.example / 192.168.evil.example
+        // as local, allowing plaintext-HTTP plugin code from the internet.
+        val host = untrustedUrlHost(url)
+        require(host != null && isLocalDevHost(host)) { "Plugin repositories must use HTTPS" }
+    }
+
     private fun normalizeManifestUrl(rawUrl: String): String {
         val trimmed = rawUrl.trim()
         require(trimmed.isNotEmpty()) { runBlocking { getString(Res.string.plugins_error_enter_repo_url) } }
 
         val normalizedScheme = when {
-            trimmed.startsWith("http://") || trimmed.startsWith("https://") -> trimmed
+            trimmed.startsWith("https://", ignoreCase = true) ->
+                "https://" + trimmed.substring("https://".length)
+            trimmed.startsWith("http://", ignoreCase = true) ->
+                "http://" + trimmed.substring("http://".length)
             else -> "https://$trimmed"
         }
+        val host = untrustedUrlHost(normalizedScheme)
+        require(
+            host != null && (host.contains('.') || host.contains(':') || host == "localhost"),
+        ) { runBlocking { getString(Res.string.plugins_error_enter_valid_url) } }
 
         val withoutFragment = normalizedScheme.substringBefore("#")
         val query = withoutFragment.substringAfter("?", "")

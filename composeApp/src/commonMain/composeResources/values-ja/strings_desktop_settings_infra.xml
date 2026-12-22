@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_advanced_dns_strict">厳格なDNS over HTTPS</string>
+    <string name="settings_advanced_dns_strict_description">DNS over HTTPSプロバイダーに到達できない場合、システムDNSに戻る代わりにクエリが失敗します。よりプライベートですが、プロバイダーが停止またはブロックされている間はクエリが失敗します。</string>
+    <string name="settings_advanced_dns_status_fallback">%1$sに到達できません — システムDNSを使用中（フォールバック%2$d回）</string>
+    <string name="settings_advanced_dns_status_strict_failed">%1$sに到達できません — 厳格モードがシステムDNSを拒否しています（失敗%2$d回）</string>
+    <string name="settings_advanced_dns_provider_filtering">%1$s（広告/マルウェアをフィルタリング）</string>
+    <string name="updates_integrity_failed">ダウンロードしたアップデートが公開サイズまたはチェックサムと一致しなかったため、破棄されました。</string>
+    <string name="updates_untrusted_url">アップデートのダウンロードアドレスが信頼できるGitHubアドレスではなかったため、拒否されました。</string>
+    <string name="settings_backup_import_confirm_metadata">%1$sにプロフィール%2$sからエクスポート（アプリバージョン%3$s）。</string>
+    <string name="settings_backup_import_confirm_metadata_unknown">このファイルには、いつ、どのプロフィールからエクスポートされたかが記載されていません。</string>
+    <string name="settings_backup_import_partial_sections">設定をインポートしましたが、次のセクションを適用できませんでした: %1$s</string>
+    <string name="settings_backup_undo_import">前回のインポートを元に戻す</string>
+    <string name="settings_backup_undo_import_description">前回のインポート前の設定を復元します。スナップショットはアプリを閉じるまでだけ保持されます</string>
+    <string name="settings_backup_import_confirm_applied_to">%1$sに適用されます。</string>
+    <string name="settings_backup_import_confirm_profile_fallback">プロフィール%1$d</string>
+    <string name="settings_backup_import_confirm_unknown_date">不明な日付</string>
+    <string name="settings_backup_import_confirm_unknown">不明</string>
+</resources>

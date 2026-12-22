@@ -64,6 +64,7 @@ class DesktopDownloadProgressTest {
                     completed.countDown()
                 },
                 onPaused = { completed.countDown() },
+                onQueued = {},
             )
 
             assertTrue(completed.await(30, TimeUnit.SECONDS), "download did not finish")

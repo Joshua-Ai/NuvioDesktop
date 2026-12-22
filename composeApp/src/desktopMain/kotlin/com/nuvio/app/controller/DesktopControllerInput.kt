@@ -37,7 +37,37 @@ import kotlin.math.max
 internal object DesktopControllerInput {
     private val log = Logger.withTag("ControllerInput")
 
+    /** Poll rate while a pad is actually producing input (held direction/button, analog scroll). */
     private const val POLL_INTERVAL_MS = 8L
+
+    /**
+     * Adaptive poll tiers for a connected pad. 125 Hz wakeups for the whole session are
+     * wasted work on 2-core hardware (Surface Go 2) -- most of startup, and most of a
+     * movie, the pad is untouched:
+     *  - input held/deflected, or within [ACTIVE_GRACE_MS] of last input: [POLL_INTERVAL_MS]
+     *    (8 ms / 125 Hz), so D-pad stepping and stick scroll stay snappy between taps;
+     *  - idle up to [IDLE_BACKOFF_AFTER_MS]: [IDLE_POLL_INTERVAL_MS] (33 ms / ~30 Hz),
+     *    first-press latency bounded to ~one 30 fps frame;
+     *  - idle longer (e.g. playback with the pad down): [LONG_IDLE_POLL_INTERVAL_MS]
+     *    (66 ms / ~15 Hz), first press delayed by at most that one period, then the
+     *    grace tier takes over;
+     *  - app backgrounded: 100 ms / 10 Hz (FOREGROUND_CHECK_INTERVAL_MS).
+     * No-pad polling was already slow (1 s XInput rescan / 250 ms SDL); disabled: 100 ms.
+     */
+    private const val IDLE_POLL_INTERVAL_MS = 33L
+    private const val LONG_IDLE_POLL_INTERVAL_MS = 66L
+    private const val ACTIVE_GRACE_MS = 1_000L
+    private const val IDLE_BACKOFF_AFTER_MS = 5_000L
+
+    internal fun pollIntervalMs(now: Long, lastActiveAt: Long, appInForeground: Boolean): Long {
+        val idleForMs = now - lastActiveAt
+        return when {
+            !appInForeground -> FOREGROUND_CHECK_INTERVAL_MS
+            idleForMs < ACTIVE_GRACE_MS -> POLL_INTERVAL_MS
+            idleForMs < IDLE_BACKOFF_AFTER_MS -> IDLE_POLL_INTERVAL_MS
+            else -> LONG_IDLE_POLL_INTERVAL_MS
+        }
+    }
     private const val FOREGROUND_CHECK_INTERVAL_MS = 100L
     private const val RESCAN_INTERVAL_MS = 1_000L
     private const val REPEAT_FIRST_DELAY_MS = 320L
@@ -52,25 +82,76 @@ internal object DesktopControllerInput {
     private const val STICK_EXIT_DEADZONE = 0.32f
     private const val ANALOG_SCROLL_DEADZONE = 0.28f
 
+    /** Trigger press/release thresholds: hysteresis so a finger resting near one threshold cannot chatter. */
+    private const val TRIGGER_PRESS_THRESHOLD = 0.55f
+    private const val TRIGGER_RELEASE_THRESHOLD = 0.40f
+
+    internal fun triggerPressed(value: Float, wasHeld: Boolean): Boolean =
+        if (wasHeld) value > TRIGGER_RELEASE_THRESHOLD else value >= TRIGGER_PRESS_THRESHOLD
+
+    private const val ANALOG_REFRESH_MS = 50L
+
     private val started = AtomicBoolean(false)
 
     @Volatile
     private var running = false
 
+    // Bumped on every stop(): a superseded poll loop exits even if a new start()
+    // has already flipped [running] back to true (stop/start race, double dispatch).
+    @Volatile
+    private var generation = 0
+
     private var worker: Thread? = null
 
+    // The navigation host is mounted; the poller thread only exists while
+    // the host is mounted AND controller input is enabled, so disabling
+    // the setting leaves no permanent 10 Hz wakeup thread on the Go 2.
+    @Volatile
+    private var hostActive = false
+
     fun start() {
+        hostActive = true
+        if (controllerInputEnabled) startWorker()
+    }
+
+    fun stop() {
+        hostActive = false
+        stopWorker()
+    }
+
+    /** Called by the settings setter so toggling starts/stops the poller live. */
+    internal fun onEnabledChanged(enabled: Boolean) {
+        if (enabled) {
+            if (hostActive) startWorker()
+        } else {
+            stopWorker()
+        }
+    }
+
+    private fun startWorker() {
         if (!started.compareAndSet(false, true)) return
         running = true
+        val gen = generation
+        // A just-stopped worker may still be in its finally (SDL close/quit);
+        // joining it first stops SDL_QuitSubSystem racing the new SDL_Init
+        // on a quick disable->enable toggle.
+        val previous = worker
         worker = Thread(
             {
-                runCatching {
+                try {
+                    if (previous != null && previous !== Thread.currentThread()) {
+                        previous.join(2_000L)
+                    }
                     when (DesktopHostOs.current) {
-                        DesktopHostOs.WINDOWS -> runXInputLoop()
-                        DesktopHostOs.LINUX, DesktopHostOs.MACOS -> runSdlLoop()
+                        DesktopHostOs.WINDOWS -> runXInputLoop(gen)
+                        DesktopHostOs.LINUX, DesktopHostOs.MACOS -> runSdlLoop(gen)
                         else -> Unit
                     }
-                }.onFailure { log.e(it) { "controller poller failed" } }
+                } catch (_: InterruptedException) {
+                    // stopWorker() interrupted a sleep: normal shutdown.
+                } catch (failure: Throwable) {
+                    log.e(failure) { "controller poller failed" }
+                }
             },
             "NuvioControllerInput",
         ).apply {
@@ -80,11 +161,14 @@ internal object DesktopControllerInput {
         }
     }
 
-    fun stop() {
+    private fun stopWorker() {
         running = false
+        generation++
         worker?.interrupt()
-        worker = null
+        // Keep the worker reference so a following startWorker() can join it
+        // before re-initialising native input; it is replaced there.
         started.set(false)
+        ControllerManager.updateConnectedCount(0)
     }
 
     // ------------------------------------------------------------------ shared state machine
@@ -172,13 +256,26 @@ internal object DesktopControllerInput {
 
         /** Directions currently held from the previous poll, used for stick hysteresis. */
         fun activeDirections(): Set<ControllerDirection> = heldDirections.keys + suppressedDirections
+
+        /** Buttons currently held from the previous poll, used for trigger hysteresis. */
+        fun activeButtons(): Set<XboxButton> = heldButtons + suppressedButtons
     }
 
-    /** Right-stick scrolling, shared by all pads (the strongest deflection wins). */
+    /**
+     * Right-stick scrolling, shared by all pads (the strongest deflection wins).
+     *
+     * The engine treats this as a latest-velocity stream, so re-sending an unchanged
+     * deflection every 8 ms poll is pure dispatch churn: send on a meaningful change,
+     * refresh at most every [ANALOG_REFRESH_MS] while held, and send the centering
+     * zero exactly once (previously re-sent every poll for 120 ms after release).
+     */
     internal class AnalogScrollState(
         private val dispatch: (ControllerEvent) -> Unit = ControllerManager::dispatchEvent,
     ) {
         private var lastSentAt = 0L
+        private var lastSentDx = 0f
+        private var lastSentDy = 0f
+        private var zeroSent = true
         private var waitForCenter = false
 
         fun update(analogDx: Float, analogDy: Float, now: Long) {
@@ -188,22 +285,36 @@ internal object DesktopControllerInput {
                 return
             }
             if (moving) {
-                dispatch(ControllerEvent.AnalogScroll(analogDx, analogDy))
-                lastSentAt = now
-            } else if (now - lastSentAt < 120L) {
+                val changed = abs(analogDx - lastSentDx) > 0.02f || abs(analogDy - lastSentDy) > 0.02f
+                if (changed || now - lastSentAt >= ANALOG_REFRESH_MS) {
+                    dispatch(ControllerEvent.AnalogScroll(analogDx, analogDy))
+                    lastSentAt = now
+                    lastSentDx = analogDx
+                    lastSentDy = analogDy
+                    zeroSent = false
+                }
+            } else if (!zeroSent) {
                 dispatch(ControllerEvent.AnalogScroll(0f, 0f))
+                zeroSent = true
+                lastSentDx = 0f
+                lastSentDy = 0f
             }
         }
 
         /** Ends a scroll in progress. */
         fun stop() {
-            if (lastSentAt != 0L) dispatch(ControllerEvent.AnalogScroll(0f, 0f))
+            if (!zeroSent) dispatch(ControllerEvent.AnalogScroll(0f, 0f))
+            zeroSent = true
             lastSentAt = 0L
+            lastSentDx = 0f
+            lastSentDy = 0f
         }
 
         /** Ignores the stick until it has been back at rest once. */
         fun suppressUntilCentered() {
             waitForCenter = true
+            lastSentDx = 0f
+            lastSentDy = 0f
         }
     }
 
@@ -268,7 +379,7 @@ internal object DesktopControllerInput {
         }
     }
 
-    private fun directionsFromAxes(
+    internal fun directionsFromAxes(
         x: Float,
         y: Float,
         active: Set<ControllerDirection> = emptySet(),
@@ -292,9 +403,9 @@ internal object DesktopControllerInput {
         return result
     }
 
-    private fun sleepQuietly() {
+    private fun sleepQuietly(intervalMs: Long = POLL_INTERVAL_MS) {
         try {
-            Thread.sleep(POLL_INTERVAL_MS)
+            Thread.sleep(intervalMs.coerceAtLeast(1L))
         } catch (_: InterruptedException) {
             Thread.currentThread().interrupt()
         }
@@ -391,90 +502,164 @@ internal object DesktopControllerInput {
         return null
     }
 
-    private fun runXInputLoop() {
+    /** Waits (without loading native libs) while controller input is disabled. False = stopped/superseded. */
+    private fun awaitEnabled(gen: Int): Boolean {
+        while (running && generation == gen && !controllerInputEnabled) {
+            runCatching { Thread.sleep(FOREGROUND_CHECK_INTERVAL_MS) }
+        }
+        return running && generation == gen
+    }
+
+    private fun runXInputLoop(gen: Int) {
+        if (!awaitEnabled(gen)) return
         val xinput = loadXInput() ?: return
-        val state = XInputState()
-        val input = PadState()
-        val pads = listOf(input)
+        // All four XInput slots are polled with per-slot edge state (mirrors
+        // the SDL path): a second pad is no longer invisible until the
+        // first disconnects.
+        val states = Array(USER_INDEXES) { XInputState() }
+        val padStates = HashMap<Int, PadState>()
+        val packetNumbers = HashMap<Int, Int>()
+        val previouslyActive = HashMap<Int, Boolean>()
         val analog = AnalogScrollState()
         val gate = ForegroundGate()
-        var connectedIndex = -1
         var rescanAt = 0L
+        var lastForegroundCheckAt = 0L
+        var appInForeground = true
+        var lastActiveAt = 0L
+        var lastGateForeground: Boolean? = null
 
-        while (running && !Thread.currentThread().isInterrupted) {
-            if (gate.pauseIfDisabled(pads, analog)) {
+        while (running && generation == gen && !Thread.currentThread().isInterrupted) {
+            if (gate.pauseIfDisabled(padStates.values, analog)) {
+                packetNumbers.clear()
                 Thread.sleep(FOREGROUND_CHECK_INTERVAL_MS)
                 continue
             }
             val now = System.currentTimeMillis()
 
-            if (connectedIndex == -1) {
-                if (now < rescanAt) {
-                    runCatching { Thread.sleep((rescanAt - now).coerceIn(1L, RESCAN_INTERVAL_MS)) }
-                    continue
-                }
-                rescanAt = now + RESCAN_INTERVAL_MS
-                connectedIndex = (0 until USER_INDEXES).firstOrNull {
-                    runCatching { xinput.XInputGetState(it, state) }.getOrDefault(1) == 0
-                } ?: -1
-                if (connectedIndex == -1) continue
-                input.reset()
-                ControllerManager.updateConnectedCount(1)
-                log.i { "controller connected (xinput $connectedIndex)" }
+            if (lastForegroundCheckAt == 0L || now - lastForegroundCheckAt >= FOREGROUND_CHECK_INTERVAL_MS) {
+                lastForegroundCheckAt = now
+                appInForeground = isAppInForeground()
             }
 
-            val rc = runCatching { xinput.XInputGetState(connectedIndex, state) }
-                .getOrDefault(ERROR_DEVICE_NOT_CONNECTED)
-            if (rc != 0) {
-                if (rc == ERROR_DEVICE_NOT_CONNECTED) {
-                    log.i { "controller disconnected" }
-                    input.releaseAll()
-                    analog.stop()
-                    ControllerManager.updateConnectedCount(0)
-                    connectedIndex = -1
+            // Rescan empty slots at 1 Hz (polling disconnected XInput slots
+            // is documented as expensive); connected slots poll every loop.
+            if (now >= rescanAt) {
+                rescanAt = now + RESCAN_INTERVAL_MS
+                for (slot in 0 until USER_INDEXES) {
+                    if (slot in padStates) continue
+                    val rc = runCatching { xinput.XInputGetState(slot, states[slot]) }.getOrDefault(1)
+                    if (rc == 0) {
+                        padStates[slot] = PadState()
+                        packetNumbers.remove(slot)
+                        previouslyActive[slot] = false
+                        lastActiveAt = now
+                        ControllerManager.updateConnectedCount(padStates.size)
+                        log.i { "controller connected (xinput $slot)" }
+                    }
                 }
-                sleepQuietly()
+            }
+            if (padStates.isEmpty()) {
+                runCatching { Thread.sleep((rescanAt - now).coerceIn(1L, RESCAN_INTERVAL_MS)) }
                 continue
             }
 
-            val pad = state.gamepad
-            val buttonsMask = pad.wButtons.toInt() and 0xFFFF
-            val thumbLx = pad.sThumbLX / 32768f
-            val thumbLy = pad.sThumbLY / 32768f
-            val thumbRx = pad.sThumbRX / 32768f
-            val thumbRy = pad.sThumbRY / 32768f
-            val lt = (pad.bLeftTrigger.toInt() and 0xFF) / 255f
-            val rt = (pad.bRightTrigger.toInt() and 0xFF) / 255f
+            var anyPadActive = false
+            if (!appInForeground) {
+                gate.onBackground(padStates.values, analog)
+                // Still poll connected slots so disconnects are noticed.
+                for (slot in padStates.keys.toList()) {
+                    val rc = runCatching { xinput.XInputGetState(slot, states[slot]) }
+                        .getOrDefault(ERROR_DEVICE_NOT_CONNECTED)
+                    if (rc == ERROR_DEVICE_NOT_CONNECTED) {
+                        padStates.remove(slot)?.releaseAll()
+                        packetNumbers.remove(slot)
+                        previouslyActive.remove(slot)
+                        ControllerManager.updateConnectedCount(padStates.size)
+                        log.i { "controller disconnected (xinput $slot)" }
+                    }
+                }
+                if (padStates.isEmpty()) analog.stop()
+            } else {
+                val returning = gate.onForeground(analog)
+                var ax = 0f
+                var ay = 0f
+                for (slot in padStates.keys.toList()) {
+                    val input = padStates[slot] ?: continue
+                    val state = states[slot]
+                    val rc = runCatching { xinput.XInputGetState(slot, state) }
+                        .getOrDefault(ERROR_DEVICE_NOT_CONNECTED)
+                    if (rc != 0) {
+                        if (rc == ERROR_DEVICE_NOT_CONNECTED) {
+                            input.releaseAll()
+                            padStates.remove(slot)
+                            packetNumbers.remove(slot)
+                            previouslyActive.remove(slot)
+                            ControllerManager.updateConnectedCount(padStates.size)
+                            log.i { "controller disconnected (xinput $slot)" }
+                        }
+                        continue
+                    }
+                    // Packet-number early-out per slot: unchanged + nothing
+                    // held + no foreground transition = identical poll.
+                    if (state.dwPacketNumber == packetNumbers[slot] &&
+                        previouslyActive[slot] != true &&
+                        appInForeground == lastGateForeground && !returning
+                    ) {
+                        continue
+                    }
+                    packetNumbers[slot] = state.dwPacketNumber
 
-            val directions = HashSet(directionsFromAxes(thumbLx, -thumbLy, input.activeDirections()))
-            if (buttonsMask and DPAD_UP != 0) directions += ControllerDirection.Up
-            if (buttonsMask and DPAD_DOWN != 0) directions += ControllerDirection.Down
-            if (buttonsMask and DPAD_LEFT != 0) directions += ControllerDirection.Left
-            if (buttonsMask and DPAD_RIGHT != 0) directions += ControllerDirection.Right
+                    val pad = state.gamepad
+                    val buttonsMask = pad.wButtons.toInt() and 0xFFFF
+                    val thumbLx = pad.sThumbLX / 32768f
+                    val thumbLy = pad.sThumbLY / 32768f
+                    val thumbRx = pad.sThumbRX / 32768f
+                    val thumbRy = pad.sThumbRY / 32768f
+                    val lt = (pad.bLeftTrigger.toInt() and 0xFF) / 255f
+                    val rt = (pad.bRightTrigger.toInt() and 0xFF) / 255f
 
-            val buttons = HashSet<XboxButton>()
-            if (buttonsMask and BUTTON_A != 0) buttons += XboxButton.A
-            if (buttonsMask and BUTTON_B != 0) buttons += XboxButton.B
-            if (buttonsMask and BUTTON_X != 0) buttons += XboxButton.X
-            if (buttonsMask and BUTTON_Y != 0) buttons += XboxButton.Y
-            if (buttonsMask and BUTTON_LB != 0) buttons += XboxButton.LB
-            if (buttonsMask and BUTTON_RB != 0) buttons += XboxButton.RB
-            if (buttonsMask and BUTTON_START != 0) buttons += XboxButton.Menu
-            if (buttonsMask and BUTTON_BACK != 0) buttons += XboxButton.View
-            if (buttonsMask and BUTTON_LEFT_THUMB != 0) buttons += XboxButton.LS
-            if (buttonsMask and BUTTON_RIGHT_THUMB != 0) buttons += XboxButton.RS
-            if (lt >= 0.55f) buttons += XboxButton.LT
-            if (rt >= 0.55f) buttons += XboxButton.RT
+                    val directions = HashSet(directionsFromAxes(thumbLx, -thumbLy, input.activeDirections()))
+                    if (buttonsMask and DPAD_UP != 0) directions += ControllerDirection.Up
+                    if (buttonsMask and DPAD_DOWN != 0) directions += ControllerDirection.Down
+                    if (buttonsMask and DPAD_LEFT != 0) directions += ControllerDirection.Left
+                    if (buttonsMask and DPAD_RIGHT != 0) directions += ControllerDirection.Right
 
-            // Right stick drives smooth scrolling.
-            val ax = thumbRx.takeIf { abs(it) >= ANALOG_SCROLL_DEADZONE } ?: 0f
-            val ay = thumbRy.takeIf { abs(it) >= ANALOG_SCROLL_DEADZONE } ?: 0f
+                    val buttons = HashSet<XboxButton>()
+                    if (buttonsMask and BUTTON_A != 0) buttons += XboxButton.A
+                    if (buttonsMask and BUTTON_B != 0) buttons += XboxButton.B
+                    if (buttonsMask and BUTTON_X != 0) buttons += XboxButton.X
+                    if (buttonsMask and BUTTON_Y != 0) buttons += XboxButton.Y
+                    if (buttonsMask and BUTTON_LB != 0) buttons += XboxButton.LB
+                    if (buttonsMask and BUTTON_RB != 0) buttons += XboxButton.RB
+                    if (buttonsMask and BUTTON_START != 0) buttons += XboxButton.Menu
+                    if (buttonsMask and BUTTON_BACK != 0) buttons += XboxButton.View
+                    if (buttonsMask and BUTTON_LEFT_THUMB != 0) buttons += XboxButton.LS
+                    if (buttonsMask and BUTTON_RIGHT_THUMB != 0) buttons += XboxButton.RS
+                    val held = input.activeButtons()
+                    if (triggerPressed(lt, XboxButton.LT in held)) buttons += XboxButton.LT
+                    if (triggerPressed(rt, XboxButton.RT in held)) buttons += XboxButton.RT
 
-            if (gate.allow(isAppInForeground(), input, analog, directions, buttons)) {
-                input.update(directions, buttons, now)
-                analog.update(ax, -ay, now)
+                    if (returning) input.suppressHeld(directions, buttons)
+                    input.update(directions, buttons, now)
+
+                    val padAx = thumbRx.takeIf { abs(it) >= ANALOG_SCROLL_DEADZONE } ?: 0f
+                    val padAy = thumbRy.takeIf { abs(it) >= ANALOG_SCROLL_DEADZONE } ?: 0f
+                    if (abs(padAx) > abs(ax)) ax = padAx
+                    if (abs(padAy) > abs(ay)) ay = padAy
+                    val padActive = directions.isNotEmpty() || buttons.isNotEmpty() ||
+                        padAx != 0f || padAy != 0f
+                    previouslyActive[slot] = padActive
+                    if (padActive) anyPadActive = true
+                }
+                if (padStates.isEmpty()) {
+                    analog.stop()
+                } else {
+                    analog.update(ax, -ay, now)
+                }
             }
-            Thread.sleep(POLL_INTERVAL_MS.coerceAtLeast(1L))
+            lastGateForeground = appInForeground
+            if (anyPadActive) lastActiveAt = now
+            sleepQuietly(pollIntervalMs(now, lastActiveAt, appInForeground))
         }
     }
 
@@ -757,7 +942,8 @@ internal object DesktopControllerInput {
         return null
     }
 
-    private fun runSdlLoop() {
+    private fun runSdlLoop(gen: Int) {
+        if (!awaitEnabled(gen)) return
         val sdl = loadSdl2() ?: return
         if (sdl.SDL_Init(SDL_INIT_JOYSTICK or SDL_INIT_GAMECONTROLLER) != 0) {
             log.w { "SDL_Init failed - controller disabled" }
@@ -779,9 +965,10 @@ internal object DesktopControllerInput {
         var lastScan = 0L
         var lastForegroundCheckAt = 0L
         var appInForeground = true
+        var lastActiveAt = 0L
 
         try {
-            while (running && !Thread.currentThread().isInterrupted) {
+            while (running && generation == gen && !Thread.currentThread().isInterrupted) {
                 if (gate.pauseIfDisabled(padStates.values, analog)) {
                     Thread.sleep(FOREGROUND_CHECK_INTERVAL_MS)
                     continue
@@ -820,6 +1007,7 @@ internal object DesktopControllerInput {
                         if (controllers.containsKey(key)) continue
                         val opened = runCatching { sdl.SDL_GameControllerOpen(index) }.getOrNull() ?: continue
                         controllers[key] = opened
+                        lastActiveAt = now
                         ControllerManager.updateConnectedCount(controllers.size)
                         padStates[key] = PadState()
                         val name = runCatching { sdl.SDL_GameControllerName(opened) }.getOrNull()
@@ -832,6 +1020,7 @@ internal object DesktopControllerInput {
                     appInForeground = isSdlAppInForeground(linuxProbe, windowXidCache)
                 }
 
+                var anyPadActive = false
                 if (!appInForeground) {
                     gate.onBackground(padStates.values, analog)
                 } else {
@@ -872,8 +1061,9 @@ internal object DesktopControllerInput {
                             if (pressed(SDL_CONTROLLER_BUTTON_BACK)) buttons += XboxButton.View
                             if (pressed(SDL_CONTROLLER_BUTTON_LEFTSTICK)) buttons += XboxButton.LS
                             if (pressed(SDL_CONTROLLER_BUTTON_RIGHTSTICK)) buttons += XboxButton.RS
-                            if (trigger(SDL_CONTROLLER_AXIS_TRIGGERLEFT) >= 0.55f) buttons += XboxButton.LT
-                            if (trigger(SDL_CONTROLLER_AXIS_TRIGGERRIGHT) >= 0.55f) buttons += XboxButton.RT
+                            val held = padState.activeButtons()
+                            if (triggerPressed(trigger(SDL_CONTROLLER_AXIS_TRIGGERLEFT), XboxButton.LT in held)) buttons += XboxButton.LT
+                            if (triggerPressed(trigger(SDL_CONTROLLER_AXIS_TRIGGERRIGHT), XboxButton.RT in held)) buttons += XboxButton.RT
 
                             if (returning) {
                                 padState.suppressHeld(directions, buttons)
@@ -884,6 +1074,12 @@ internal object DesktopControllerInput {
                             val padAy = axis(SDL_CONTROLLER_AXIS_RIGHTY)
                             if (abs(padAx) > abs(ax)) ax = padAx
                             if (abs(padAy) > abs(ay)) ay = padAy
+                            if (directions.isNotEmpty() || buttons.isNotEmpty() ||
+                                abs(padAx) >= ANALOG_SCROLL_DEADZONE ||
+                                abs(padAy) >= ANALOG_SCROLL_DEADZONE
+                            ) {
+                                anyPadActive = true
+                            }
                         }
 
                         analog.update(
@@ -894,8 +1090,15 @@ internal object DesktopControllerInput {
                     }
                 }
 
-                val sleepMs = if (controllers.isEmpty()) 250L else POLL_INTERVAL_MS.coerceAtLeast(1L)
-                Thread.sleep(sleepMs)
+                if (anyPadActive) lastActiveAt = now
+                // SDL has no packet-number unchanged signal, so idle polls still decode
+                // every pad; the tiered rate is what bounds that cost.
+                val sleepMs = if (controllers.isEmpty()) {
+                    250L
+                } else {
+                    pollIntervalMs(now, lastActiveAt, appInForeground)
+                }
+                Thread.sleep(sleepMs.coerceAtLeast(1L))
             }
         } finally {
             runCatching { linuxProbe?.close() }

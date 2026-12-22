@@ -1,5 +1,6 @@
 package com.nuvio.app.features.autosync
 
+import com.nuvio.app.core.concurrent.PlaybackWorkGate
 import com.nuvio.app.features.player.SubtitleSyncCue
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -29,20 +30,16 @@ import kotlin.math.max
  * Seekable MP4 sources are indexed from their `moov` sample tables ([Mp4SubtitleSampleTables]).
  */
 internal object EmbeddedSubtitleTimelineLoader {
-    private const val TOTAL_TIMEOUT_MS = 7_000L
     private const val INITIAL_PROBE_BYTES = 512 * 1024
     private const val HEADER_PROBE_BYTES = 64
     private const val METADATA_ELEMENT_PROBE_BYTES = 16 * 1024
     private const val CUES_FALLBACK_PROBE_BYTES = 128 * 1024
     private const val MAX_CUES_DIRECT_FETCH_BYTES = 2 * 1024 * 1024
     private const val MAX_MP4_DIRECT_MOOV_BYTES = 4 * 1024 * 1024
-    private const val TAIL_PROBE_BYTES = 4 * 1024 * 1024
     private const val MAX_SEEK_HEAD_BYTES = 2 * 1024 * 1024
     private const val MAX_INFO_BYTES = 512 * 1024
     private const val MAX_TRACKS_BYTES = 4 * 1024 * 1024
     private const val MAX_CUES_BYTES = 8 * 1024 * 1024
-    private const val MAX_TOTAL_DOWNLOAD_BYTES = 24L * 1024L * 1024L
-    private const val MAX_RANGE_REQUESTS = 16
     private const val MAX_SEEK_HEAD_HOPS = 4
     private const val DEFAULT_TIMESTAMP_SCALE_NS = 1_000_000L
     private const val DEFAULT_CUE_DURATION_MS = 5_000L
@@ -61,7 +58,6 @@ internal object EmbeddedSubtitleTimelineLoader {
     private const val MIN_INDEXED_SPAN_MS = 30_000L
     private const val MAX_CACHE_ENTRIES = 2
     private const val NEGATIVE_CACHE_TTL_MS = 120_000L
-    private const val MAX_MP4_MOOV_BYTES = 24 * 1024 * 1024
     private const val MAX_MP4_TOP_LEVEL_BOXES = 64
     private const val MP4_BOX_HEADER_BYTES = 16
     private const val MP4_TYPE_moov = 0x6D6F6F76
@@ -120,6 +116,14 @@ internal object EmbeddedSubtitleTimelineLoader {
         sourceHeaders: Map<String, String> = emptyMap(),
     ) {
         scope.launch {
+            // Range-reading the playing stream's index (up to 24 MB, tail
+            // probes included) must not pile onto buffering: share the
+            // AutoSync stagger slot. findTimelineRetime waits on the same
+            // clock and then joins this load, so nothing is delayed twice.
+            PlaybackWorkGate.awaitStartupStagger(
+                performanceMs = AutoSyncWorkBudget.STARTUP_DELAY_PERFORMANCE_MS,
+                normalMs = AutoSyncWorkBudget.STARTUP_DELAY_MS,
+            )
             val loaded = load(sourceUrl, sourceHeaders)
             if (loaded != null && loaded.tracks.isNotEmpty()) {
                 AutomaticSubtitleSync.warmIndexedReferences(loaded)
@@ -181,11 +185,18 @@ internal object EmbeddedSubtitleTimelineLoader {
         sourceUrl: String,
         sourceHeaders: Map<String, String>,
     ): IndexedEmbeddedTimeline? {
+        // Range-fetch budget from the shared AutoSync work budget:
+        // performance mode halves bytes/requests and quarters the tail
+        // probe so index reading cannot starve initial buffering.
+        val budget = AutoSyncWorkBudget.resolve(
+            performanceMode = PlaybackWorkGate.isPerformanceMode,
+            aggressiveMode = false,
+        )
         return try {
             val loaded = try {
-                withTimeout(TOTAL_TIMEOUT_MS) {
+                withTimeout(budget.containerTimeoutMs) {
                     withContext(Dispatchers.IO) {
-                        loadMatroskaCueIndex(sourceUrl, sourceHeaders)
+                        loadMatroskaCueIndex(sourceUrl, sourceHeaders, budget)
                     }
                 }
             } catch (_: TimeoutCancellationException) {
@@ -218,12 +229,13 @@ internal object EmbeddedSubtitleTimelineLoader {
     private suspend fun loadMatroskaCueIndex(
         sourceUrl: String,
         sourceHeaders: Map<String, String>,
+        budget: AutoSyncWorkBudget,
     ): IndexedEmbeddedTimeline? {
         val startedAtNs = autoSyncNanoTime()
         val stats = RangeStats(
-            deadlineNs = autoSyncNanoTime() + TOTAL_TIMEOUT_MS * 1_000_000L,
-            maxBytes = MAX_TOTAL_DOWNLOAD_BYTES,
-            maxRequests = MAX_RANGE_REQUESTS,
+            deadlineNs = autoSyncNanoTime() + budget.containerTimeoutMs * 1_000_000L,
+            maxBytes = budget.containerMaxBytes,
+            maxRequests = budget.containerMaxRequests,
         )
         val initial = fetchRange(
             sourceUrl = sourceUrl,
@@ -242,6 +254,7 @@ internal object EmbeddedSubtitleTimelineLoader {
                 initial = initial,
                 stats = stats,
                 startedAtNs = startedAtNs,
+                budget = budget,
             )
         }
 
@@ -379,6 +392,7 @@ internal object EmbeddedSubtitleTimelineLoader {
             subtitleTracks = subtitleTracks,
             timestampScaleNs = timestampScaleNs,
             stats = stats,
+            budget = budget,
         ) ?: return null
 
         if (subtitleTracks.all { track -> parsedCues[track.number]?.cues.orEmpty().isEmpty() }) {
@@ -458,6 +472,7 @@ internal object EmbeddedSubtitleTimelineLoader {
         initial: RangeResponse,
         stats: RangeStats,
         startedAtNs: Long,
+        budget: AutoSyncWorkBudget,
     ): IndexedEmbeddedTimeline? {
         val moovLocation = findMp4Moov(
             sourceUrl = sourceUrl,
@@ -466,7 +481,7 @@ internal object EmbeddedSubtitleTimelineLoader {
             stats = stats,
         ) ?: return null
 
-        if (moovLocation.size <= 0L || moovLocation.size > MAX_MP4_MOOV_BYTES.toLong()) {
+        if (moovLocation.size <= 0L || moovLocation.size > budget.containerMaxBytes) {
             return null
         }
         if (moovLocation.size > Int.MAX_VALUE.toLong()) {
@@ -773,10 +788,15 @@ internal object EmbeddedSubtitleTimelineLoader {
         subtitleTracks: List<MatroskaSubtitleTrack>,
         timestampScaleNs: Long,
         stats: RangeStats,
+        budget: AutoSyncWorkBudget,
     ): Map<Int, IndexedSubtitleTimeline>? {
         val fileLength = totalLength?.takeIf { it > INITIAL_PROBE_BYTES.toLong() } ?: return null
-        val start = max(INITIAL_PROBE_BYTES.toLong(), fileLength - TAIL_PROBE_BYTES)
-        val tailLength = (fileLength - start).coerceAtMost(TAIL_PROBE_BYTES.toLong()).toInt()
+        val start = max(
+            INITIAL_PROBE_BYTES.toLong(),
+            fileLength - budget.containerTailProbeBytes,
+        )
+        val tailLength = (fileLength - start)
+            .coerceAtMost(budget.containerTailProbeBytes.toLong()).toInt()
         val tail = fetchRange(
             sourceUrl = sourceUrl,
             sourceHeaders = sourceHeaders,

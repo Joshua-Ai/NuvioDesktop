@@ -22,6 +22,10 @@ internal actual object UsenetPlatform {
         throw UnsupportedOperationException("Usenet is not available on this device")
     }
 
+    actual fun onSourcesChanged() = Unit
+
+    actual fun invalidateIndexers(indexers: List<UsenetIndexer>) = Unit
+
     actual fun removeProfile(profileId: Int) = Unit
 
     actual fun clearAll() = Unit

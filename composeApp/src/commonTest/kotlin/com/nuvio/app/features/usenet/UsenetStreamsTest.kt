@@ -100,4 +100,27 @@ class UsenetStreamsTest {
         assertEquals("", sanitized.searchUserAgent)
         assertEquals("", sanitized.downloadUserAgent)
     }
+
+    @Test
+    fun performanceModeCapsTheEngineWithoutTouchingTheStoredChoice() {
+        val stored = UsenetConfiguration(
+            profile = UsenetConfiguration.PROFILE_THROUGHPUT, readAhead = 128, maxConnections = 50,
+        )
+        val effective = stored.effectiveForPerformanceMode(performanceMode = true)
+        assertEquals(UsenetConfiguration.PROFILE_LOW_MEMORY, effective.profile)
+        assertEquals(UsenetConfiguration.PERFORMANCE_MAX_READ_AHEAD, effective.readAhead)
+        assertEquals(UsenetConfiguration.PERFORMANCE_MAX_CONNECTIONS, effective.maxConnections)
+        // The stored choice is untouched, and off means exactly the stored choice.
+        assertEquals(UsenetConfiguration.PROFILE_THROUGHPUT, stored.profile)
+        assertEquals(stored, stored.effectiveForPerformanceMode(performanceMode = false))
+        // Automatic connections become the cap; automatic read-ahead stays
+        // automatic under the low-memory budget; lower explicit values stay.
+        val automatic = UsenetConfiguration().effectiveForPerformanceMode(performanceMode = true)
+        assertEquals(UsenetConfiguration.PERFORMANCE_MAX_CONNECTIONS, automatic.maxConnections)
+        assertEquals(0, automatic.readAhead)
+        val lower = UsenetConfiguration(readAhead = 4, maxConnections = 5)
+            .effectiveForPerformanceMode(performanceMode = true)
+        assertEquals(4, lower.readAhead)
+        assertEquals(5, lower.maxConnections)
+    }
 }

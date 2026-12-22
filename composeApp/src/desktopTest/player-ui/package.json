@@ -1,0 +1,1 @@
+{"description":"Playwright tests for the desktop player UI (controls.html/controls.js). Run with: npm install && npx playwright-core install chromium && npm test","devDependencies":{"playwright-core":"^1.49.0"},"name":"nuvio-player-ui-tests","private":true,"scripts":{"test":"node --test controls.test.cjs"}}

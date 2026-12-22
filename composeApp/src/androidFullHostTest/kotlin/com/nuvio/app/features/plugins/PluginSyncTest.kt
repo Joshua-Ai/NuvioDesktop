@@ -67,7 +67,10 @@ class PluginSyncTest {
     }
 
     @Test
-    fun emptyRemoteRemovesCachedPluginsWithoutUploadingAndStaysEmptyAfterReload(): Unit = runBlocking {
+    fun emptyRemotePreservesCachedPluginsWithoutUploading(): Unit = runBlocking {
+        // Empty server (new account / never synced / reset) must not wipe
+        // local repositories; migration upload requires a registered
+        // session, which this test does not have.
         seedPlugins()
         PluginRepository.initialize()
         assertEquals(1, PluginRepository.uiState.value.repositories.size)
@@ -75,17 +78,16 @@ class PluginSyncTest {
 
         PluginRepository.pullFromServer(1)
 
-        assertTrue(PluginRepository.uiState.value.repositories.isEmpty())
-        assertTrue(PluginRepository.uiState.value.scrapers.isEmpty())
+        assertEquals(listOf(manifestUrl), PluginRepository.uiState.value.repositories.map { it.manifestUrl })
+        assertEquals(listOf(manifestUrl), PluginRepository.uiState.value.scrapers.map { it.repositoryUrl })
         val stored = Json.decodeFromString<StoredPluginsState>(assertNotNull(PluginStorage.loadState(1)))
-        assertTrue(stored.repositories.isEmpty())
-        assertTrue(stored.scrapers.isEmpty())
+        assertEquals(listOf(manifestUrl), stored.repositories.map { it.manifestUrl })
         PluginRepository.clearLocalState()
         PluginRepository.initialize()
         respond("[]")
         PluginRepository.pullFromServer(1)
 
-        assertTrue(PluginRepository.uiState.value.repositories.isEmpty())
+        assertEquals(listOf(manifestUrl), PluginRepository.uiState.value.repositories.map { it.manifestUrl })
         assertPullsOnly("plugins", count = 2)
     }
 
@@ -136,21 +138,20 @@ class PluginSyncTest {
     }
 
     @Test
-    fun explicitRemovalStillUploadsTheUpdatedPlugins(): Unit = runBlocking {
+    fun explicitRemovalDoesNotUploadWithoutRegisteredSession(): Unit = runBlocking {
+        // Push is auth-gated like addons (anonymous/loading sessions never
+        // upload); local removal still applies immediately.
         seedPlugins()
-        respond("{}")
+        PluginRepository.initialize()
 
         PluginRepository.removeRepository(manifestUrl)
 
-        val request = assertNotNull(server.takeRequest(5, TimeUnit.SECONDS))
-        assertEquals("POST", request.method)
-        assertEquals("/rest/v1/rpc/sync_push_plugins", request.requestUrl?.encodedPath)
-        assertTrue(request.body.readUtf8().contains("\"p_plugins\":[]"))
+        assertNull(server.takeRequest(750, TimeUnit.MILLISECONDS))
         assertTrue(PluginRepository.uiState.value.repositories.isEmpty())
     }
 
     @Test
-    fun emptyRemoteRemovesCachedAddonsWithoutUploadingAndStaysEmptyAfterReload(): Unit = runBlocking {
+    fun emptyRemotePreservesCachedAddonsWithoutUploading(): Unit = runBlocking {
         AddonStorage.saveInstalledAddonUrls(1, listOf(manifestUrl))
         AddonStorage.saveAddonEnabledStates(1, mapOf(manifestUrl to false))
         AddonRepository.initialize()
@@ -159,15 +160,14 @@ class PluginSyncTest {
 
         AddonRepository.pullFromServer(1)
 
-        assertTrue(AddonRepository.uiState.value.addons.isEmpty())
-        assertTrue(AddonStorage.loadInstalledAddonUrls(1).isEmpty())
-        assertTrue(AddonStorage.loadAddonEnabledStates(1).isEmpty())
+        assertEquals(listOf(manifestUrl), AddonRepository.uiState.value.addons.map { it.manifestUrl })
+        assertEquals(listOf(manifestUrl), AddonStorage.loadInstalledAddonUrls(1))
         AddonRepository.clearLocalState()
         AddonRepository.initialize()
         respond("[]")
         AddonRepository.pullFromServer(1)
 
-        assertTrue(AddonRepository.uiState.value.addons.isEmpty())
+        assertEquals(listOf(manifestUrl), AddonRepository.uiState.value.addons.map { it.manifestUrl })
         assertPullsOnly("addons", count = 2)
     }
 

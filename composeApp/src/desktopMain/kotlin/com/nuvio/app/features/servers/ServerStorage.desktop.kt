@@ -3,7 +3,7 @@ package com.nuvio.app.features.servers
 import com.nuvio.app.core.storage.DesktopStorage
 
 internal actual object ServerStorage {
-    private val store = DesktopStorage.store("server_credentials")
+    private val store = DesktopStorage.secureStore("server_credentials")
     private const val indexKey = "__keys"
 
     actual fun read(key: String): String? = store.getString(key)

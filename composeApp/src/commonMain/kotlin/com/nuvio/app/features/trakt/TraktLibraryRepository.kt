@@ -4,6 +4,7 @@ import co.touchlab.kermit.Logger
 import com.nuvio.app.features.addons.RawHttpResponse
 import com.nuvio.app.features.addons.httpRequestRaw
 import com.nuvio.app.features.library.LibraryItem
+import com.nuvio.app.features.profiles.ProfileRepository
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -14,6 +15,8 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
@@ -69,6 +72,32 @@ object TraktLibraryRepository {
     private var lastRefreshAtMs: Long = 0L
     private var lastListTabsRefreshAtMs: Long = 0L
 
+    // Bumped whenever the active profile's library is reset, so a refresh that
+    // started under the previous profile/account cannot publish or persist its
+    // snapshot over the new one (storage keys are active-profile scoped).
+    @Volatile
+    private var profileGeneration = 0L
+
+    init {
+        // Refresh when the sync engine sees watchlist/list activity change on
+        // the server, instead of waiting for the next TTL-bound refresh.
+        scope.launch {
+            var lastMarker: Pair<Int, String>? = null
+            TraktSyncRepository.state
+                .map { state -> state.snapshot.activities?.let { "${it.watchlistUpdatedAt}|${it.listsUpdatedAt}" } }
+                .distinctUntilChanged()
+                .collect { marker ->
+                    if (marker == null) return@collect
+                    val profileId = ProfileRepository.activeProfileId
+                    val previous = lastMarker
+                    lastMarker = profileId to marker
+                    if (previous != null && previous.first == profileId && previous.second != marker) {
+                        refresh(force = true)
+                    }
+                }
+        }
+    }
+
     fun ensureLoaded() {
         if (hasLoaded) return
         hasLoaded = true
@@ -88,6 +117,7 @@ object TraktLibraryRepository {
     }
 
     fun onProfileChanged() {
+        profileGeneration += 1L
         hasLoaded = false
         lastRefreshAtMs = 0L
         lastListTabsRefreshAtMs = 0L
@@ -96,7 +126,18 @@ object TraktLibraryRepository {
     }
 
     fun clearLocalState() {
+        profileGeneration += 1L
         hasLoaded = false
+        lastRefreshAtMs = 0L
+        lastListTabsRefreshAtMs = 0L
+        _uiState.value = TraktLibraryUiState()
+        TraktLibraryStorage.savePayload("")
+    }
+
+    /** Account disconnect/reconnect for the active profile: drop its cached library. */
+    fun clearCurrentProfile() {
+        profileGeneration += 1L
+        hasLoaded = true
         lastRefreshAtMs = 0L
         lastListTabsRefreshAtMs = 0L
         _uiState.value = TraktLibraryUiState()
@@ -152,6 +193,7 @@ object TraktLibraryRepository {
 
     private suspend fun refreshOnce(force: Boolean) {
         refreshMutex.withLock {
+            val generation = profileGeneration
             val now = TraktPlatformClock.nowEpochMs()
             val current = _uiState.value
             val cacheWindowMs = if (force) FORCE_REFRESH_DEDUP_MS else SNAPSHOT_CACHE_TTL_MS
@@ -175,6 +217,7 @@ object TraktLibraryRepository {
 
             val result = runCatching {
                 fetchSnapshot(headers) { partialState ->
+                    if (generation != profileGeneration) return@fetchSnapshot
                     _uiState.value = partialState.copy(
                         isLoading = true,
                         hasLoaded = true,
@@ -182,6 +225,7 @@ object TraktLibraryRepository {
                     )
                 }
             }
+            if (generation != profileGeneration) return
             result.exceptionOrNull()?.let { error ->
                 if (error is CancellationException) throw error
                 log.w(error) { "Failed to refresh Trakt library" }

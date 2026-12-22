@@ -76,18 +76,21 @@ internal object VersionUtils {
         return remoteVersion > localVersion
     }
 
-    // Desktop historically compares numeric version components and falls back to
-    // treating a changed, non-empty release label as a new release.
+    // Desktop channel comparison. Tags are semver-shaped, so use the semver
+    // comparator whenever both sides parse (this also orders prereleases:
+    // 0.1.44 > 0.1.44-beta). The legacy numeric fallback only ever reports
+    // "newer" for a strictly greater numeric version: a changed non-numeric
+    // label alone must never offer an "update", or a relabelled/older
+    // release could roll the user back to a vulnerable build.
     fun isRemoteNewerLegacy(remote: String?, local: String?): Boolean {
-        val remoteParts = parseLegacyVersionParts(remote)
-        val localParts = parseLegacyVersionParts(local)
-
-        if (remoteParts == null || localParts == null) {
-            val remoteValue = normalize(remote)
-            val localValue = normalize(local)
-            return remoteValue.isNotBlank() && localValue.isNotBlank() && remoteValue != localValue
+        val remoteVersion = parse(remote)
+        val localVersion = parse(local)
+        if (remoteVersion != null && localVersion != null) {
+            return remoteVersion > localVersion
         }
 
+        val remoteParts = parseLegacyVersionParts(remote) ?: return false
+        val localParts = parseLegacyVersionParts(local) ?: return false
         val maxSize = maxOf(remoteParts.size, localParts.size)
         for (index in 0 until maxSize) {
             val remoteValue = remoteParts.getOrElse(index) { 0 }

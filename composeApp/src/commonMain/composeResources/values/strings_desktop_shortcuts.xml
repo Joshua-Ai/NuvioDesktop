@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Desktop keyboard-shortcut help (DesktopShortcutHelp.kt). Rows whose
+         label already exists elsewhere (Back, Volume, Subtitles, Episodes,
+         Sources, Playback speed, Close, Player) reuse those keys instead of
+         duplicating them here. The native player overlay (controls.html)
+         still carries the English rows; DesktopShortcutTest asserts the
+         English defaults below stay in sync with it. -->
+    <string name="desktop_shortcut_help_title">Keyboard shortcuts</string>
+    <string name="desktop_shortcut_section_anywhere">Anywhere</string>
+    <string name="desktop_shortcut_section_browsing">Browsing</string>
+    <string name="desktop_shortcut_action_help">Keyboard shortcuts (this help)</string>
+    <string name="desktop_shortcut_action_back_close">Back / close panel</string>
+    <string name="desktop_shortcut_action_fullscreen">Toggle fullscreen</string>
+    <string name="desktop_shortcut_action_fullscreen_macos">Toggle fullscreen (macOS chord, works on every OS)</string>
+    <string name="desktop_shortcut_action_move_focus">Move focus</string>
+    <string name="desktop_shortcut_action_open_focused">Open / activate focused item</string>
+    <string name="desktop_shortcut_action_search">Search (Cmd on macOS)</string>
+    <string name="desktop_shortcut_action_toggle_navigation">Toggle navigation (Cmd on macOS)</string>
+    <string name="desktop_shortcut_action_next_previous_tab">Next / previous tab</string>
+    <string name="desktop_shortcut_action_options_focused">Options for focused item</string>
+    <string name="desktop_shortcut_action_play_pause">Play / pause (hold Space in the overlay for speed boost)</string>
+    <string name="desktop_shortcut_action_skip_intro_or_play_pause">Skip intro/recap when the prompt is shown, otherwise play / pause</string>
+    <string name="desktop_shortcut_action_seek_skip">Seek by the configured skip seconds</string>
+    <string name="desktop_shortcut_action_fine_seek">Fine seek 1 second</string>
+    <string name="desktop_shortcut_action_mute">Mute / unmute</string>
+    <string name="desktop_shortcut_action_mini_player">Mini-player (picture-in-picture)</string>
+    <string name="desktop_shortcut_action_audio_tracks">Audio tracks</string>
+    <string name="desktop_shortcut_action_next_audio_track">Next audio track</string>
+    <string name="desktop_shortcut_action_toggle_subtitles">Show / hide subtitles</string>
+    <string name="desktop_shortcut_action_subtitle_delay">Subtitle delay earlier / later (100 ms)</string>
+    <string name="desktop_shortcut_action_subtitle_opacity_toggle">Subtitle opacity dim / restore</string>
+    <string name="desktop_shortcut_action_subtitle_opacity_down">Subtitle opacity down 10%</string>
+    <string name="desktop_shortcut_action_live_channels">Live channels (sources outside Live TV)</string>
+    <string name="desktop_shortcut_action_quality">Quality (live channels on Live TV)</string>
+    <string name="desktop_shortcut_action_next_previous_channel">Next / previous live channel</string>
+    <string name="desktop_shortcut_action_next_episode">Next episode</string>
+    <string name="desktop_shortcut_action_speed_step">Speed down / up</string>
+    <string name="desktop_shortcut_action_speed_reset">Reset speed to 1x</string>
+</resources>

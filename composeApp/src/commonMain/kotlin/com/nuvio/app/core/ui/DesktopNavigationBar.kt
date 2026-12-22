@@ -28,6 +28,9 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.nuvio.app.core.ui.background.appGlassBackdrop
+import com.nuvio.app.core.ui.background.isGlassUiActive
+import com.nuvio.app.core.ui.background.rememberLiveBlurEnabled
 import com.nuvio.app.core.ui.jelly.JellyNavigationBar
 import com.nuvio.app.features.settings.NavBarStyle
 import dev.chrisbanes.haze.HazeState
@@ -55,6 +58,7 @@ internal fun DesktopNavigationBar(
     profileSwitcherOpen: Boolean = false,
     windowWidth: Dp? = null,
     glowEnabled: Boolean = true,
+    defaultIconColorOverride: Color? = null,
 ) {
     if (items.isEmpty()) return
     val interactionSource = remember { MutableInteractionSource() }
@@ -72,8 +76,19 @@ internal fun DesktopNavigationBar(
         animationSpec = tween(320, easing = FastOutSlowInEasing),
         label = "desktop_nav_labels",
     )
+    // Never stack live Haze on the static glass slice (double blur), and
+    // never run live blur in performance mode: the slice / a higher-alpha
+    // translucent fill + sheen keeps the frosted look at fill cost.
+    val liveBlurEnabled = rememberLiveBlurEnabled()
+    val glassActive = isGlassUiActive()
+    val useLiveBlur = isFrosted && liveBlurEnabled && !glassActive
     val surfaceColorState = animateColorAsState(
-        targetValue = if (isFrosted) Color(0xFF1C1C1E).copy(alpha = 0.30f) else Color(0xFF0F0F11).copy(alpha = 0.20f),
+        targetValue = when {
+            !isFrosted -> Color(0xFF0F0F11).copy(alpha = 0.20f)
+            useLiveBlur -> Color(0xFF1C1C1E).copy(alpha = 0.30f)
+            glassActive -> Color(0xFF1C1C1E).copy(alpha = 0.45f)
+            else -> Color(0xFF1C1C1E).copy(alpha = 0.62f)
+        },
         animationSpec = tween(320, easing = FastOutSlowInEasing),
         label = "desktop_nav_surface",
     )
@@ -104,23 +119,22 @@ internal fun DesktopNavigationBar(
             glowStrength = glowStrength,
             horizontalLabels = true,
             iconSize = iconSize,
-            modifier = Modifier.width(trackWidth).height(iconSize + 20.dp).hoverable(interactionSource),
+            modifier = Modifier.width(trackWidth).height(maxOf(iconSize + 20.dp, 48.dp)).hoverable(interactionSource),
+            // Identity-based ids: index-based mapping mislabelled Live TV
+            // as top_nav_settings when inserted before Settings
+            // (navigation-final2 C2). Index fallback only for preview items.
             focusIdForIndex = { index ->
-                "top_nav_" + when (index) {
-                    0 -> "home"
-                    1 -> "search"
-                    2 -> "library"
-                    3 -> "settings"
-                    else -> "item_$index"
-                }
+                items.getOrNull(index)?.focusId ?: "top_nav_item_$index"
             },
+            defaultIconColorOverride = defaultIconColorOverride,
         ) {
             Box(
                 modifier = Modifier
                     .matchParentSize()
                     .clip(DesktopNavPillShape)
+                    .appGlassBackdrop(DesktopNavPillShape)
                     .then(
-                        if (isFrosted && hazeState != null) {
+                        if (useLiveBlur && hazeState != null) {
                             Modifier.hazeEffect(state = hazeState) { blurRadius = 14.dp }
                         } else {
                             Modifier

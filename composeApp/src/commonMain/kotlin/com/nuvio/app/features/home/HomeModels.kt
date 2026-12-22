@@ -1,9 +1,11 @@
 package com.nuvio.app.features.home
 
+import androidx.compose.runtime.Immutable
 import com.nuvio.app.features.addons.ManagedAddon
 import com.nuvio.app.features.catalog.CatalogTarget
 import com.nuvio.app.features.details.MetaExternalRating
 
+@Immutable
 data class MetaPreview(
     val id: String,
     val type: String,
@@ -37,6 +39,7 @@ enum class PosterShape {
     Landscape,
 }
 
+@Immutable
 data class HomeCatalogSection(
     val key: String,
     val title: String,
@@ -51,11 +54,14 @@ data class HomeCatalogSection(
 fun HomeCatalogSection.canOpenCatalog(previewLimit: Int): Boolean =
     availableItemCount > previewLimit || hasMore
 
+@Immutable
 data class HomeUiState(
     val isLoading: Boolean = false,
     val heroItems: List<MetaPreview> = emptyList(),
     val sections: List<HomeCatalogSection> = emptyList(),
     val errorMessage: String? = null,
+    /** Catalogs that failed in the last load, even when other rows loaded. */
+    val failedCatalogCount: Int = 0,
 )
 
 internal fun shouldShowInitialHomeLoading(
@@ -78,3 +84,14 @@ internal data class CatalogRequest(
     val type: String,
     val supportsPagination: Boolean,
 )
+
+/**
+ * Non-blocking partial-failure banner: some catalogs failed but home
+ * still has content (rows, hero, CW or collections). Without it failed
+ * rows were simply absent with no error or retry (home-final2 C5).
+ * Total failure keeps the full empty-state card instead.
+ */
+internal fun shouldShowHomePartialFailureBanner(
+    failedCatalogCount: Int,
+    isLoading: Boolean,
+): Boolean = failedCatalogCount > 0 && !isLoading

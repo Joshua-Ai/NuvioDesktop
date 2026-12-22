@@ -11,4 +11,8 @@ internal actual object LibraryStorage {
     actual fun savePayload(profileId: Int, payload: String) {
         store.putString("library_$profileId", payload)
     }
+
+    actual fun removePayload(profileId: Int) {
+        store.remove("library_$profileId")
+    }
 }

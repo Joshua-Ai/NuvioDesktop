@@ -7,6 +7,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 import kotlin.test.Test
 
 class EpisodeShuffleTest {
@@ -155,6 +156,18 @@ class EpisodeShuffleTest {
         val remaining = (1..7).map { select(visit = it.toLong())!!.id }
         assertFalse(first!!.id in remaining)
         assertEquals(7, remaining.toSet().size)
+    }
+
+    @Test
+    fun `shuffle gate ignores shows with only upcoming episodes`() {
+        val upcoming = listOf(
+            MetaVideo(
+                id = "show:1:1", title = "Premiere", released = "2999-01-01",
+                season = 1, episode = 1,
+            ),
+        )
+        assertFalse(hasShuffleableEpisodes(upcoming, todayIsoDate = "2026-12-21"))
+        assertTrue(hasShuffleableEpisodes(episodes, todayIsoDate = "2026-12-21"))
     }
 
     private fun select(

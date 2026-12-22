@@ -103,13 +103,19 @@ private fun endTorrentBackgroundTask() {
 
 @OptIn(ExperimentalForeignApi::class)
 internal actual object DownloadsPlatformDownloader {
+    // Transfers write to a .part file and resume with a Range request.
+    actual val restartKeepsProgress: Boolean = true
+
     actual fun start(
         request: DownloadPlatformRequest,
         onProgress: (downloadedBytes: Long, totalBytes: Long?) -> Unit,
         onSuccess: (localFileUri: String, totalBytes: Long?) -> Unit,
         onFailure: (message: String) -> Unit,
         onPaused: () -> Unit,
+        onQueued: () -> Unit,
     ): DownloadsTaskHandle {
+        // Queuing is handled by DownloadsRepository's queue policy; a started
+        // transfer never reports itself queued, so onQueued is unused.
         val job = SupervisorJob()
         val scope = CoroutineScope(job + Dispatchers.Default)
         val handle = IosDownloadsTaskHandle(job)
@@ -161,6 +167,10 @@ internal actual object DownloadsPlatformDownloader {
         } else {
             item
         }
+
+    actual fun pauseRestoredItem(item: DownloadItem) = Unit
+
+    actual fun clearUnfinishedTransfers() = Unit
 
     actual fun removeFile(localFileUri: String?): Boolean {
         if (localFileUri.isNullOrBlank()) return false

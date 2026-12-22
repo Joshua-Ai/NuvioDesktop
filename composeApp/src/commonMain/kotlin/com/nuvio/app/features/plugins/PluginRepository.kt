@@ -13,6 +13,9 @@ expect object PluginRepository {
 
     fun clearLocalState()
 
+    /** Erases [profileId]'s stored plugin state/code (profile deletion), active or not. */
+    fun removeProfile(profileId: Int)
+
     suspend fun pullFromServer(profileId: Int)
 
     suspend fun addRepository(rawUrl: String): AddPluginRepositoryResult

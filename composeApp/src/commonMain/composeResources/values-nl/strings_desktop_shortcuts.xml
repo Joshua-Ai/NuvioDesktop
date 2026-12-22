@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="desktop_shortcut_help_title">Sneltoetsen</string>
+    <string name="desktop_shortcut_section_anywhere">Overal</string>
+    <string name="desktop_shortcut_section_browsing">Bladeren</string>
+    <string name="desktop_shortcut_action_help">Sneltoetsen (deze hulp)</string>
+    <string name="desktop_shortcut_action_back_close">Terug / paneel sluiten</string>
+    <string name="desktop_shortcut_action_fullscreen">Volledig scherm in-/uitschakelen</string>
+    <string name="desktop_shortcut_action_fullscreen_macos">Volledig scherm in-/uitschakelen (macOS-combinatie, werkt op elk besturingssysteem)</string>
+    <string name="desktop_shortcut_action_move_focus">Focus verplaatsen</string>
+    <string name="desktop_shortcut_action_open_focused">Item met focus openen / activeren</string>
+    <string name="desktop_shortcut_action_search">Zoeken (Cmd op macOS)</string>
+    <string name="desktop_shortcut_action_toggle_navigation">Navigatie in-/uitschakelen (Cmd op macOS)</string>
+    <string name="desktop_shortcut_action_next_previous_tab">Volgend / vorig tabblad</string>
+    <string name="desktop_shortcut_action_options_focused">Opties voor item met focus</string>
+    <string name="desktop_shortcut_action_play_pause">Afspelen / pauzeren (houd Spatie in de overlay ingedrukt voor snelheidsboost)</string>
+    <string name="desktop_shortcut_action_skip_intro_or_play_pause">Intro/samenvatting overslaan als de melding wordt getoond, anders afspelen / pauzeren</string>
+    <string name="desktop_shortcut_action_seek_skip">Spring met de ingestelde overslaan-seconden</string>
+    <string name="desktop_shortcut_action_fine_seek">Fijne sprong van 1 seconde</string>
+    <string name="desktop_shortcut_action_mute">Dempen / geluid aan</string>
+    <string name="desktop_shortcut_action_mini_player">Mini-speler (picture-in-picture)</string>
+    <string name="desktop_shortcut_action_audio_tracks">Audiotracks</string>
+    <string name="desktop_shortcut_action_next_audio_track">Volgende audiotrack</string>
+    <string name="desktop_shortcut_action_toggle_subtitles">Ondertitels tonen / verbergen</string>
+    <string name="desktop_shortcut_action_subtitle_delay">Ondertitelvertraging eerder / later (100 ms)</string>
+    <string name="desktop_shortcut_action_subtitle_opacity_toggle">Ondertiteldekking dimmen / herstellen</string>
+    <string name="desktop_shortcut_action_subtitle_opacity_down">Ondertiteldekking 10% verlagen</string>
+    <string name="desktop_shortcut_action_live_channels">Livekanalen (bronnen buiten Live TV)</string>
+    <string name="desktop_shortcut_action_quality">Kwaliteit (livekanalen op Live TV)</string>
+    <string name="desktop_shortcut_action_next_previous_channel">Volgend / vorig livekanaal</string>
+    <string name="desktop_shortcut_action_next_episode">Volgende aflevering</string>
+    <string name="desktop_shortcut_action_speed_step">Snelheid omlaag / omhoog</string>
+    <string name="desktop_shortcut_action_speed_reset">Snelheid resetten naar 1x</string>
+</resources>

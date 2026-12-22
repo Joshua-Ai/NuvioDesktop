@@ -21,6 +21,7 @@ import io.github.alexzhirkevich.compottie.LottieCompositionSpec
 import io.github.alexzhirkevich.compottie.rememberLottieComposition
 import io.github.alexzhirkevich.compottie.rememberLottiePainter
 import com.nuvio.app.features.settings.AppIconOption
+import com.nuvio.app.features.settings.PerformanceSettingsRepository
 import kotlinx.coroutines.flow.first
 import nuvio.composeapp.generated.resources.Res
 import nuvio.composeapp.generated.resources.app_brand_name
@@ -59,7 +60,11 @@ internal fun LaunchAnimation(onFinished: () -> Unit) {
             val visibleState = if (isDesktop) Lifecycle.State.STARTED else Lifecycle.State.RESUMED
             lifecycle.currentStateFlow.first { it.isAtLeast(visibleState) }
             withFrameNanos { }
-            progress.animateTo(1f, tween(animation.duration.inWholeMilliseconds.toInt(), easing = LinearEasing))
+            // Perf mode (Surface Go 2): don't hold first paint hostage to the
+            // full ~1.2 s intro; a short version keeps the brand beat.
+            val durationMs = animation.duration.inWholeMilliseconds.toInt()
+                .let { if (PerformanceSettingsRepository.isEnabled) it.coerceAtMost(400) else it }
+            progress.animateTo(1f, tween(durationMs, easing = LinearEasing))
         }
         currentOnFinished()
     }

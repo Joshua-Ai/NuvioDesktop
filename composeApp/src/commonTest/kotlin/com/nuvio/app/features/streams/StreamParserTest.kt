@@ -319,4 +319,48 @@ class StreamParserTest {
         assertEquals(null, stream.youTubeIdToResolve)
         assertEquals("https://example.com/video.mp4", stream.playableDirectUrl)
     }
+
+    @Test
+    fun `one malformed stream does not kill the whole addon result`() {
+        val streams = StreamParser.parse(
+            payload = """{"streams":[
+                {"url":"https://example.com/a.mp4","name":{"nested":true},"sources":[{}]},
+                {"url":"https://example.com/b.mp4","name":"1080p"},
+                {"url":["not","a","string"]}
+            ]}""",
+            addonName = "Addon",
+            addonId = "addon.id",
+        )
+
+        assertEquals(2, streams.size)
+        assertEquals("1080p", streams[1].name)
+    }
+
+    @Test
+    fun `display text is capped but urls are not`() {
+        val longName = "x".repeat(2_000)
+        val longUrl = "https://example.com/" + "y".repeat(2_000)
+        val stream = StreamParser.parse(
+            payload = "{\"streams\":[{\"url\":\"$longUrl\",\"name\":\"$longName\"}]}",
+            addonName = "Addon",
+            addonId = "addon.id",
+        ).single()
+
+        assertEquals(512, stream.name!!.length)
+        assertEquals(longUrl, stream.url)
+    }
+
+    @Test
+    fun `non-object root and non-string url do not produce streams`() {
+        assertTrue(
+            StreamParser.parse(payload = "[1,2]", addonName = "Addon", addonId = "addon.id").isEmpty(),
+        )
+        assertTrue(
+            StreamParser.parse(
+                payload = "{\"streams\":[{\"url\":123,\"name\":\"1080p\"}]}",
+                addonName = "Addon",
+                addonId = "addon.id",
+            ).isEmpty(),
+        )
+    }
 }

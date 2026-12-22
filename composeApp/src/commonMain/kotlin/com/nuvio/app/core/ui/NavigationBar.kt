@@ -49,6 +49,9 @@ import org.jetbrains.compose.resources.painterResource
  * Tracks scroll direction and exposes a label visibility fraction (1 = fully visible, 0 = hidden).
  */
 import com.nuvio.app.AppScreenTab
+import com.nuvio.app.core.ui.background.appGlassBackdrop
+import com.nuvio.app.core.ui.background.isGlassUiActive
+import com.nuvio.app.core.ui.background.rememberLiveBlurEnabled
 import com.nuvio.app.features.settings.NavBarStyle
 
 @Stable
@@ -171,21 +174,36 @@ fun NuvioNavigationBar(
             .padding(contentPadding),
         contentAlignment = Alignment.BottomCenter,
     ) {
-        // The floating pill
+        // The floating pill. Performance mode (or static glass already
+        // providing the frost) skips the live Haze pass; a higher-alpha
+        // fill over the static slice keeps the same look.
+        val liveBlurEnabled = rememberLiveBlurEnabled()
+        val glassActive = isGlassUiActive()
+        val liveHazeState = hazeState?.takeIf { liveBlurEnabled && !glassActive }
+        val pillShape = RoundedCornerShape(NuvioTokens.Radius.full)
         val pillModifier = Modifier
             .padding(horizontal = horizontalPadding)
             .fillMaxWidth()
-            .clip(RoundedCornerShape(NuvioTokens.Radius.full))
+            .clip(pillShape)
+            .appGlassBackdrop(pillShape)
             .then(
-                if (hazeState != null) {
-                    Modifier.hazeEffect(state = hazeState) {
+                if (liveHazeState != null) {
+                    Modifier.hazeEffect(state = liveHazeState) {
                         blurRadius = 24.dp
                     }
                 } else {
                     Modifier
                 },
             )
-            .background(Color(0xFF1C1C1E).copy(alpha = if (hazeState != null) 0.55f else 0.82f))
+            .background(
+                Color(0xFF1C1C1E).copy(
+                    alpha = when {
+                        liveHazeState != null -> 0.55f
+                        glassActive -> 0.45f
+                        else -> 0.82f
+                    },
+                ),
+            )
 
         Box(modifier = pillModifier) {
             Row(

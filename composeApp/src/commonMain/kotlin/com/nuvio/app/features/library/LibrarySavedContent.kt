@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyItemScope
@@ -26,7 +27,10 @@ import com.nuvio.app.core.ui.NuvioDropdownChip
 import com.nuvio.app.core.ui.NuvioDropdownOption
 import com.nuvio.app.core.ui.nuvioDesktopDragScroll
 import com.nuvio.app.features.home.MetaPreview
+import com.nuvio.app.features.settings.PerformanceSettingsRepository
+import com.nuvio.app.features.home.components.HomePosterCard
 import com.nuvio.app.features.home.components.PosterGridRow
+import com.nuvio.app.features.watching.application.WatchingState
 import com.nuvio.app.features.home.components.PosterGridSkeletonRow
 import nuvio.composeapp.generated.resources.Res
 import nuvio.composeapp.generated.resources.library_filter_all_types
@@ -79,7 +83,10 @@ internal fun LibrarySavedControls(
                 .horizontalScroll(filterRowScrollState),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            if (layoutMode == LibraryLayoutMode.VERTICAL && sourceMode.isRemoteTrackingSource) {
+            // Local vertical also has All + status sections; the picker must
+            // be reachable there too (a persisted section key otherwise
+            // filters the grid with no UI to reset it).
+            if (layoutMode == LibraryLayoutMode.VERTICAL) {
                 val selectedSection = verticalProjection.availableSections
                     .firstOrNull { section -> section.type == verticalProjection.selectedSectionKey }
                 NuvioDropdownChip(
@@ -192,6 +199,8 @@ internal fun LazyListScope.libraryVerticalContent(
     posterPattern: String,
     onPosterClick: ((LibraryItem) -> Unit)?,
     onPosterLongClick: ((LibraryItem, LibrarySection) -> Unit)?,
+    activeDownloadItemFor: ((LibraryItem) -> ActiveDownloadCard?)? = null,
+    onActiveDownloadTogglePause: ((ActiveDownloadCard) -> Unit)? = null,
 ) {
     items(
         items = projection.entries.chunked(columns),
@@ -207,7 +216,12 @@ internal fun LazyListScope.libraryVerticalContent(
                 }
             }
         }
+        // Not remembered: whether a row has an active download changes as downloads progress,
+        // while the row's entries stay the same. The lookup is a prebuilt map read (see
+        // LibraryScreen), so this adds no per-item network or scanning work.
+        val activeDownloads = rowEntries.map { activeDownloadItemFor?.invoke(it.item) }
         CompositionLocalProvider(LocalLibraryMembershipLookup provides LibraryMembershipLookup.NONE) {
+          if (activeDownloads.none { it != null }) {
             PosterGridRow(
                 items = resolvedItems,
                 columns = columns,
@@ -224,6 +238,50 @@ internal fun LazyListScope.libraryVerticalContent(
                     }
                 },
             )
+          } else {
+            // Desktop's PosterGridRow has no cell override (Enhanced's does), so a row with an
+            // active download is laid out here with the same spacing/weights.
+            Row(
+                modifier = libraryContentTransitionModifier()
+                    .padding(horizontal = 16.dp)
+                    .fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                rowEntries.forEachIndexed { index, entry ->
+                    val activeDownload = activeDownloads[index]
+                    if (activeDownload != null) {
+                        ActiveDownloadPosterCard(
+                            item = activeDownload,
+                            posterPattern = posterPattern,
+                            onClick = { onPosterClick?.invoke(entry.item) },
+                            onTogglePause = onActiveDownloadTogglePause?.let { callback ->
+                                { callback(activeDownload) }
+                            },
+                            modifier = Modifier.weight(1f),
+                            fillMaxWidth = true,
+                        )
+                    } else {
+                        HomePosterCard(
+                            item = resolvedItems[index],
+                            modifier = Modifier.weight(1f),
+                            isWatched = WatchingState.isPosterWatched(
+                                watchedKeys = watchedKeys,
+                                item = resolvedItems[index],
+                                fullyWatchedSeriesKeys = fullyWatchedSeriesKeys,
+                            ),
+                            isInLibrary = false,
+                            onClick = onPosterClick?.let { callback -> { callback(entry.item) } },
+                            onLongClick = onPosterLongClick?.let { callback ->
+                                { callback(entry.item, entry.section) }
+                            },
+                        )
+                    }
+                }
+                repeat(columns - rowEntries.size) {
+                    Spacer(modifier = Modifier.weight(1f))
+                }
+            }
+          }
         }
     }
 }
@@ -244,7 +302,12 @@ internal fun LazyListScope.libraryVerticalSkeletonItems(columns: Int) {
 internal fun LazyItemScope.libraryContentTransitionModifier(): Modifier =
     Modifier.animateItem(
         fadeInSpec = tween(durationMillis = 160),
-        placementSpec = tween(durationMillis = 180),
+        // Placement animation off in performance mode; fade kept.
+        placementSpec = if (PerformanceSettingsRepository.isEnabled) {
+            null
+        } else {
+            tween(durationMillis = 180)
+        },
         fadeOutSpec = tween(durationMillis = 90),
     )
 
@@ -317,7 +380,7 @@ private fun LibraryFilterRow(
 }
 
 @Composable
-private fun libraryWatchedFilterLabel(filter: LibraryWatchedFilter): String =
+internal fun libraryWatchedFilterLabel(filter: LibraryWatchedFilter): String =
     when (filter) {
         LibraryWatchedFilter.ALL -> stringResource(Res.string.library_watched_filter_all)
         LibraryWatchedFilter.WATCHED -> stringResource(Res.string.library_watched_filter_watched)

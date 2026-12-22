@@ -66,8 +66,14 @@ internal class MdbListSyncTestHarness(coroutineScope: CoroutineScope) {
     val remote = MdbListTestSyncRemote()
     val repository = MdbListSyncRepository(
         storage, http.store, http.api, activeProfile, coroutineScope, { http.now },
-        coroutineScope.coroutineContext[ContinuationInterceptor] as CoroutineDispatcher
-    ) { remote }
+        coroutineScope.coroutineContext[ContinuationInterceptor] as CoroutineDispatcher,
+        // Pin ratings off: the default reads global rating settings /
+        // on-disk storage, which would make exact remote-call assertions
+        // depend on the host environment. Ratings sync itself is covered
+        // at the engine level (MdbListUserRatingsTest).
+        ratingsEnabled = { false },
+        remote = { remote },
+    )
 
     fun seed(snapshot: MdbListSyncSnapshot = snapshot(), profileId: Int = 1) {
         storage.profiles[profileId] = Json.encodeToString(snapshot)

@@ -1,5 +1,6 @@
 package com.nuvio.app.features.autosync
 
+import com.nuvio.app.core.concurrent.PlaybackWorkGate
 import com.nuvio.app.features.player.PlayerEngineController
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -140,8 +141,10 @@ internal class AutoSyncMpvCoordinator(
             var audioTookOver = false
             try {
                 var outcome: AutoSyncAnalysisOutcome? = null
-                suspend fun search(searchScope: AutoSyncCandidateScope) =
-                    AutomaticSubtitleSync.findTimelineRetime(
+                suspend fun search(
+                    searchScope: AutoSyncCandidateScope,
+                    deadlineCapMs: Long? = null,
+                ) = AutomaticSubtitleSync.findTimelineRetime(
                         sourceKey = sourceUrl,
                         sourceHeaders = sourceHeaders,
                         selectedSubtitleUrl = url,
@@ -153,6 +156,7 @@ internal class AutoSyncMpvCoordinator(
                         } else null,
                         onAnalysisOutcome = { outcome = it },
                         allowLiveReference = false,
+                        searchDeadlineCapMs = deadlineCapMs,
                     )
                 var resolved = search(candidateScope)
                 // The restored subtitle does not fit: look for another one that does.
@@ -160,7 +164,16 @@ internal class AutoSyncMpvCoordinator(
                     resolved == null && token == operationToken &&
                     candidateScope.searchAfterSelectedFailed(outcome)
                 ) {
-                    resolved = search(AutoSyncCandidateScope.STARTUP_SEARCH)
+                    // Half deadline for the follow-up: two searches must
+                    // not each spend a full matching budget during playback.
+                    val followUpCapMs = AutoSyncWorkBudget.resolve(
+                        performanceMode = PlaybackWorkGate.isPerformanceMode,
+                        aggressiveMode = false,
+                    ).searchDeadlineMs / 2
+                    resolved = search(
+                        AutoSyncCandidateScope.STARTUP_SEARCH,
+                        deadlineCapMs = followUpCapMs,
+                    )
                 }
                 currentCoroutineContext().ensureActive()
                 if (token != operationToken) return@launch
@@ -224,7 +237,15 @@ internal class AutoSyncMpvCoordinator(
             headers = resolved.subtitleHeaders.ifEmpty { getSubtitleHeaders(subtitleUrl) },
             languageHint = languageHint,
         )
-        val retimed = withContext(autoSyncCpuDispatcher) {
+        // Retime is CPU work during playback: in performance mode it must
+        // not take the second core the matcher was already denied.
+        val retimeDispatcher = autoSyncCpuDispatcherFor(
+            AutoSyncWorkBudget.resolve(
+                performanceMode = PlaybackWorkGate.isPerformanceMode,
+                aggressiveMode = false,
+            ).cpuParallelism,
+        )
+        val retimed = withContext(retimeDispatcher) {
             AutoSyncSubtitleTextRetimer.retime(body, resolved.timeline)
         } ?: return null
         val prefix = "$LIBMPV_AUTOSYNC_FILE_PREFIX${subtitleUrl.hashCode().toHexString()}_"

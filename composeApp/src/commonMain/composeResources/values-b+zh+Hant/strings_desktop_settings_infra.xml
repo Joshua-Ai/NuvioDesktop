@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_advanced_dns_strict">嚴格的 DNS over HTTPS</string>
+    <string name="settings_advanced_dns_strict_description">如果 DNS over HTTPS 提供者無法連線，查詢將失敗，而不是退回系統 DNS。更注重隱私，但提供者停機或被封鎖時查詢會失敗。</string>
+    <string name="settings_advanced_dns_status_fallback">%1$s 無法連線 — 正在使用系統 DNS（%2$d 次退回）</string>
+    <string name="settings_advanced_dns_status_strict_failed">%1$s 無法連線 — 嚴格模式拒絕系統 DNS（%2$d 次失敗）</string>
+    <string name="settings_advanced_dns_provider_filtering">%1$s（過濾廣告/惡意軟體）</string>
+    <string name="updates_integrity_failed">下載的更新與其公布的大小或檢查碼不符，因此已被捨棄。</string>
+    <string name="updates_untrusted_url">更新下載地址不是受信任的 GitHub 地址，因此已被拒絕。</string>
+    <string name="settings_backup_import_confirm_metadata">於 %1$s 從設定檔 %2$s 匯出（應用程式版本 %3$s）。</string>
+    <string name="settings_backup_import_confirm_metadata_unknown">此檔案未說明匯出時間或來源設定檔。</string>
+    <string name="settings_backup_import_partial_sections">設定已匯入，但以下部分無法套用：%1$s</string>
+    <string name="settings_backup_undo_import">復原上次匯入</string>
+    <string name="settings_backup_undo_import_description">還原上次匯入之前的設定。快照僅保留到應用程式關閉為止</string>
+    <string name="settings_backup_import_confirm_applied_to">將套用到 %1$s。</string>
+    <string name="settings_backup_import_confirm_profile_fallback">設定檔 %1$d</string>
+    <string name="settings_backup_import_confirm_unknown_date">未知日期</string>
+    <string name="settings_backup_import_confirm_unknown">未知</string>
+</resources>

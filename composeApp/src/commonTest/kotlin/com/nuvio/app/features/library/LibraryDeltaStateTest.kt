@@ -36,6 +36,23 @@ class LibraryDeltaStateTest {
     }
 
     @Test
+    fun `push completion acks only pushed keys`() {
+        val state = loadedState(emptyList())
+        state.upsert(libraryItem("pushed"))
+        val snapshot = state.upsert(libraryItem("missing"))
+
+        val acked = assertNotNull(
+            state.markPushCompleted(
+                snapshot = snapshot,
+                pushedUpsertKeys = listOf(LibrarySyncKey("pushed", "movie")),
+                pushedDeleteKeys = emptyList(),
+            ),
+        )
+
+        assertEquals(listOf("missing"), acked.pendingUpsertKeys.map { it.contentId })
+    }
+
+    @Test
     fun `delta deletion clears a remotely managed final item`() {
         val state = loadedState(listOf(libraryItem("item")))
         val bootstrap = assertNotNull(
@@ -129,6 +146,15 @@ class LibraryDeltaStateTest {
 
         assertTrue(snapshot.items.isEmpty())
         assertEquals(listOf("item"), snapshot.pendingDeleteKeys.map { it.contentId })
+    }
+
+    @Test
+    fun `unknown future status does not wipe the stored library`() {
+        val stored = LibraryStoragePayloadCodec.decode(
+            """{"items":[{"id":"item","type":"movie","name":"Item","savedAtEpochMs":1,"status":"SOME_FUTURE_STATUS"}]}""",
+        )
+        assertEquals(listOf("item"), stored.items.map { it.id })
+        assertEquals(null, stored.items.single().status)
     }
 
     private fun loadedState(items: List<LibraryItem>): LibraryLocalState {

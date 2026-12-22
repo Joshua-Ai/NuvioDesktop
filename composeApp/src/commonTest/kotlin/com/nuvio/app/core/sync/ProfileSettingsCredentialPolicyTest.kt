@@ -40,7 +40,7 @@ class ProfileSettingsCredentialPolicyTest {
     }
 
     @Test
-    fun `legacy TMDB credentials are discarded from local and remote settings`() {
+    fun `TMDB credential is device-local and preserved over a remote blob`() {
         val remote = buildJsonObject {
             put("tmdb_enabled", JsonPrimitive(true))
             put("tmdb_api_key", JsonPrimitive("remote"))
@@ -52,7 +52,8 @@ class ProfileSettingsCredentialPolicyTest {
         val merged = preservingLocalProfileCredentials(PROFILE_TMDB_SETTINGS_FEATURE, remote, local)
         val sanitized = withoutProfileCredentials(PROFILE_TMDB_SETTINGS_FEATURE, local)
 
-        assertFalse("tmdb_api_key" in merged)
+        // Pull must not wipe the local key; export must not contain it.
+        assertEquals(JsonPrimitive("local"), merged["tmdb_api_key"])
         assertFalse("tmdb_api_key" in sanitized)
         assertEquals(JsonPrimitive(true), merged["tmdb_enabled"])
     }

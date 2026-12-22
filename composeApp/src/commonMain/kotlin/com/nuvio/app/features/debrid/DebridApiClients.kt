@@ -13,6 +13,8 @@ internal data class DebridApiResponse<T>(
     val status: Int,
     val body: T?,
     val rawBody: String,
+    /** The HTTP layer cut the body at the response cap; [body] is null, never a partial decode. */
+    val truncated: Boolean = false,
 ) {
     val isSuccessful: Boolean
         get() = status in 200..299
@@ -30,6 +32,11 @@ internal object TorboxApiClient {
     private const val BASE_URL = "https://api.torbox.app"
     // Keep each page bounded; season packs can contain large file arrays.
     private const val cloudListResponseMaxBytes = 16 * 1024 * 1024
+    // A single torrent's file array (season pack) and a 100-hash cache-check
+    // answer both outgrow the 1 MiB default cap (debrid-final2 D5); raised
+    // but still bounded, so a hostile/buggy provider cannot buffer unbounded.
+    private const val torrentResponseMaxBytes = 8 * 1024 * 1024
+    private const val cacheCheckResponseMaxBytes = 4 * 1024 * 1024
 
     suspend fun startDeviceAuthorization(
         appName: String,
@@ -86,11 +93,17 @@ internal object TorboxApiClient {
             apiKey = apiKey,
             body = body,
             contentType = "application/json",
+            maxResponseBodyBytes = cacheCheckResponseMaxBytes,
         )
     }
 
     suspend fun createTorrent(apiKey: String, magnet: String): DebridApiResponse<TorboxEnvelopeDto<TorboxCreateTorrentDataDto>> {
-        val boundary = "NuvioDebrid${magnet.hashCode().toUInt()}"
+        // Unpredictable and absent from the magnet: a crafted magnet must not
+        // be able to forge a part boundary and inject form fields.
+        var boundary = "NuvioDebrid${kotlin.random.Random.nextLong().toULong().toString(16)}"
+        while (boundary in magnet) {
+            boundary = "NuvioDebrid${kotlin.random.Random.nextLong().toULong().toString(16)}"
+        }
         val body = multipartFormBody(
             boundary = boundary,
             "magnet" to magnet,
@@ -116,6 +129,7 @@ internal object TorboxApiClient {
                 )
             }",
             apiKey = apiKey,
+            maxResponseBodyBytes = torrentResponseMaxBytes,
         )
 
     suspend fun listCloudTorrents(apiKey: String): DebridApiResponse<TorboxEnvelopeDto<List<TorboxCloudItemDto>>> =
@@ -140,6 +154,12 @@ internal object TorboxApiClient {
             )
         }
 
+    // The token= query parameter is required by TorBox's requestdl endpoints
+    // (their generated SDKs fill it in alongside the Bearer header), so it
+    // cannot simply be dropped for the header (debrid-final2 D9). The key
+    // therefore also rides in the URL: never log these URLs unredacted
+    // (in-app log redaction covers token=), and DebridApiResponse carries
+    // no URL back to callers.
     suspend fun requestDownloadLink(
         apiKey: String,
         torrentId: Int,
@@ -232,18 +252,15 @@ internal object TorboxApiClient {
             contentType?.let { "Content-Type" to it },
             "Accept" to "application/json",
         )
-        val response = httpRequestRaw(
-            method = method,
-            url = url,
-            headers = headers,
-            body = body,
-            maxResponseBodyBytes = maxResponseBodyBytes,
-        )
-        return DebridApiResponse(
-            status = response.status,
-            body = response.decodeBody<T>(),
-            rawBody = response.body,
-        )
+        return debridRequest(DebridProviders.TORBOX_ID, apiKey) {
+            httpRequestRaw(
+                method = method,
+                url = url,
+                headers = headers,
+                body = body,
+                maxResponseBodyBytes = maxResponseBodyBytes,
+            )
+        }
     }
 
     private suspend inline fun <reified T> requestWithoutAuth(
@@ -262,11 +279,7 @@ internal object TorboxApiClient {
             headers = headers,
             body = body,
         )
-        return DebridApiResponse(
-            status = response.status,
-            body = response.decodeBody<T>(),
-            rawBody = response.body,
-        )
+        return response.toDebridApiResponse()
     }
 
     private fun authHeaders(apiKey: String): Map<String, String> =
@@ -297,6 +310,8 @@ internal object RealDebridApiClient {
             method = "GET",
             url = "$BASE_URL/torrents/info/${encodePathSegment(id)}",
             apiKey = apiKey,
+            // Season-pack file arrays outgrow the 1 MiB default (D5).
+            maxResponseBodyBytes = 8 * 1024 * 1024,
         )
 
     suspend fun selectFiles(apiKey: String, id: String, files: String): DebridApiResponse<Unit> =
@@ -346,22 +361,21 @@ internal object RealDebridApiClient {
         apiKey: String,
         body: String = "",
         contentType: String? = null,
+        maxResponseBodyBytes: Int = DefaultRawHttpResponseMaxBytes,
     ): DebridApiResponse<T> {
         val headers = authHeaders(apiKey) + listOfNotNull(
             contentType?.let { "Content-Type" to it },
             "Accept" to "application/json",
         )
-        val response = httpRequestRaw(
-            method = method,
-            url = url,
-            headers = headers,
-            body = body,
-        )
-        return DebridApiResponse(
-            status = response.status,
-            body = response.decodeBody<T>(),
-            rawBody = response.body,
-        )
+        return debridRequest(DebridProviders.REAL_DEBRID_ID, apiKey) {
+            httpRequestRaw(
+                method = method,
+                url = url,
+                headers = headers,
+                body = body,
+                maxResponseBodyBytes = maxResponseBodyBytes,
+            )
+        }
     }
 
     private fun authHeaders(apiKey: String): Map<String, String> =
@@ -414,6 +428,9 @@ internal object PremiumizeApiClient {
             method = "GET",
             url = "$BASE_URL/api/item/listall",
             apiKey = apiKey,
+            // The whole account's items in one answer; the 1 MiB default
+            // truncated real libraries (debrid-final2 D5).
+            maxResponseBodyBytes = 16 * 1024 * 1024,
         )
 
     suspend fun itemDetails(
@@ -424,6 +441,7 @@ internal object PremiumizeApiClient {
             method = "GET",
             url = "$BASE_URL/api/item/details?${queryString("id" to itemId)}",
             apiKey = apiKey,
+            maxResponseBodyBytes = 4 * 1024 * 1024,
         )
 
     suspend fun directDownload(
@@ -435,6 +453,8 @@ internal object PremiumizeApiClient {
             url = "$BASE_URL/api/transfer/directdl",
             apiKey = apiKey,
             fields = listOf("src" to source),
+            // A pack's file list outgrows the 1 MiB default (D5).
+            maxResponseBodyBytes = 8 * 1024 * 1024,
         )
 
     suspend fun checkCache(
@@ -454,6 +474,7 @@ internal object PremiumizeApiClient {
             url = "$BASE_URL/api/cache/check",
             apiKey = apiKey,
             fields = normalizedItems.map { "items[]" to it },
+            maxResponseBodyBytes = 4 * 1024 * 1024,
         )
     }
 
@@ -474,6 +495,7 @@ internal object PremiumizeApiClient {
         url: String,
         apiKey: String,
         fields: List<Pair<String, String>>,
+        maxResponseBodyBytes: Int = DefaultRawHttpResponseMaxBytes,
     ): DebridApiResponse<T> =
         request(
             method = method,
@@ -481,6 +503,7 @@ internal object PremiumizeApiClient {
             apiKey = apiKey,
             body = formBody(fields),
             contentType = "application/x-www-form-urlencoded",
+            maxResponseBodyBytes = maxResponseBodyBytes,
         )
 
     private suspend inline fun <reified T> requestWithoutAuth(
@@ -499,11 +522,7 @@ internal object PremiumizeApiClient {
             headers = headers,
             body = body,
         )
-        return DebridApiResponse(
-            status = response.status,
-            body = response.decodeBody<T>(),
-            rawBody = response.body,
-        )
+        return response.toDebridApiResponse()
     }
 
     private suspend inline fun <reified T> request(
@@ -512,22 +531,21 @@ internal object PremiumizeApiClient {
         apiKey: String,
         body: String = "",
         contentType: String? = null,
+        maxResponseBodyBytes: Int = DefaultRawHttpResponseMaxBytes,
     ): DebridApiResponse<T> {
         val headers = authHeaders(apiKey) + listOfNotNull(
             contentType?.let { "Content-Type" to it },
             "Accept" to "application/json",
         )
-        val response = httpRequestRaw(
-            method = method,
-            url = url,
-            headers = headers,
-            body = body,
-        )
-        return DebridApiResponse(
-            status = response.status,
-            body = response.decodeBody<T>(),
-            rawBody = response.body,
-        )
+        return debridRequest(DebridProviders.PREMIUMIZE_ID, apiKey) {
+            httpRequestRaw(
+                method = method,
+                url = url,
+                headers = headers,
+                body = body,
+                maxResponseBodyBytes = maxResponseBodyBytes,
+            )
+        }
     }
 
     private fun formBody(fields: List<Pair<String, String>>): String =
@@ -554,12 +572,19 @@ internal suspend fun fetchTorboxCloudPages(
     fetchPage: suspend (offset: Int, limit: Int) -> DebridApiResponse<TorboxEnvelopeDto<List<TorboxCloudItemDto>>>,
 ): DebridApiResponse<TorboxEnvelopeDto<List<TorboxCloudItemDto>>> {
     val items = mutableListOf<TorboxCloudItemDto>()
+    val seenPageKeys = mutableSetOf<String>()
     var offset = 0
     var limit = 100
+    var pages = 0
     while (true) {
+        // A server ignoring offset must not loop forever accumulating pages.
+        check(pages < MAX_TORBOX_CLOUD_PAGES && items.size < MAX_TORBOX_CLOUD_ITEMS) {
+            "Torbox cloud list exceeds the paging limit."
+        }
+        pages += 1
         val response = fetchPage(offset, limit)
         // Retry only a locally truncated response, never an API or decoding error.
-        if (response.isSuccessful && response.rawBody.endsWith("\n...[truncated]")) {
+        if (response.isSuccessful && (response.truncated || isTruncatedRawBody(response.rawBody))) {
             check(limit > 1) { "Torbox cloud item exceeds the response size limit." }
             limit = (limit / 2).coerceAtLeast(1)
             continue
@@ -567,12 +592,67 @@ internal suspend fun fetchTorboxCloudPages(
         val envelope = response.body
         if (!response.isSuccessful || envelope == null || envelope.success == false) return response
         val page = envelope.data.orEmpty()
+        if (page.isNotEmpty()) {
+            val pageKey = page.joinToString(",") { item ->
+                listOf(item.id?.toString().orEmpty(), item.hash.orEmpty(), item.name.orEmpty()).joinToString(":")
+            }
+            if (!seenPageKeys.add(pageKey)) {
+                return response.copy(body = envelope.copy(data = items), rawBody = "")
+            }
+        }
         items.addAll(page)
         if (page.size < limit) {
             return response.copy(body = envelope.copy(data = items), rawBody = "")
         }
         offset += page.size
     }
+}
+
+private const val MAX_TORBOX_CLOUD_PAGES = 200
+private const val MAX_TORBOX_CLOUD_ITEMS = 20_000
+
+/**
+ * Authenticated debrid request under the provider's 429 cooldown (N2):
+ * while cooling down this returns a synthetic 429 without touching the
+ * network, and a real 429 starts the cooldown from its Retry-After.
+ * Unauthenticated device-auth polling is exempt; it already backs off.
+ */
+private suspend inline fun <reified T> debridRequest(
+    providerId: String,
+    apiKey: String,
+    block: suspend () -> RawHttpResponse,
+): DebridApiResponse<T> {
+    if (DebridRateLimit.isCoolingDown(providerId, apiKey)) {
+        return DebridApiResponse(status = DEBRID_RATE_LIMITED_STATUS, body = null, rawBody = "")
+    }
+    val response = block()
+    if (response.status == DEBRID_RATE_LIMITED_STATUS) {
+        DebridRateLimit.recordRateLimited(
+            providerId = providerId,
+            apiKey = apiKey,
+            retryAfterHeader = response.headers.entries
+                .firstOrNull { it.key.equals("Retry-After", ignoreCase = true) }?.value,
+        )
+    }
+    return response.toDebridApiResponse()
+}
+
+/** The HTTP layer's truncation marker; a body carrying it was cut at the cap. */
+internal fun isTruncatedRawBody(rawBody: String): Boolean = rawBody.endsWith("\n...[truncated]")
+
+/**
+ * A truncated 200 must never decode as a partial answer: cache checks read
+ * a null body as UNKNOWN, whereas a partial decode could read as
+ * NOT_CACHED for hashes whose entries were cut off (debrid-final2 D5).
+ */
+private inline fun <reified T> RawHttpResponse.toDebridApiResponse(): DebridApiResponse<T> {
+    val truncated = isTruncatedRawBody(body)
+    return DebridApiResponse(
+        status = status,
+        body = if (truncated) null else decodeBody<T>(),
+        rawBody = body,
+        truncated = truncated,
+    )
 }
 
 private inline fun <reified T> RawHttpResponse.decodeBody(): T? {

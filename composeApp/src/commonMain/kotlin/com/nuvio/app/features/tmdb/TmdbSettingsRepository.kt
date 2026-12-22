@@ -18,6 +18,7 @@ object TmdbSettingsRepository {
     private var language = "en"
     private var useTrailers = true
     private var useArtwork = true
+    private var preferOriginalArtwork = false
     private var useBasicInfo = true
     private var useDetails = true
     private var useCredits = true
@@ -84,6 +85,16 @@ object TmdbSettingsRepository {
         update = { useArtwork = it },
         persist = TmdbSettingsStorage::saveUseArtwork,
     )
+
+    fun setPreferOriginalArtwork(value: Boolean) {
+        ensureLoaded()
+        if (preferOriginalArtwork == value) return
+        preferOriginalArtwork = value
+        publish()
+        TmdbSettingsStorage.savePreferOriginalArtwork(value)
+        // Cached enrichments were built with the other artwork preference.
+        TmdbMetadataService.trimCaches()
+    }
 
     fun setUseBasicInfo(value: Boolean) = setBoolean(
         current = useBasicInfo,
@@ -171,6 +182,7 @@ object TmdbSettingsRepository {
         language = if (storedLanguage == null) "en" else normalizeLanguage(storedLanguage)
         useTrailers = TmdbSettingsStorage.loadUseTrailers() ?: true
         useArtwork = TmdbSettingsStorage.loadUseArtwork() ?: true
+        preferOriginalArtwork = TmdbSettingsStorage.loadPreferOriginalArtwork() ?: false
         useBasicInfo = TmdbSettingsStorage.loadUseBasicInfo() ?: true
         useDetails = TmdbSettingsStorage.loadUseDetails() ?: true
         useCredits = TmdbSettingsStorage.loadUseCredits() ?: true
@@ -193,6 +205,7 @@ object TmdbSettingsRepository {
             language = language,
             useTrailers = useTrailers,
             useArtwork = useArtwork,
+            preferOriginalArtwork = preferOriginalArtwork,
             useBasicInfo = useBasicInfo,
             useDetails = useDetails,
             useCredits = useCredits,

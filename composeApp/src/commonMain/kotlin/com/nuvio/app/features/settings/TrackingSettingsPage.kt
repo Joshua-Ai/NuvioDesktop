@@ -1,16 +1,20 @@
 package com.nuvio.app.features.settings
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -25,12 +29,22 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.nuvio.app.core.ui.NuvioLoadingIndicator
 import com.nuvio.app.core.ui.nuvio
 import com.nuvio.app.features.library.LibrarySourceMode
+import com.nuvio.app.features.player.PlayerSettingsRepository
+import com.nuvio.app.features.anilist.AniListTracker
 import com.nuvio.app.features.mdblist.MdbListTracker
+import com.nuvio.app.features.publicmetadb.PublicMetaDbTracker
+import com.nuvio.app.features.wetrakr.WeTrakrTracker
 import com.nuvio.app.features.profiles.ProfileRepository
 import com.nuvio.app.features.simkl.SimklAnimeIdPreference
+import com.nuvio.app.features.simkl.SimklAuthRepository
+import com.nuvio.app.features.simkl.SimklRewatchMode
+import com.nuvio.app.features.simkl.SimklWatchedThresholdRange
+import com.nuvio.app.features.simkl.isSimklRewatchModeSelectable
 import com.nuvio.app.features.simkl.SimklAuthUiState
 import com.nuvio.app.features.simkl.SimklConnectionMode
+import com.nuvio.app.features.ratings.UserRatingsRepository
 import com.nuvio.app.features.tracking.TrackingProviderId
+import com.nuvio.app.features.tracking.TrackingProviderRegistry
 import com.nuvio.app.features.tracking.TrackingRatings
 import com.nuvio.app.features.tracking.TrackingSettingsRepository
 import com.nuvio.app.features.tracking.TrackingSettingsUiState
@@ -45,13 +59,30 @@ import com.nuvio.app.features.trakt.TraktContinueWatchingDaysOptions
 import com.nuvio.app.features.trakt.normalizeTraktContinueWatchingDaysCap
 import com.nuvio.app.features.watchprogress.WatchProgressSourceCoordinator
 import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 import nuvio.composeapp.generated.resources.Res
+import nuvio.composeapp.generated.resources.tracking_source_anilist
+import nuvio.composeapp.generated.resources.tracking_source_wetrakr
+import nuvio.composeapp.generated.resources.tracking_source_publicmetadb
+import nuvio.composeapp.generated.resources.settings_anilist_library_description
+import nuvio.composeapp.generated.resources.settings_anilist_progress_description
+import nuvio.composeapp.generated.resources.settings_anilist_anime_section
+import nuvio.composeapp.generated.resources.settings_wetrakr_library_description
+import nuvio.composeapp.generated.resources.settings_wetrakr_progress_description
+import nuvio.composeapp.generated.resources.settings_publicmetadb_library_description
+import nuvio.composeapp.generated.resources.settings_publicmetadb_progress_description
+import nuvio.composeapp.generated.resources.settings_anilist_connected_description
+import nuvio.composeapp.generated.resources.settings_wetrakr_connected_description
+import nuvio.composeapp.generated.resources.settings_publicmetadb_connected_description
 import nuvio.composeapp.generated.resources.tracking_source_mdblist
 import nuvio.composeapp.generated.resources.settings_mdblist_library_description
 import nuvio.composeapp.generated.resources.settings_mdblist_progress_description
 import nuvio.composeapp.generated.resources.action_retry
 import nuvio.composeapp.generated.resources.settings_tracking_connect_first
 import nuvio.composeapp.generated.resources.settings_tracking_data_sources
+import nuvio.composeapp.generated.resources.settings_playback_private_viewing_description
+import nuvio.composeapp.generated.resources.settings_playback_private_viewing
+import nuvio.composeapp.generated.resources.settings_tracking_privacy_section
 import nuvio.composeapp.generated.resources.settings_tracking_nuvio_library_description
 import nuvio.composeapp.generated.resources.settings_tracking_nuvio_progress_description
 import nuvio.composeapp.generated.resources.settings_tracking_progress_refresh_failed
@@ -79,9 +110,26 @@ import nuvio.composeapp.generated.resources.settings_tracking_anime_id_mal_descr
 import nuvio.composeapp.generated.resources.settings_tracking_anime_id_subtitle
 import nuvio.composeapp.generated.resources.settings_tracking_anime_id_title
 import nuvio.composeapp.generated.resources.settings_tracking_anime_section
+import nuvio.composeapp.generated.resources.settings_tracking_completion_subtitle
+import nuvio.composeapp.generated.resources.settings_tracking_completion_title
+import nuvio.composeapp.generated.resources.settings_tracking_completion_value
+import nuvio.composeapp.generated.resources.settings_tracking_rewatch_automatic
+import nuvio.composeapp.generated.resources.settings_tracking_rewatch_automatic_description
+import nuvio.composeapp.generated.resources.settings_tracking_rewatch_dialog_subtitle
+import nuvio.composeapp.generated.resources.settings_tracking_rewatch_dialog_title
+import nuvio.composeapp.generated.resources.settings_tracking_rewatch_off
+import nuvio.composeapp.generated.resources.settings_tracking_rewatch_off_description
+import nuvio.composeapp.generated.resources.settings_tracking_rewatch_semi_automatic
+import nuvio.composeapp.generated.resources.settings_tracking_rewatch_semi_automatic_description
+import nuvio.composeapp.generated.resources.settings_tracking_rewatch_subtitle
+import nuvio.composeapp.generated.resources.settings_tracking_rewatch_title
 import nuvio.composeapp.generated.resources.settings_tracking_mdblist_section
 import nuvio.composeapp.generated.resources.compose_action_off
+import nuvio.composeapp.generated.resources.settings_tracking_in_app_rating
+import nuvio.composeapp.generated.resources.settings_tracking_in_app_rating_description
+import nuvio.composeapp.generated.resources.settings_tracking_in_app_rating_requires_tracker
 import nuvio.composeapp.generated.resources.settings_tracking_ratings
+import nuvio.composeapp.generated.resources.settings_tracking_ratings_section
 import nuvio.composeapp.generated.resources.settings_tracking_ratings_description
 import nuvio.composeapp.generated.resources.settings_tracking_ratings_mdblist_description
 import nuvio.composeapp.generated.resources.settings_tracking_ratings_off_description
@@ -143,6 +191,27 @@ internal fun LazyListScope.trackingSettingsContent(
     }
 
     item {
+        val playerSettings by remember {
+            PlayerSettingsRepository.ensureLoaded()
+            PlayerSettingsRepository.uiState
+        }.collectAsStateWithLifecycle()
+        SettingsSection(
+            title = stringResource(Res.string.settings_tracking_privacy_section),
+            isTablet = isTablet,
+        ) {
+            SettingsGroup(isTablet = isTablet) {
+                SettingsSwitchRow(
+                    title = stringResource(Res.string.settings_playback_private_viewing),
+                    description = stringResource(Res.string.settings_playback_private_viewing_description),
+                    checked = playerSettings.privateViewingEnabled,
+                    isTablet = isTablet,
+                    onCheckedChange = PlayerSettingsRepository::setPrivateViewingEnabled,
+                )
+            }
+        }
+    }
+
+    item {
         SettingsSection(
             title = stringResource(Res.string.settings_tracking_data_sources),
             isTablet = isTablet,
@@ -153,6 +222,36 @@ internal fun LazyListScope.trackingSettingsContent(
                 traktConnected = traktUiState.mode == TraktConnectionMode.CONNECTED,
                 simklConnected = simklUiState.mode == SimklConnectionMode.CONNECTED,
             )
+        }
+    }
+
+    item {
+        val userRatingsState by remember {
+            UserRatingsRepository.isInAppRatingEnabled()
+            UserRatingsRepository.uiState
+        }.collectAsStateWithLifecycle()
+        val connectedRatingProviders by TrackingProviderRegistry.connectedProviderIds.collectAsStateWithLifecycle()
+        val hasRatingProvider = remember(connectedRatingProviders) {
+            UserRatingsRepository.hasRatingProvider()
+        }
+        SettingsSection(
+            title = stringResource(Res.string.settings_tracking_ratings_section),
+            isTablet = isTablet,
+        ) {
+            SettingsGroup(isTablet = isTablet) {
+                SettingsSwitchRow(
+                    title = stringResource(Res.string.settings_tracking_in_app_rating),
+                    description = if (hasRatingProvider) {
+                        stringResource(Res.string.settings_tracking_in_app_rating_description)
+                    } else {
+                        stringResource(Res.string.settings_tracking_in_app_rating_requires_tracker)
+                    },
+                    checked = hasRatingProvider && userRatingsState.inAppRatingEnabled,
+                    enabled = hasRatingProvider,
+                    isTablet = isTablet,
+                    onCheckedChange = UserRatingsRepository::setInAppRatingEnabled,
+                )
+            }
         }
     }
 
@@ -173,15 +272,25 @@ internal fun LazyListScope.trackingSettingsContent(
         }
     }
 
-    if (simklUiState.mode == SimklConnectionMode.CONNECTED) {
-        item {
+    item {
+        val aniListConnected by remember { AniListTracker.ensureLoaded(); AniListTracker.isAuthenticated }
+            .collectAsStateWithLifecycle()
+        val simklConnected = simklUiState.mode == SimklConnectionMode.CONNECTED
+        if (simklConnected || aniListConnected) {
             SettingsSection(
-                title = stringResource(Res.string.settings_tracking_anime_section),
+                title = stringResource(
+                    if (simklConnected) {
+                        Res.string.settings_tracking_anime_section
+                    } else {
+                        Res.string.settings_anilist_anime_section
+                    },
+                ),
                 isTablet = isTablet,
             ) {
                 AnimeIdPreferenceSection(
                     isTablet = isTablet,
                     settingsUiState = settingsUiState,
+                    simklConnected = simklConnected,
                 )
             }
         }
@@ -221,10 +330,16 @@ private fun TrackingDataSources(
         WatchProgressSourceCoordinator.uiState
     }.collectAsStateWithLifecycle()
     val mdblistConnected by remember { MdbListTracker.ensureLoaded(); MdbListTracker.isAuthenticated }.collectAsStateWithLifecycle()
+    val anilistConnected by remember { AniListTracker.ensureLoaded(); AniListTracker.isAuthenticated }.collectAsStateWithLifecycle()
+    val wetrakrConnected by remember { WeTrakrTracker.ensureLoaded(); WeTrakrTracker.isAuthenticated }.collectAsStateWithLifecycle()
+    val publicMetaDbConnected by remember { PublicMetaDbTracker.ensureLoaded(); PublicMetaDbTracker.isAuthenticated }.collectAsStateWithLifecycle()
     val connectedProviders = buildSet {
         if (traktConnected) add(TrackingProviderId.TRAKT)
         if (simklConnected) add(TrackingProviderId.SIMKL)
         if (mdblistConnected) add(TrackingProviderId.MDBLIST)
+        if (anilistConnected) add(TrackingProviderId.ANILIST)
+        if (wetrakrConnected) add(TrackingProviderId.WETRAKR)
+        if (publicMetaDbConnected) add(TrackingProviderId.PUBLICMETADB)
     }
     val effectiveLibrarySource = effectiveLibrarySourceMode(settingsUiState.librarySourceMode) { provider ->
         provider in connectedProviders
@@ -306,7 +421,7 @@ private fun TrackingDataSources(
                 onClick = { activePickerName = TrackingDataPicker.MORE_LIKE_THIS.name },
             )
         }
-        if (simklConnected || mdblistConnected) {
+        if (traktConnected || simklConnected || mdblistConnected || anilistConnected || wetrakrConnected || publicMetaDbConnected) {
             val effectiveRatingSource = settingsUiState.ratingSource?.takeIf { it in connectedProviders }
             val ratingsFallback = settingsUiState.ratingSource?.takeIf { effectiveRatingSource == null }?.let { source ->
                 stringResource(
@@ -333,7 +448,7 @@ private fun TrackingDataSources(
             title = stringResource(Res.string.trakt_library_source_dialog_title),
             subtitle = stringResource(Res.string.trakt_library_source_dialog_subtitle),
             selectedValue = effectiveLibrarySource,
-            options = librarySourceOptions(traktConnected, simklConnected, mdblistConnected),
+            options = librarySourceOptions(traktConnected, simklConnected, mdblistConnected, anilistConnected, wetrakrConnected, publicMetaDbConnected),
             onSelected = TrackingSettingsRepository::setLibrarySourceMode,
             onDismiss = { activePickerName = null },
         )
@@ -342,7 +457,7 @@ private fun TrackingDataSources(
             title = stringResource(Res.string.trakt_watch_progress_dialog_title),
             subtitle = stringResource(Res.string.tracking_watch_progress_dialog_subtitle),
             selectedValue = effectiveProgressSource,
-            options = watchProgressSourceOptions(traktConnected, simklConnected, mdblistConnected),
+            options = watchProgressSourceOptions(traktConnected, simklConnected, mdblistConnected, anilistConnected, wetrakrConnected, publicMetaDbConnected),
             onSelected = { source ->
                 scope.launch {
                     WatchProgressSourceCoordinator.selectSource(
@@ -370,7 +485,7 @@ private fun TrackingDataSources(
             title = stringResource(Res.string.settings_tracking_ratings),
             subtitle = stringResource(Res.string.settings_tracking_ratings_picker_subtitle),
             selectedValue = settingsUiState.ratingSource?.takeIf { it in connectedProviders },
-            options = ratingSourceOptions(simklConnected, mdblistConnected),
+            options = ratingSourceOptions(traktConnected, simklConnected, mdblistConnected, anilistConnected, wetrakrConnected, publicMetaDbConnected),
             onSelected = TrackingRatings::setSource,
             onDismiss = { activePickerName = null },
         )
@@ -512,10 +627,14 @@ private fun TrackingInlineErrorRow(
 }
 
 @Composable
-private fun librarySourceOptions(
+internal fun librarySourceOptions(
     traktConnected: Boolean,
     simklConnected: Boolean,
     mdblistConnected: Boolean,
+    anilistConnected: Boolean = false,
+    wetrakrConnected: Boolean = false,
+    publicMetaDbConnected: Boolean = false,
+    onConnect: (() -> Unit)? = null,
 ): List<TrackingPickerOption<LibrarySourceMode>> {
     val traktAvailable = isTrackingBrandAvailable(TrackingBrand.TRAKT, traktConnected, simklConnected)
     val simklAvailable = isTrackingBrandAvailable(TrackingBrand.SIMKL, traktConnected, simklConnected)
@@ -531,6 +650,7 @@ private fun librarySourceOptions(
             description = stringResource(Res.string.settings_tracking_trakt_library_description),
             enabled = traktAvailable,
             unavailableReason = trackingUnavailableReason(TrackingBrand.TRAKT, traktAvailable),
+            onConnect = onConnect,
         ),
         TrackingPickerOption(
             value = LibrarySourceMode.SIMKL,
@@ -538,6 +658,7 @@ private fun librarySourceOptions(
             description = stringResource(Res.string.settings_tracking_simkl_library_description),
             enabled = simklAvailable,
             unavailableReason = trackingUnavailableReason(TrackingBrand.SIMKL, simklAvailable),
+            onConnect = onConnect,
         ),
         TrackingPickerOption(
             value = LibrarySourceMode.MDBLIST,
@@ -545,6 +666,31 @@ private fun librarySourceOptions(
             description = stringResource(Res.string.settings_mdblist_library_description),
             enabled = mdblistConnected,
             unavailableReason = trackingUnavailableReason(TrackingBrand.MDBLIST, mdblistConnected),
+            onConnect = onConnect,
+        ),
+        TrackingPickerOption(
+            value = LibrarySourceMode.ANILIST,
+            title = stringResource(Res.string.tracking_source_anilist),
+            description = stringResource(Res.string.settings_anilist_library_description),
+            enabled = anilistConnected,
+            unavailableReason = trackingUnavailableReason(TrackingBrand.ANILIST, anilistConnected),
+            onConnect = onConnect,
+        ),
+        TrackingPickerOption(
+            value = LibrarySourceMode.WETRAKR,
+            title = stringResource(Res.string.tracking_source_wetrakr),
+            description = stringResource(Res.string.settings_wetrakr_library_description),
+            enabled = wetrakrConnected,
+            unavailableReason = trackingUnavailableReason(TrackingBrand.WETRAKR, wetrakrConnected),
+            onConnect = onConnect,
+        ),
+        TrackingPickerOption(
+            value = LibrarySourceMode.PUBLICMETADB,
+            title = stringResource(Res.string.tracking_source_publicmetadb),
+            description = stringResource(Res.string.settings_publicmetadb_library_description),
+            enabled = publicMetaDbConnected,
+            unavailableReason = trackingUnavailableReason(TrackingBrand.PUBLICMETADB, publicMetaDbConnected),
+            onConnect = onConnect,
         ),
     )
 }
@@ -554,6 +700,9 @@ private fun watchProgressSourceOptions(
     traktConnected: Boolean,
     simklConnected: Boolean,
     mdblistConnected: Boolean,
+    anilistConnected: Boolean = false,
+    wetrakrConnected: Boolean = false,
+    publicMetaDbConnected: Boolean = false,
 ): List<TrackingPickerOption<WatchProgressSource>> {
     val traktAvailable = isTrackingBrandAvailable(TrackingBrand.TRAKT, traktConnected, simklConnected)
     val simklAvailable = isTrackingBrandAvailable(TrackingBrand.SIMKL, traktConnected, simklConnected)
@@ -583,6 +732,27 @@ private fun watchProgressSourceOptions(
             description = stringResource(Res.string.settings_mdblist_progress_description),
             enabled = mdblistConnected,
             unavailableReason = trackingUnavailableReason(TrackingBrand.MDBLIST, mdblistConnected),
+        ),
+        TrackingPickerOption(
+            value = WatchProgressSource.ANILIST,
+            title = stringResource(Res.string.tracking_source_anilist),
+            description = stringResource(Res.string.settings_anilist_progress_description),
+            enabled = anilistConnected,
+            unavailableReason = trackingUnavailableReason(TrackingBrand.ANILIST, anilistConnected),
+        ),
+        TrackingPickerOption(
+            value = WatchProgressSource.WETRAKR,
+            title = stringResource(Res.string.tracking_source_wetrakr),
+            description = stringResource(Res.string.settings_wetrakr_progress_description),
+            enabled = wetrakrConnected,
+            unavailableReason = trackingUnavailableReason(TrackingBrand.WETRAKR, wetrakrConnected),
+        ),
+        TrackingPickerOption(
+            value = WatchProgressSource.PUBLICMETADB,
+            title = stringResource(Res.string.tracking_source_publicmetadb),
+            description = stringResource(Res.string.settings_publicmetadb_progress_description),
+            enabled = publicMetaDbConnected,
+            unavailableReason = trackingUnavailableReason(TrackingBrand.PUBLICMETADB, publicMetaDbConnected),
         ),
     )
 }
@@ -631,13 +801,24 @@ private fun recommendationsSourceOptions(
 
 @Composable
 private fun ratingSourceOptions(
+    traktConnected: Boolean,
     simklConnected: Boolean,
     mdblistConnected: Boolean,
+    anilistConnected: Boolean = false,
+    wetrakrConnected: Boolean = false,
+    publicMetaDbConnected: Boolean = false,
 ): List<TrackingPickerOption<TrackingProviderId?>> = listOf(
     TrackingPickerOption(
         value = null,
         title = ratingSourceLabel(null),
         description = stringResource(Res.string.settings_tracking_ratings_off_description),
+    ),
+    TrackingPickerOption(
+        value = TrackingProviderId.TRAKT,
+        title = ratingSourceLabel(TrackingProviderId.TRAKT),
+        description = stringResource(Res.string.settings_tracking_ratings_description),
+        enabled = traktConnected,
+        unavailableReason = trackingUnavailableReason(TrackingBrand.TRAKT, traktConnected),
     ),
     TrackingPickerOption(
         value = TrackingProviderId.SIMKL,
@@ -652,6 +833,27 @@ private fun ratingSourceOptions(
         description = stringResource(Res.string.settings_tracking_ratings_mdblist_description),
         enabled = mdblistConnected,
         unavailableReason = trackingUnavailableReason(TrackingBrand.MDBLIST, mdblistConnected),
+    ),
+    TrackingPickerOption(
+        value = TrackingProviderId.ANILIST,
+        title = ratingSourceLabel(TrackingProviderId.ANILIST),
+        description = stringResource(Res.string.settings_anilist_connected_description),
+        enabled = anilistConnected,
+        unavailableReason = trackingUnavailableReason(TrackingBrand.ANILIST, anilistConnected),
+    ),
+    TrackingPickerOption(
+        value = TrackingProviderId.WETRAKR,
+        title = ratingSourceLabel(TrackingProviderId.WETRAKR),
+        description = stringResource(Res.string.settings_wetrakr_connected_description),
+        enabled = wetrakrConnected,
+        unavailableReason = trackingUnavailableReason(TrackingBrand.WETRAKR, wetrakrConnected),
+    ),
+    TrackingPickerOption(
+        value = TrackingProviderId.PUBLICMETADB,
+        title = ratingSourceLabel(TrackingProviderId.PUBLICMETADB),
+        description = stringResource(Res.string.settings_publicmetadb_connected_description),
+        enabled = publicMetaDbConnected,
+        unavailableReason = trackingUnavailableReason(TrackingBrand.PUBLICMETADB, publicMetaDbConnected),
     ),
 )
 
@@ -670,11 +872,14 @@ private fun trackingUnavailableReason(
 }
 
 @Composable
-private fun librarySourceModeLabel(source: LibrarySourceMode): String = when (source) {
+internal fun librarySourceModeLabel(source: LibrarySourceMode): String = when (source) {
     LibrarySourceMode.TRAKT -> stringResource(Res.string.trakt_library_source_trakt)
     LibrarySourceMode.LOCAL -> stringResource(Res.string.trakt_library_source_nuvio)
     LibrarySourceMode.SIMKL -> stringResource(Res.string.tracking_source_simkl)
     LibrarySourceMode.MDBLIST -> stringResource(Res.string.tracking_source_mdblist)
+    LibrarySourceMode.ANILIST -> stringResource(Res.string.tracking_source_anilist)
+    LibrarySourceMode.WETRAKR -> stringResource(Res.string.tracking_source_wetrakr)
+    LibrarySourceMode.PUBLICMETADB -> stringResource(Res.string.tracking_source_publicmetadb)
 }
 
 @Composable
@@ -683,6 +888,9 @@ private fun watchProgressSourceLabel(source: WatchProgressSource): String = when
     WatchProgressSource.NUVIO_SYNC -> stringResource(Res.string.trakt_watch_progress_source_nuvio)
     WatchProgressSource.SIMKL -> stringResource(Res.string.tracking_source_simkl)
     WatchProgressSource.MDBLIST -> stringResource(Res.string.tracking_source_mdblist)
+    WatchProgressSource.ANILIST -> stringResource(Res.string.tracking_source_anilist)
+    WatchProgressSource.WETRAKR -> stringResource(Res.string.tracking_source_wetrakr)
+    WatchProgressSource.PUBLICMETADB -> stringResource(Res.string.tracking_source_publicmetadb)
 }
 
 @Composable
@@ -759,8 +967,12 @@ private fun MdbListLibraryListsSection(isTablet: Boolean) {
 private fun AnimeIdPreferenceSection(
     isTablet: Boolean,
     settingsUiState: TrackingSettingsUiState,
+    simklConnected: Boolean,
 ) {
     var showPicker by rememberSaveable { mutableStateOf(false) }
+    var showRewatchPicker by rememberSaveable { mutableStateOf(false) }
+    var showRewatchUpgradeDialog by rememberSaveable { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
 
     SettingsGroup(isTablet = isTablet) {
         TrackingPreferenceActionRow(
@@ -770,6 +982,21 @@ private fun AnimeIdPreferenceSection(
             isTablet = isTablet,
             onClick = { showPicker = true },
         )
+        if (simklConnected) {
+            SettingsGroupDivider(isTablet = isTablet)
+            SimklCompletionThresholdRow(
+                percent = settingsUiState.simklWatchedThresholdPercent,
+                isTablet = isTablet,
+            )
+            SettingsGroupDivider(isTablet = isTablet)
+            TrackingPreferenceActionRow(
+                title = stringResource(Res.string.settings_tracking_rewatch_title),
+                description = stringResource(Res.string.settings_tracking_rewatch_subtitle),
+                value = simklRewatchModeLabel(settingsUiState.simklRewatchMode),
+                isTablet = isTablet,
+                onClick = { showRewatchPicker = true },
+            )
+        }
     }
 
     if (showPicker) {
@@ -783,6 +1010,127 @@ private fun AnimeIdPreferenceSection(
             onDismiss = { showPicker = false },
         )
     }
+
+    if (showRewatchPicker) {
+        TrackingAdaptivePicker(
+            isTablet = isTablet,
+            title = stringResource(Res.string.settings_tracking_rewatch_dialog_title),
+            subtitle = stringResource(Res.string.settings_tracking_rewatch_dialog_subtitle),
+            selectedValue = settingsUiState.simklRewatchMode,
+            options = simklRewatchModeOptions(),
+            onSelected = { mode ->
+                if (mode == SimklRewatchMode.OFF) {
+                    scope.launch { TrackingSettingsRepository.setSimklRewatchMode(mode) }
+                } else {
+                    // Simkl only stores rewatch sessions for Pro and VIP, so the plan is validated
+                    // at the moment the user enables the feature instead of on the first write.
+                    scope.launch {
+                        val plan = SimklAuthRepository.ensurePlanLoaded()
+                        if (isSimklRewatchModeSelectable(mode, plan)) {
+                            TrackingSettingsRepository.setSimklRewatchMode(mode)
+                        } else {
+                            showRewatchUpgradeDialog = true
+                        }
+                    }
+                }
+            },
+            onDismiss = { showRewatchPicker = false },
+        )
+    }
+
+    if (showRewatchUpgradeDialog) {
+        SimklRewatchUpgradeDialog(onDismiss = { showRewatchUpgradeDialog = false })
+    }
+}
+
+/**
+ * Where a Simkl playback counts as finished.
+ *
+ * The slider cannot start below 80%: Simkl marks a playback watched at that point itself. Everything
+ * above is the user's call, and a playback stopped below the chosen value is reported to Simkl as a
+ * pause, so stopping early cannot mark a title watched behind the user's back.
+ */
+@Composable
+private fun SimklCompletionThresholdRow(
+    percent: Int,
+    isTablet: Boolean,
+) {
+    val horizontalPadding = if (isTablet) 20.dp else 16.dp
+    var sliderValue by remember(percent) { mutableFloatStateOf(percent.toFloat()) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = horizontalPadding, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = stringResource(Res.string.settings_tracking_completion_title),
+                style = MaterialTheme.typography.bodyLarge,
+                color = MaterialTheme.colorScheme.onSurface,
+                fontWeight = FontWeight.Medium,
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                text = stringResource(
+                    Res.string.settings_tracking_completion_value,
+                    sliderValue.roundToInt().toString(),
+                ),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Text(
+            text = stringResource(Res.string.settings_tracking_completion_subtitle),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Slider(
+            value = sliderValue,
+            onValueChange = { candidate -> sliderValue = candidate },
+            onValueChangeFinished = {
+                TrackingSettingsRepository.setSimklWatchedThresholdPercent(sliderValue.roundToInt())
+            },
+            valueRange = SimklWatchedThresholdRange.first.toFloat()..
+                SimklWatchedThresholdRange.last.toFloat(),
+            steps = SimklWatchedThresholdRange.last - SimklWatchedThresholdRange.first - 1,
+            colors = SliderDefaults.colors(
+                thumbColor = MaterialTheme.colorScheme.primary,
+                activeTrackColor = MaterialTheme.colorScheme.primary,
+            ),
+            modifier = Modifier.fillMaxWidth(),
+        )
+    }
+}
+
+@Composable
+private fun simklRewatchModeOptions(): List<TrackingPickerOption<SimklRewatchMode>> = listOf(
+    TrackingPickerOption(
+        value = SimklRewatchMode.OFF,
+        title = stringResource(Res.string.settings_tracking_rewatch_off),
+        description = stringResource(Res.string.settings_tracking_rewatch_off_description),
+    ),
+    TrackingPickerOption(
+        value = SimklRewatchMode.SEMI_AUTOMATIC,
+        title = stringResource(Res.string.settings_tracking_rewatch_semi_automatic),
+        description = stringResource(Res.string.settings_tracking_rewatch_semi_automatic_description),
+    ),
+    TrackingPickerOption(
+        value = SimklRewatchMode.AUTOMATIC,
+        title = stringResource(Res.string.settings_tracking_rewatch_automatic),
+        description = stringResource(Res.string.settings_tracking_rewatch_automatic_description),
+    ),
+)
+
+@Composable
+private fun simklRewatchModeLabel(mode: SimklRewatchMode): String = when (mode) {
+    SimklRewatchMode.OFF -> stringResource(Res.string.settings_tracking_rewatch_off)
+    SimklRewatchMode.SEMI_AUTOMATIC -> stringResource(Res.string.settings_tracking_rewatch_semi_automatic)
+    SimklRewatchMode.AUTOMATIC -> stringResource(Res.string.settings_tracking_rewatch_automatic)
 }
 
 @Composable

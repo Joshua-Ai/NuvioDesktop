@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="collections_import_replace_title">Replace all collections?</string>
+    <string name="collections_import_replace_message">Importing replaces your current %1$d collection(s) and %2$d folder(s) with %3$d collection(s) and %4$d folder(s). This cannot be undone.</string>
+    <string name="collections_import_replace_empty_message">The imported data contains no collections. Importing it will delete your current %1$d collection(s) and %2$d folder(s). This cannot be undone.</string>
+    <string name="collections_import_failed">Import failed. Your existing collections were not changed.</string>
+    <string name="collections_import_replace_confirm">Replace</string>
+    <string name="collections_export_copied">Collections copied to the clipboard.</string>
+    <string name="collections_import_paste_clipboard">Paste from clipboard</string>
+</resources>

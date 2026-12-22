@@ -29,14 +29,11 @@
     <string name="detail_tab_trailer">டிரெய்லர்</string>
     <string name="detail_trailer_category_count">%1$s (%2$d)</string>
     <string name="detail_trailers_title">டிரெய்லர்கள்</string>
-    <string name="downloads_empty_episodes">முழுமையாகப் பதிவிறக்கிய எபிசோடுகள் இல்லை</string>
     <string name="downloads_empty_title">இதுவரை பதிவிறக்கங்கள் இல்லை</string>
-    <string name="downloads_episode_count">%1$d எபிசோடுகள் பதிவிறக்கப்பட்டன</string>
     <string name="downloads_open_directory">பதிவிறக்கக் கோப்புறையைத் திற</string>
     <string name="downloads_open_directory_failed">பதிவிறக்கக் கோப்புறையைத் திறக்க முடியவில்லை</string>
     <string name="downloads_section_active">செயலில் உள்ளவை</string>
     <string name="downloads_section_movies">திரைப்படங்கள்</string>
-    <string name="downloads_section_shows">தொடர்கள்</string>
     <string name="downloads_show_downloads">பதிவிறக்கங்களைக் காட்டு</string>
     <string name="downloads_status_completed">முடிந்தது • %1$s</string>
     <string name="downloads_status_downloading">பதிவிறக்குகிறது • %1$s</string>

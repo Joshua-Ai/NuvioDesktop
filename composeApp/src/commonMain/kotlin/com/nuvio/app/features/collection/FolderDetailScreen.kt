@@ -2,6 +2,7 @@ package com.nuvio.app.features.collection
 
 import androidx.compose.foundation.gestures.Orientation
 import com.nuvio.app.core.ui.nuvioDesktopDragScroll
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Arrangement
@@ -24,7 +25,7 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.LocalRippleConfiguration
 import com.nuvio.app.core.ui.NuvioLoadingIndicator
@@ -32,6 +33,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ScrollableTabRow
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -39,11 +41,11 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -63,6 +65,7 @@ import com.nuvio.app.controller.ControllerFocusZone
 import com.nuvio.app.controller.RegisterControllerVerticalScroll
 import com.nuvio.app.controller.controllerFocusable
 import com.nuvio.app.core.ui.NuvioPosterCard
+import com.nuvio.app.core.ui.rememberArtworkBackdrop
 import com.nuvio.app.core.ui.NuvioPosterShape
 import com.nuvio.app.core.ui.NuvioScreenHeader
 import com.nuvio.app.core.ui.catalogPosterBaseWidthDp
@@ -91,6 +94,7 @@ import kotlinx.coroutines.flow.map
 import nuvio.composeapp.generated.resources.Res
 import nuvio.composeapp.generated.resources.collections_folder_empty_items
 import nuvio.composeapp.generated.resources.collections_folder_not_found
+import nuvio.composeapp.generated.resources.action_retry
 import nuvio.composeapp.generated.resources.collections_tab_all
 import org.jetbrains.compose.resources.stringResource
 
@@ -132,19 +136,25 @@ fun FolderDetailScreen(
             .background(MaterialTheme.colorScheme.background),
     ) {
         if (coverImageUrl != null) {
-            AsyncImage(
-                model = coverImageUrl,
-                contentDescription = null,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .graphicsLayer {
-                        scaleX = 1.06f
-                        scaleY = 1.06f
-                    }
-                    .blur(28.dp),
-                contentScale = ContentScale.Crop,
-                alpha = 0.72f,
-            )
+            // Pre-blurred 128px thumbnail (same wash, no full-screen live
+            // blur layer under the scrolling grid, no full-res cover decode
+            // on the UHD 615). Also applies in performance mode: the look
+            // is kept, the per-frame cost is not.
+            val backdrop = rememberArtworkBackdrop(coverImageUrl)
+            if (backdrop != null) {
+                Image(
+                    bitmap = backdrop,
+                    contentDescription = null,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            scaleX = 1.06f
+                            scaleY = 1.06f
+                            alpha = 0.72f
+                        },
+                    contentScale = ContentScale.Crop,
+                )
+            }
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -355,19 +365,28 @@ private fun TabbedGridContent(
     onPosterClick: (MetaPreview) -> Unit,
     onPosterLongClick: ((MetaPreview) -> Unit)?,
 ) {
-    val gridState = rememberLazyGridState()
+    // Per-tab scroll state: one shared state landed first visits to a
+    // tab mid-list and immediately triggered load-more.
+    val gridState = remember(uiState.selectedTabIndex) { LazyGridState() }
 
     // Lets the controller spatial engine scroll this grid when focus reaches the bottom edge.
     val scrollViewportModifier = RegisterControllerVerticalScroll(lazyGridState = gridState)
 
-    LaunchedEffect(gridState, uiState.selectedTabIndex, uiState.selectedTabCanLoadMore, uiState.selectedTabIsLoadingMore) {
+    // Loading flags are read via rememberUpdatedState, not effect
+    // keys: keying on isLoadingMore restarted the effect when a page
+    // failed, and with the grid still near the end it refetched at
+    // fetch latency forever. Errored tabs require explicit retry.
+    val canLoadMore by rememberUpdatedState(uiState.selectedTabCanLoadMore)
+    val isLoadingMore by rememberUpdatedState(uiState.selectedTabIsLoadingMore)
+    LaunchedEffect(gridState, uiState.selectedTabIndex) {
         snapshotFlow { gridState.layoutInfo }
             .map { layoutInfo ->
                 val lastVisible = layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
-                lastVisible >= layoutInfo.totalItemsCount - 6
+                layoutInfo.totalItemsCount > 0 &&
+                    lastVisible >= layoutInfo.totalItemsCount - 6
             }
             .distinctUntilChanged()
-            .filter { it && uiState.selectedTabCanLoadMore && !uiState.selectedTabIsLoadingMore }
+            .filter { it && canLoadMore && !isLoadingMore }
             .collect {
                 FolderDetailRepository.loadMoreSelectedTab()
             }
@@ -435,9 +454,15 @@ private fun TabbedGridContent(
                 GridCells.Fixed(columns)
             }
 
+            val keyedItems = remember(selectedTab.items) {
+                selectedTab.items.withDuplicateSafeLazyKeys { item -> item.stableKey() }
+            }
             when {
                 selectedTab.isLoading && selectedTab.items.isEmpty() -> LoadingIndicator()
-                selectedTab.error != null && selectedTab.items.isEmpty() -> ErrorMessage(selectedTab.error)
+                selectedTab.error != null && selectedTab.items.isEmpty() -> ErrorMessage(
+                    error = selectedTab.error,
+                    onRetry = { FolderDetailRepository.retrySelectedTab() },
+                )
                 selectedTab.items.isEmpty() -> EmptyMessage()
                 else -> {
                     Box(modifier = Modifier.fillMaxSize()) {
@@ -457,7 +482,7 @@ private fun TabbedGridContent(
                             verticalArrangement = Arrangement.spacedBy(if (isDesktop) 18.dp else 14.dp),
                         ) {
                             items(
-                                items = selectedTab.items.withDuplicateSafeLazyKeys { item -> item.stableKey() },
+                                items = keyedItems,
                                 key = { item -> item.lazyKey },
                             ) { keyedItem ->
                                 val item = keyedItem.value
@@ -492,6 +517,16 @@ private fun TabbedGridContent(
                                 item(span = { GridItemSpan(maxLineSpan) }) {
                                     PaginationLoadingFooter()
                                 }
+                            } else if (selectedTab.error != null) {
+                                // Pagination failure with items on screen
+                                // was invisible and auto-retried; surface
+                                // it with an explicit retry instead.
+                                item(span = { GridItemSpan(maxLineSpan) }) {
+                                    PaginationErrorFooter(
+                                        error = selectedTab.error,
+                                        onRetry = { FolderDetailRepository.retrySelectedTab() },
+                                    )
+                                }
                             }
                         }
                         NuvioDesktopVerticalScrollbar(
@@ -517,7 +552,11 @@ private fun RowsContent(
     onPosterClick: (MetaPreview) -> Unit,
     onPosterLongClick: ((MetaPreview) -> Unit)?,
 ) {
-    val sections = FolderDetailRepository.getCatalogSectionsForRows()
+    // Rebuilding sections (and their keys) on every recomposition
+    // made rows churn; they only depend on tab state.
+    val sections = remember(uiState.tabs, uiState.folder?.id) {
+        FolderDetailRepository.getCatalogSectionsForRows()
+    }
     val listState = rememberLazyListState()
 
     // Lets the controller spatial engine scroll the rows list when focus reaches the bottom edge.
@@ -529,7 +568,16 @@ private fun RowsContent(
     }
 
     if (sections.isEmpty() && !uiState.isLoading) {
-        EmptyMessage()
+        // All sources failed is an error, not an empty folder.
+        val firstError = uiState.tabs.firstOrNull { !it.isAllTab && it.error != null }?.error
+        if (firstError != null) {
+            ErrorMessage(
+                error = firstError,
+                onRetry = { FolderDetailRepository.retrySelectedTab() },
+            )
+        } else {
+            EmptyMessage()
+        }
         return
     }
 
@@ -546,6 +594,9 @@ private fun RowsContent(
         } else {
             18
         }
+        val keyedSections = remember(sections) {
+            sections.withDuplicateSafeLazyKeys { it.key }
+        }
         LazyColumn(
             state = listState,
             modifier = Modifier
@@ -558,7 +609,7 @@ private fun RowsContent(
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             items(
-                items = sections.withDuplicateSafeLazyKeys { it.key },
+                items = keyedSections,
                 key = { it.lazyKey },
             ) { keyedSection ->
                 val section = keyedSection.value
@@ -629,17 +680,45 @@ private fun LoadingIndicator() {
 }
 
 @Composable
-private fun ErrorMessage(error: String) {
+private fun ErrorMessage(error: String, onRetry: (() -> Unit)? = null) {
     Box(
         modifier = Modifier.fillMaxSize().padding(32.dp),
         contentAlignment = Alignment.Center,
     ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(
+                text = error,
+                style = MaterialTheme.typography.bodyLarge,
+                color = MaterialTheme.colorScheme.error,
+                textAlign = TextAlign.Center,
+            )
+            if (onRetry != null) {
+                Spacer(modifier = Modifier.height(12.dp))
+                TextButton(onClick = onRetry) {
+                    Text(text = stringResource(Res.string.action_retry))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PaginationErrorFooter(error: String, onRetry: () -> Unit) {
+    Column(
+        modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
         Text(
             text = error,
-            style = MaterialTheme.typography.bodyLarge,
+            style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.error,
             textAlign = TextAlign.Center,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
         )
+        TextButton(onClick = onRetry) {
+            Text(text = stringResource(Res.string.action_retry))
+        }
     }
 }
 

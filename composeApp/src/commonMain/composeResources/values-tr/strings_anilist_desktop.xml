@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_anilist_paste_link">Oturum açma bağlantısını yapıştır</string>
+    <string name="settings_anilist_paste_title">AniList oturum açmayı tamamla</string>
+    <string name="settings_anilist_paste_description">Masaüstünde tarayıcı sizi Nuvio’ya otomatik olarak geri göndermeyebilir. Onayladıktan sonra tarayıcınızdaki tam adresi kopyalayın (nuvio://auth/anilist ile başlar ve access_token içerir) ve buraya yapıştırın. Yalnızca erişim belirtecini de yapıştırabilirsiniz.</string>
+    <string name="settings_anilist_paste_label">Oturum açma bağlantısı veya erişim belirteci</string>
+    <string name="settings_anilist_paste_action">Bağlan</string>
+    <string name="settings_anilist_paste_invalid">Bu, bir AniList oturum açma bağlantısına benzemiyor. Tarayıcınızda onayladıktan sonra tam adresi kopyalayıp tekrar deneyin.</string>
+</resources>

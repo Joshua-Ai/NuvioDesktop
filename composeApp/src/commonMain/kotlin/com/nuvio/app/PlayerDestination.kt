@@ -3,10 +3,12 @@ package com.nuvio.app
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import com.nuvio.app.core.ui.NuvioToastController
+import com.nuvio.app.core.ui.background.AppBackgroundRepository
 import com.nuvio.app.features.party.PartyMedia
 import com.nuvio.app.features.player.ExternalPlayerIntentResult
 import com.nuvio.app.features.player.ExternalPlayerPlatform
@@ -14,6 +16,7 @@ import com.nuvio.app.features.player.PlayerLaunch
 import com.nuvio.app.features.player.PlayerLaunchStore
 import com.nuvio.app.features.player.PlayerScreen
 import com.nuvio.app.features.watchprogress.ResumePromptRepository
+import com.nuvio.app.navigation.DetailRoute
 import com.nuvio.app.navigation.NuvioNavigator
 import com.nuvio.app.navigation.PlayerRoute
 
@@ -30,6 +33,13 @@ internal fun PlayerDestination(
     onSystemBackHandlerChanged: (PlayerRoute, (() -> Unit)?) -> Unit,
     onOpenPartyMedia: (PartyMedia) -> Unit,
 ) {
+    // Full-screen player covers the app background: suspend it so the
+    // bitmap + dim layer are not composited under playback (refcounted,
+    // so transition overlap with another player entry is safe).
+    DisposableEffect(route) {
+        AppBackgroundRepository.suspend()
+        onDispose { AppBackgroundRepository.resume() }
+    }
     val popBack = rememberGuardedPopBackStack(
         navController = navController,
         route = route,
@@ -158,6 +168,24 @@ internal fun PlayerDestination(
         } } else null,
         onOpenExternalUrl = { url ->
             openExternalStreamUrl(url)
+        },
+        // Movie-recommendation card: the player runtime releases the engine
+        // and pops this route (the guarded onBack path, incl. fullscreen
+        // restore) before invoking this, so here we only push details.
+        // Skip if the pop did not happen (player still current on a
+        // multi-route stack) rather than stacking details over the player;
+        // a single-route stack means the pop was delegated to the external
+        // (SwiftUI) host, whose currentRoute lags behind.
+        onOpenMetaDetails = { preview ->
+            if (navController.currentRoute != route || navController.routes.size <= 1) {
+                navController.navigate(
+                    DetailRoute(
+                        type = preview.type,
+                        id = preview.id,
+                        title = preview.name,
+                    ),
+                )
+            }
         },
         onOpenPartyMedia = onOpenPartyMedia,
         modifier = Modifier.fillMaxSize(),

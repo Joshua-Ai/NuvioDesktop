@@ -5,7 +5,7 @@ import java.util.Locale
 
 internal object PluginStorage {
     private const val pluginsStateKey = "plugins_state"
-    private val store = DesktopStorage.store("nuvio_plugins")
+    private val store = DesktopStorage.secureStore("nuvio_plugins")
 
     fun loadState(profileId: Int): String? =
         store.getString("${pluginsStateKey}_$profileId")
@@ -29,6 +29,12 @@ internal object PluginStorage {
         val key = scraperCodeKey(profileId, scraperId)
         if (!overwrite && store.contains(key)) return true
         return runCatching { store.putString(key, code) }.isSuccess
+    }
+
+    /** Profile deletion: erase the state payload and every cached scraper code. */
+    fun removeProfile(profileId: Int) {
+        store.remove("${pluginsStateKey}_$profileId")
+        store.removeByPrefix("scraper_code_${profileId}_")
     }
 
     fun loadScraperSettings(scraperId: String): String? =

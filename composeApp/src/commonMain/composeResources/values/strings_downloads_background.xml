@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="downloads_background_mode_title">Continue downloads in background</string>
+    <string name="downloads_background_mode_description">Downloads run at full speed while Nuvio is open. When the app is suspended, they continue through the system downloader instead of pausing. Downloads still stop if you swipe Nuvio away.</string>
+    <string name="downloads_delete_failed_retry">Could not delete the downloaded file; it will be retried</string>
+    <string name="downloads_error_source_link_expired">This download link has expired. Retry the download to fetch a fresh link.</string>
+</resources>

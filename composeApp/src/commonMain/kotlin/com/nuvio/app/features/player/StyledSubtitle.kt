@@ -156,12 +156,33 @@ internal fun StyledSubtitleText(
                 }
             }
             val origin = Offset(textLeft, paddingY)
-            drawRoundRect(
-                color = style.backgroundColor,
-                topLeft = Offset(left, 0f),
-                size = androidx.compose.ui.geometry.Size(boxWidth, size.height),
-                cornerRadius = CornerRadius(radius),
-            )
+            if (style.appearance.backgroundPerLine && layout.lineCount > 1) {
+                // Fit the background to each line instead of one box around the whole subtitle.
+                for (line in 0 until layout.lineCount) {
+                    val lineBoxLeft = when (horizontal) {
+                        SubtitleHorizontalPosition.CENTER ->
+                            (size.width - (layout.getLineRight(line) - layout.getLineLeft(line) + paddingX * 2)) / 2f
+                        SubtitleHorizontalPosition.START -> left + (layout.getLineLeft(line) - lineLeft)
+                        SubtitleHorizontalPosition.END -> left + (layout.getLineLeft(line) - lineLeft)
+                    }
+                    drawRoundRect(
+                        color = style.backgroundColor,
+                        topLeft = Offset(lineBoxLeft, layout.getLineTop(line)),
+                        size = androidx.compose.ui.geometry.Size(
+                            layout.getLineRight(line) - layout.getLineLeft(line) + paddingX * 2,
+                            layout.getLineBottom(line) - layout.getLineTop(line) + paddingY,
+                        ),
+                        cornerRadius = CornerRadius(radius),
+                    )
+                }
+            } else {
+                drawRoundRect(
+                    color = style.backgroundColor,
+                    topLeft = Offset(left, 0f),
+                    size = androidx.compose.ui.geometry.Size(boxWidth, size.height),
+                    cornerRadius = CornerRadius(radius),
+                )
+            }
             if (style.outlineEnabled && outline > 0) {
                 drawText(
                     outlineLayout, color = style.outlineColor.copy(alpha = style.outlineColor.alpha * style.textColor.alpha),

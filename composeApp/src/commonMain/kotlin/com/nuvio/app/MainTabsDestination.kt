@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Tv
 import androidx.compose.material3.Scaffold
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -46,6 +47,8 @@ import com.nuvio.app.core.ui.DesktopNavigationBar
 import com.nuvio.app.core.ui.FloatingNavigationBar
 import com.nuvio.app.core.ui.FloatingNavigationItem
 import com.nuvio.app.core.ui.PlatformBackHandler
+import com.nuvio.app.core.ui.background.isGlassUiActive
+import com.nuvio.app.core.ui.background.rememberLiveBlurEnabled
 import com.nuvio.app.core.ui.rememberNuvioNavBarScrollState
 import com.nuvio.app.features.home.HomeCatalogSettingsRepository
 import com.nuvio.app.features.profiles.NuvioProfile
@@ -58,6 +61,7 @@ import dev.chrisbanes.haze.rememberHazeState
 import nuvio.composeapp.generated.resources.Res
 import nuvio.composeapp.generated.resources.compose_nav_home
 import nuvio.composeapp.generated.resources.compose_nav_library
+import nuvio.composeapp.generated.resources.compose_nav_live_tv
 import nuvio.composeapp.generated.resources.compose_nav_profile
 import nuvio.composeapp.generated.resources.compose_nav_search
 import nuvio.composeapp.generated.resources.compose_nav_settings
@@ -75,6 +79,7 @@ internal fun MainTabsDestination(
     liquidGlassNativeTabBarSupported: Boolean,
     liquidGlassNativeTabBarEnabled: Boolean,
     desktopNavigationLayout: DesktopNavigationLayout,
+    showLiveTvInNavigation: Boolean,
     requests: AppTabRequests,
     state: AppTabState,
     actions: (isTabletLayout: Boolean) -> AppTabActions,
@@ -126,34 +131,56 @@ internal fun MainTabsDestination(
             0.dp
         }
         val navBarGlowEnabled by ThemeSettingsRepository.navBarGlowEnabled.collectAsStateWithLifecycle()
+        val navBarDefaultIconColorEnabled by
+            ThemeSettingsRepository.navBarDefaultIconColorEnabled.collectAsStateWithLifecycle()
+        val navBarDefaultIconColor by
+            ThemeSettingsRepository.navBarDefaultIconColor.collectAsStateWithLifecycle()
+        val navBarDefaultIconColorOverride = if (navBarDefaultIconColorEnabled) {
+            Color(navBarDefaultIconColor or 0xFF000000.toInt())
+        } else {
+            null
+        }
         var isTopProfileSwitcherOpen by remember { mutableStateOf(false) }
         val needsFloatingNavigationItems = useDesktopTopBar ||
             (isTabletLayout && !useNativeBottomTabs && !isDesktop) ||
             (!isDesktop && !isTabletLayout && !useNativeBottomTabs && navBarStyleSetting != NavBarStyle.CLASSIC)
         val floatingNavigationItems = if (needsFloatingNavigationItems) {
-            listOf(
-                FloatingNavigationItem(
+            buildList {
+                add(FloatingNavigationItem(
                     selected = selectedTab == AppScreenTab.Home,
                     onClick = { onTabSelected(AppScreenTab.Home) },
                     icon = Icons.Filled.Home,
                     label = stringResource(Res.string.compose_nav_home),
-                ),
-                FloatingNavigationItem(
+                    focusId = "top_nav_${AppScreenTab.Home.controllerFocusName}",
+                ))
+                add(FloatingNavigationItem(
                     selected = selectedTab == AppScreenTab.Search,
                     onClick = { onTabSelected(AppScreenTab.Search) },
                     drawable = Res.drawable.sidebar_search,
                     label = stringResource(Res.string.compose_nav_search),
-                ),
-                FloatingNavigationItem(
+                    focusId = "top_nav_${AppScreenTab.Search.controllerFocusName}",
+                ))
+                add(FloatingNavigationItem(
                     selected = selectedTab == AppScreenTab.Library,
                     onClick = { onTabSelected(AppScreenTab.Library) },
                     drawable = Res.drawable.sidebar_library,
                     label = stringResource(Res.string.compose_nav_library),
-                ),
-                FloatingNavigationItem(
+                    focusId = "top_nav_${AppScreenTab.Library.controllerFocusName}",
+                ))
+                if (showLiveTvInNavigation) {
+                    add(FloatingNavigationItem(
+                        selected = selectedTab == AppScreenTab.LiveTv,
+                        onClick = { onTabSelected(AppScreenTab.LiveTv) },
+                        icon = Icons.Filled.Tv,
+                        label = stringResource(Res.string.compose_nav_live_tv),
+                        focusId = "top_nav_${AppScreenTab.LiveTv.controllerFocusName}",
+                    ))
+                }
+                add(FloatingNavigationItem(
                     selected = selectedTab == AppScreenTab.Settings,
                     onClick = { onTabSelected(AppScreenTab.Settings) },
                     label = stringResource(if (isDesktop) Res.string.compose_nav_settings else Res.string.compose_nav_profile),
+                    focusId = "top_nav_${AppScreenTab.Settings.controllerFocusName}",
                     content = { onClick ->
                         ProfileSwitcherTab(
                             selected = selectedTab == AppScreenTab.Settings,
@@ -166,8 +193,8 @@ internal fun MainTabsDestination(
                             popupBelowAnchor = isDesktop || isTabletLayout,
                         )
                     },
-                ),
-            )
+                ))
+            }
         } else {
             emptyList()
         }
@@ -199,6 +226,14 @@ internal fun MainTabsDestination(
                             icon = Res.drawable.sidebar_library,
                             contentDescription = stringResource(Res.string.compose_nav_library),
                         )
+                        if (showLiveTvInNavigation) {
+                            NavItem(
+                                selected = selectedTab == AppScreenTab.LiveTv,
+                                onClick = { onTabSelected(AppScreenTab.LiveTv) },
+                                icon = Icons.Filled.Tv,
+                                contentDescription = stringResource(Res.string.compose_nav_live_tv),
+                            )
+                        }
                         NavItem(
                             selected = selectedTab == AppScreenTab.Settings,
                             onClick = { onTabSelected(AppScreenTab.Settings) },
@@ -215,13 +250,20 @@ internal fun MainTabsDestination(
             },
         ) { innerPadding ->
             Box(modifier = Modifier.fillMaxSize()) {
-                val requiresNavBarHaze = if (useDesktopTopBar) {
+                // Every hazeEffect consumer (desktop top bar, floating
+                // pill, profile popup) already skips live blur in
+                // performance mode / static glass; attaching hazeSource
+                // to the whole tab host anyway paid the capture cost on
+                // low-end GPUs for a blur nobody sampled.
+                val liveBlurEnabled = rememberLiveBlurEnabled()
+                val glassActive = isGlassUiActive()
+                val requiresNavBarHaze = (if (useDesktopTopBar) {
                     true
                 } else if (isTabletLayout) {
                     useFloatingTopBar
                 } else {
                     !useNativeBottomTabs && navBarStyleSetting != NavBarStyle.CLASSIC
-                }
+                }) && liveBlurEnabled && !glassActive
                 val navBarUsesScrollState = !useDesktopSidebar && (
                     useDesktopTopBar ||
                         useFloatingTopBar ||
@@ -257,10 +299,12 @@ internal fun MainTabsDestination(
                 if (useDesktopSidebar) {
                     DesktopHoverSidebarHost(
                         selectedTab = selectedTab,
+                        showLiveTv = showLiveTvInNavigation,
                         navBarStyleSetting = navBarStyleSetting,
                         onTabSelected = onTabSelected,
                         onProfileSelected = onProfileSelected,
                         onAddProfileRequested = onAddProfileRequested,
+                        defaultIconColorOverride = navBarDefaultIconColorOverride,
                         modifier = Modifier.align(Alignment.CenterStart),
                     )
                 }
@@ -268,6 +312,7 @@ internal fun MainTabsDestination(
                 if (useFloatingTopBar) {
                     TabletFloatingTopBar(
                         selectedTab = selectedTab,
+                        showLiveTv = showLiveTvInNavigation,
                         onTabSelected = onTabSelected,
                         onProfileSelected = onProfileSelected,
                         onAddProfileRequested = onAddProfileRequested,
@@ -276,6 +321,7 @@ internal fun MainTabsDestination(
                         hazeState = navBarHazeState,
                         scrollState = navBarScrollState,
                         windowWidth = screenWidth,
+                        defaultIconColorOverride = navBarDefaultIconColorOverride,
                     )
                 }
 
@@ -292,6 +338,7 @@ internal fun MainTabsDestination(
                         compactSize = true,
                         items = floatingNavigationItems,
                         glowEnabled = navBarGlowEnabled,
+                        defaultIconColorOverride = navBarDefaultIconColorOverride,
                     )
                 }
 
@@ -310,6 +357,7 @@ internal fun MainTabsDestination(
                         profileSwitcherOpen = isTopProfileSwitcherOpen,
                         windowWidth = screenWidth,
                         glowEnabled = navBarGlowEnabled,
+                        defaultIconColorOverride = navBarDefaultIconColorOverride,
                     )
                 }
 
@@ -325,6 +373,7 @@ internal fun MainTabsDestination(
                         hazeState = navBarHazeState,
                         items = floatingNavigationItems,
                         glowEnabled = navBarGlowEnabled,
+                        defaultIconColorOverride = navBarDefaultIconColorOverride,
                     )
                 }
             }
@@ -335,10 +384,12 @@ internal fun MainTabsDestination(
 @Composable
 private fun DesktopHoverSidebarHost(
     selectedTab: AppScreenTab,
+    showLiveTv: Boolean,
     navBarStyleSetting: NavBarStyle,
     onTabSelected: (AppScreenTab) -> Unit,
     onProfileSelected: (NuvioProfile) -> Unit,
     onAddProfileRequested: () -> Unit,
+    defaultIconColorOverride: Color? = null,
     modifier: Modifier = Modifier,
 ) {
     val sidebarHoverSource = remember { MutableInteractionSource() }
@@ -359,6 +410,7 @@ private fun DesktopHoverSidebarHost(
 
     DesktopHoverSidebar(
         selectedTab = selectedTab,
+        showLiveTv = showLiveTv,
         onTabSelected = onTabSelected,
         onProfileSelected = onProfileSelected,
         onAddProfileRequested = onAddProfileRequested,
@@ -372,6 +424,7 @@ private fun DesktopHoverSidebarHost(
         hoverSource = sidebarHoverSource,
         profileStackVisible = isProfileStackVisible,
         onProfileStackVisibleChange = { isProfileStackVisible = it },
+        defaultIconColorOverride = defaultIconColorOverride,
         modifier = modifier,
     )
 }

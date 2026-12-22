@@ -61,6 +61,25 @@ fun CalendarScreen(
     var viewMode by remember { mutableStateOf(CalendarRepository.viewMode()) }
     var monthIndex by rememberSaveable { mutableIntStateOf(CalendarMonth.of(state.today).index) }
     var selectedDay by rememberSaveable { mutableLongStateOf(state.today) }
+    // The "today" the selection was made on, so a selection restored on a
+    // later day (or left open past midnight) can be told apart from a
+    // deliberately chosen day.
+    var selectionAnchorDay by rememberSaveable { mutableLongStateOf(state.today) }
+
+    LaunchedEffect(state.today, state.firstMonth, state.lastMonth, state.hasRefreshed, state.daysByDate.isEmpty()) {
+        val (resolvedDay, resolvedMonth) = resolveCalendarSelection(
+            selectedDay = selectedDay,
+            monthIndex = monthIndex,
+            selectionAnchorDay = selectionAnchorDay,
+            today = state.today,
+            firstMonth = state.firstMonth,
+            lastMonth = state.lastMonth,
+            validateRange = state.hasRefreshed || state.daysByDate.isNotEmpty(),
+        )
+        selectedDay = resolvedDay
+        monthIndex = resolvedMonth
+        selectionAnchorDay = state.today
+    }
     val firstDayOfWeek = remember { firstDayOfWeek() }
 
     LaunchedEffect(Unit) {
@@ -79,10 +98,12 @@ fun CalendarScreen(
     val changeMonth: (CalendarMonth) -> Unit = { target ->
         monthIndex = target.index
         selectedDay = if (target == CalendarMonth.of(state.today)) state.today else target.firstDay
+        selectionAnchorDay = state.today
     }
     val selectDay: (Long) -> Unit = { day ->
         selectedDay = day
         monthIndex = CalendarMonth.of(day).index
+        selectionAnchorDay = state.today
     }
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {

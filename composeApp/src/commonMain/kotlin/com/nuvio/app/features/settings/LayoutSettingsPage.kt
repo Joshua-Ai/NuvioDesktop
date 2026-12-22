@@ -35,7 +35,6 @@ import nuvio.composeapp.generated.resources.cd_selected
 import nuvio.composeapp.generated.resources.compose_settings_page_hover_preview
 import nuvio.composeapp.generated.resources.settings_appearance_desktop_navigation
 import nuvio.composeapp.generated.resources.settings_appearance_desktop_navigation_sheet_title
-import nuvio.composeapp.generated.resources.settings_appearance_desktop_navigation_top_bar
 import nuvio.composeapp.generated.resources.settings_appearance_hover_preview_description
 import nuvio.composeapp.generated.resources.settings_appearance_nav_bar_style_sheet_title
 import nuvio.composeapp.generated.resources.settings_appearance_sidebar_style
@@ -49,6 +48,10 @@ import nuvio.composeapp.generated.resources.compose_settings_page_meta_screen
 import nuvio.composeapp.generated.resources.compose_settings_page_poster_customization
 import nuvio.composeapp.generated.resources.compose_settings_page_streams
 import nuvio.composeapp.generated.resources.compose_settings_root_streams_description
+import nuvio.composeapp.generated.resources.settings_appearance_catalog_accent
+import nuvio.composeapp.generated.resources.settings_appearance_dynamic_artwork_background
+import nuvio.composeapp.generated.resources.settings_appearance_dynamic_artwork_background_description
+import nuvio.composeapp.generated.resources.settings_appearance_catalog_accent_description
 import nuvio.composeapp.generated.resources.settings_appearance_continue_watching_description
 import nuvio.composeapp.generated.resources.settings_appearance_liquid_glass
 import nuvio.composeapp.generated.resources.settings_appearance_liquid_glass_description
@@ -59,6 +62,8 @@ import nuvio.composeapp.generated.resources.settings_appearance_section_home
 import nuvio.composeapp.generated.resources.settings_appearance_section_streams
 import nuvio.composeapp.generated.resources.settings_content_discovery_homescreen_description
 import nuvio.composeapp.generated.resources.settings_content_discovery_meta_screen_description
+import nuvio.composeapp.generated.resources.settings_nav_bar_glow
+import nuvio.composeapp.generated.resources.settings_nav_bar_glow_description
 import nuvio.composeapp.generated.resources.settings_nav_bar_glow_off
 import nuvio.composeapp.generated.resources.settings_nav_bar_glow_on
 import nuvio.composeapp.generated.resources.settings_nav_bar_summary
@@ -75,6 +80,13 @@ internal fun LazyListScope.layoutSettingsContent(
     onHoverPreviewClick: () -> Unit,
 ) {
     item {
+        val showCatalogAccentEnabled by remember {
+            ThemeSettingsRepository.ensureLoaded()
+            ThemeSettingsRepository.showCatalogAccentEnabled
+        }.collectAsStateWithLifecycle()
+        val dynamicArtworkBackgroundEnabled by remember {
+            ThemeSettingsRepository.dynamicArtworkBackgroundEnabled
+        }.collectAsStateWithLifecycle()
         SettingsSection(
             title = stringResource(Res.string.settings_appearance_section_home),
             isTablet = isTablet,
@@ -109,6 +121,24 @@ internal fun LazyListScope.layoutSettingsContent(
                         onClick = onHoverPreviewClick,
                     )
                 }
+                SettingsGroupDivider(isTablet = isTablet)
+                SettingsSwitchRow(
+                    title = stringResource(Res.string.settings_appearance_catalog_accent),
+                    description = stringResource(Res.string.settings_appearance_catalog_accent_description),
+                    checked = showCatalogAccentEnabled,
+                    isTablet = isTablet,
+                    onCheckedChange = ThemeSettingsRepository::setShowCatalogAccent,
+                )
+                SettingsGroupDivider(isTablet = isTablet)
+                SettingsSwitchRow(
+                    title = stringResource(Res.string.settings_appearance_dynamic_artwork_background),
+                    description = stringResource(
+                        Res.string.settings_appearance_dynamic_artwork_background_description,
+                    ),
+                    checked = dynamicArtworkBackgroundEnabled,
+                    isTablet = isTablet,
+                    onCheckedChange = ThemeSettingsRepository::setDynamicArtworkBackground,
+                )
             }
         }
     }
@@ -152,6 +182,10 @@ internal fun LazyListScope.layoutSettingsContent(
             }.collectAsStateWithLifecycle()
             val selectedNavBarStyle by ThemeSettingsRepository.navBarStyle.collectAsStateWithLifecycle()
             val glowEnabled by ThemeSettingsRepository.navBarGlowEnabled.collectAsStateWithLifecycle()
+            val defaultIconColorEnabled by
+                ThemeSettingsRepository.navBarDefaultIconColorEnabled.collectAsStateWithLifecycle()
+            val defaultIconColor by
+                ThemeSettingsRepository.navBarDefaultIconColor.collectAsStateWithLifecycle()
             val liquidGlassNativeTabBarEnabled by ThemeSettingsRepository.liquidGlassNativeTabBarEnabled.collectAsStateWithLifecycle()
             val effectiveNavBarStyle = if (isTablet) NavBarStyle.COMPACT else selectedNavBarStyle
             val navBarStyleAvailable = !isIos
@@ -170,19 +204,16 @@ internal fun LazyListScope.layoutSettingsContent(
                         )
                     }
                     if (isDesktop) {
+                        // Always show (and allow changing) the stored layout:
+                        // below the tablet breakpoint the sidebar collapses
+                        // to the top bar at render time, but the preference
+                        // itself must not be misreported as "Top Bar" or
+                        // become unchangeable in a narrow/split window.
                         SettingsNavigationRow(
                             title = stringResource(Res.string.settings_appearance_desktop_navigation),
-                            description = if (isTablet) {
-                                stringResource(desktopNavigationLayout.labelRes)
-                            } else {
-                                stringResource(Res.string.settings_appearance_desktop_navigation_top_bar)
-                            },
+                            description = stringResource(desktopNavigationLayout.labelRes),
                             isTablet = isTablet,
-                            onClick = {
-                                if (isTablet) {
-                                    showDesktopNavigationSheet = true
-                                }
-                            },
+                            onClick = { showDesktopNavigationSheet = true },
                         )
                         SettingsGroupDivider(isTablet = isTablet)
                         val isSidebarActive = isTablet && desktopNavigationLayout == DesktopNavigationLayout.Sidebar
@@ -194,7 +225,15 @@ internal fun LazyListScope.layoutSettingsContent(
                                     Res.string.settings_appearance_top_bar_style
                                 },
                             ),
-                            description = stringResource(selectedNavBarStyle.labelRes),
+                            description = if (floatingNavigationGlowSupported && !isSidebarActive) {
+                                stringResource(
+                                    Res.string.settings_nav_bar_summary,
+                                    stringResource(selectedNavBarStyle.labelRes),
+                                    stringResource(if (glowEnabled) Res.string.settings_nav_bar_glow_on else Res.string.settings_nav_bar_glow_off),
+                                )
+                            } else {
+                                stringResource(selectedNavBarStyle.labelRes)
+                            },
                             isTablet = isTablet,
                             onClick = { showNavBarStyleSheet = true },
                         )
@@ -232,6 +271,16 @@ internal fun LazyListScope.layoutSettingsContent(
                     selectedStyle = selectedNavBarStyle,
                     isTablet = isTablet,
                     desktopNavigationLayout = desktopNavigationLayout,
+                    glowEnabled = glowEnabled,
+                    onGlowChanged = ThemeSettingsRepository::setNavBarGlowEnabled,
+                    defaultIconColorEnabled = defaultIconColorEnabled,
+                    onDefaultIconColorEnabledChanged =
+                        ThemeSettingsRepository::setNavBarDefaultIconColorEnabled,
+                    defaultIconColor = defaultIconColor,
+                    onDefaultIconColorChanged =
+                        ThemeSettingsRepository::updateNavBarDefaultIconColor,
+                    onSaveDefaultIconColor =
+                        ThemeSettingsRepository::saveNavBarDefaultIconColorSettings,
                     onStyleSelected = {
                         ThemeSettingsRepository.setNavBarStyle(it)
                         showNavBarStyleSheet = false
@@ -245,6 +294,14 @@ internal fun LazyListScope.layoutSettingsContent(
                     onStyleSelected = ThemeSettingsRepository::setNavBarStyle,
                     glowEnabled = glowEnabled,
                     onGlowChanged = ThemeSettingsRepository::setNavBarGlowEnabled,
+                    defaultIconColorEnabled = defaultIconColorEnabled,
+                    onDefaultIconColorEnabledChanged =
+                        ThemeSettingsRepository::setNavBarDefaultIconColorEnabled,
+                    defaultIconColor = defaultIconColor,
+                    onDefaultIconColorChanged =
+                        ThemeSettingsRepository::updateNavBarDefaultIconColor,
+                    onSaveDefaultIconColor =
+                        ThemeSettingsRepository::saveNavBarDefaultIconColorSettings,
                     onDismiss = { showNavBarStyleSheet = false },
                 )
             }
@@ -318,6 +375,13 @@ private fun NavBarStyleBottomSheet(
     selectedStyle: NavBarStyle,
     isTablet: Boolean = true,
     desktopNavigationLayout: DesktopNavigationLayout = DesktopNavigationLayout.Default,
+    glowEnabled: Boolean = true,
+    onGlowChanged: (Boolean) -> Unit = {},
+    defaultIconColorEnabled: Boolean = false,
+    onDefaultIconColorEnabledChanged: (Boolean) -> Unit = {},
+    defaultIconColor: Int = DEFAULT_NAV_BAR_ICON_COLOR,
+    onDefaultIconColorChanged: (Int) -> Unit = {},
+    onSaveDefaultIconColor: () -> Unit = {},
     onStyleSelected: (NavBarStyle) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -334,6 +398,7 @@ private fun NavBarStyleBottomSheet(
 
     NuvioModalBottomSheet(
         onDismissRequest = {
+            onSaveDefaultIconColor()
             coroutineScope.launch {
                 dismissNuvioBottomSheet(sheetState = sheetState, onDismiss = onDismiss)
             }
@@ -369,6 +434,7 @@ private fun NavBarStyleBottomSheet(
                 NuvioBottomSheetActionRow(
                     title = rowTitle,
                     onClick = {
+                        onSaveDefaultIconColor()
                         onStyleSelected(style)
                         coroutineScope.launch {
                             dismissNuvioBottomSheet(sheetState = sheetState, onDismiss = onDismiss)
@@ -383,6 +449,31 @@ private fun NavBarStyleBottomSheet(
                             )
                         }
                     },
+                )
+            }
+            // Desktop top bar consumes navBarGlowEnabled
+            // (DesktopNavigationBar); the sidebar does not, so the row is
+            // hidden there instead of being a dead toggle.
+            if (floatingNavigationGlowSupported && !isSidebarActive) {
+                item {
+                    NuvioBottomSheetDivider()
+                    SettingsSwitchRow(
+                        title = stringResource(Res.string.settings_nav_bar_glow),
+                        description = stringResource(Res.string.settings_nav_bar_glow_description),
+                        checked = glowEnabled,
+                        isTablet = isTablet,
+                        onCheckedChange = onGlowChanged,
+                    )
+                }
+            }
+            // Unselected icon colour applies to top bar and sidebar alike.
+            item {
+                NavBarDefaultIconColorSection(
+                    isTablet = isTablet,
+                    enabled = defaultIconColorEnabled,
+                    onEnabledChanged = onDefaultIconColorEnabledChanged,
+                    color = defaultIconColor,
+                    onColorChanged = onDefaultIconColorChanged,
                 )
             }
         }

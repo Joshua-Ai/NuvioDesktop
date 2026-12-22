@@ -38,6 +38,21 @@ class LibraryServerContentTest {
     }
 
     @Test
+    fun publishesShelvesIncrementally() = runTest {
+        installFakeServer(FakeServerProvider(movieCount = 5))
+        val partials = mutableListOf<List<LibraryServerShelf>>()
+
+        val shelves = loadServerShelves(onPartialShelves = { partials += it })
+
+        assertEquals(2, shelves.size)
+        // At least the first completed shelf is published before the
+        // full result, and partials only grow.
+        assertTrue(partials.isNotEmpty())
+        assertTrue(partials.zipWithNext().all { (a, b) -> b.size >= a.size })
+        assertTrue(partials.all { partial -> partial.all { it.section?.items?.isNotEmpty() == true } })
+    }
+
+    @Test
     fun skipsDisabledServers() = runTest {
         val connection = installFakeServer()
         ServerRepository.setEnabled(connection.id, false)

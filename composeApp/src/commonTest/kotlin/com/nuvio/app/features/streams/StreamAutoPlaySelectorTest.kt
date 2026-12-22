@@ -246,7 +246,7 @@ class StreamAutoPlaySelectorTest {
         val pending = stream(
             addonName = "Torrentio",
             name = "The Show 1080p",
-            infoHash = "hash-pending",
+            infoHash = "0123456789abcdef0123456789abcdef01234567",
             cacheState = StreamDebridCacheState.CHECKING,
         )
 
@@ -271,7 +271,7 @@ class StreamAutoPlaySelectorTest {
         val pending = stream(
             addonName = "Torrentio",
             name = "The Show 1080p",
-            infoHash = "hash-pending",
+            infoHash = "0123456789abcdef0123456789abcdef01234567",
             cacheState = StreamDebridCacheState.CHECKING,
         )
         val direct = stream(

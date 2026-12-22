@@ -64,6 +64,10 @@ object MdbListMetadataService {
         return meta.copy(externalRatings = ratings)
     }
 
+    fun trimCache() {
+        if (ratingsRepository.isInitialized()) repository.trimCache()
+    }
+
     fun clearCache() {
         if (ratingsRepository.isInitialized()) repository.clearCache()
     }

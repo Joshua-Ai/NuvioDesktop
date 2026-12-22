@@ -7,9 +7,21 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
+
+private const val MAX_STREAMS_PER_ADDON = 500
+
+// Display text from an untrusted addon is capped at parse time so a
+// pathological name/description cannot produce giant cards or expensive
+// text layout. URLs/hashes are never capped (signed URLs can be long).
+private const val MAX_DISPLAY_TEXT_LENGTH = 512
+private const val MAX_STRING_LIST_ENTRIES = 100
+private const val MAX_SUBTITLES_PER_STREAM = 50
+private const val MAX_HEADER_ENTRIES = 32
+private const val MAX_HEADER_NAME_LENGTH = 128
+// Header values / subtitle URLs can carry signed tokens; cap generously.
+private const val MAX_HEADER_VALUE_LENGTH = 8192
+private const val MAX_LIST_ENTRY_LENGTH = 2048
 
 object StreamParser {
     private val json = Json { ignoreUnknownKeys = true }
@@ -20,66 +32,81 @@ object StreamParser {
         addonId: String,
         addonLogo: String? = null,
     ): List<StreamItem> {
-        val root = json.parseToJsonElement(payload).jsonObject
+        // A non-object root used to throw away the whole addon response.
+        val root = json.parseToJsonElement(payload) as? JsonObject ?: return emptyList()
         val streamsArray = root["streams"] as? JsonArray ?: return emptyList()
-        return streamsArray.mapNotNull { element ->
-            val obj = element as? JsonObject ?: return@mapNotNull null
-            val url = obj.string("url")
-            val infoHash = obj.string("infoHash")
-            val externalUrl = obj.string("externalUrl")
-            val ytId = obj.string("ytId")?.trim()?.takeIf { it.isNotEmpty() }
-            val clientResolve = obj.objectValue("clientResolve")?.toClientResolve()
-            val nzbUrl = obj.string("nzbUrl")?.trim()?.takeIf { it.isNotEmpty() }
-
-            // Must have at least one source or external target.
-            if (url == null && infoHash == null && externalUrl == null && ytId == null && clientResolve == null && nzbUrl == null) {
-                return@mapNotNull null
-            }
-
-            val hintsObj = obj["behaviorHints"] as? JsonObject
-            val proxyHeaders = hintsObj
-                ?.objectValue("proxyHeaders")
-                ?.toProxyHeaders()
-            StreamItem(
-                name = obj.string("name"),
-                title = obj.string("title"),
-                description = obj.string("description") ?: obj.string("title"),
-                url = url,
-                infoHash = infoHash,
-                fileIdx = obj.int("fileIdx"),
-                externalUrl = externalUrl,
-                ytId = ytId,
-                sources = obj.stringList("sources"),
-                addonName = addonName,
-                addonId = addonId,
-                addonLogo = addonLogo,
-                streamType = normalizeStreamType(obj.string("type")),
-                clientResolve = clientResolve,
-                externalSubtitles = obj.subtitles(),
-                nzbUrl = nzbUrl,
-                nzbServers = obj.stringList("servers"),
-                fileMustInclude = obj.string("fileMustInclude"),
-                behaviorHints = StreamBehaviorHints(
-                    bingeGroup = hintsObj?.string("bingeGroup"),
-                    notWebReady = (hintsObj?.boolean("notWebReady") ?: false) || proxyHeaders != null,
-                    videoHash = hintsObj?.string("videoHash"),
-                    videoSize = hintsObj?.long("videoSize"),
-                    filename = hintsObj?.string("filename"),
-                    proxyHeaders = proxyHeaders,
-                    clearKeys = hintsObj?.get("clearKeys").toStreamClearKeys(),
-                ),
-            )
+        // Cap per-addon streams: a pathological addon returning thousands
+        // would flow into every O(n) presentation/ranking pass.
+        return streamsArray.take(MAX_STREAMS_PER_ADDON).mapNotNull { element ->
+            // One malformed stream must not kill the addon's whole result set.
+            runCatching { parseStream(element, addonName, addonId, addonLogo) }.getOrNull()
         }
     }
 
+    private fun parseStream(
+        element: kotlinx.serialization.json.JsonElement,
+        addonName: String,
+        addonId: String,
+        addonLogo: String?,
+    ): StreamItem? {
+        val obj = element as? JsonObject ?: return null
+        val url = obj.string("url")
+        val infoHash = obj.string("infoHash")
+        val externalUrl = obj.string("externalUrl")
+        val ytId = obj.string("ytId")?.trim()?.takeIf { it.isNotEmpty() }
+        val clientResolve = obj.objectValue("clientResolve")?.toClientResolve()
+        val nzbUrl = obj.string("nzbUrl")?.trim()?.takeIf { it.isNotEmpty() }
+
+        // Must have at least one source or external target.
+        if (url == null && infoHash == null && externalUrl == null && ytId == null && clientResolve == null && nzbUrl == null) {
+            return null
+        }
+
+        val hintsObj = obj["behaviorHints"] as? JsonObject
+        val proxyHeaders = hintsObj
+            ?.objectValue("proxyHeaders")
+            ?.toProxyHeaders()
+        return StreamItem(
+            name = obj.displayString("name"),
+            title = obj.displayString("title"),
+            description = obj.displayString("description") ?: obj.displayString("title"),
+            url = url,
+            infoHash = infoHash,
+            fileIdx = obj.int("fileIdx"),
+            externalUrl = externalUrl,
+            ytId = ytId,
+            sources = obj.stringList("sources"),
+            addonName = addonName,
+            addonId = addonId,
+            addonLogo = addonLogo,
+            streamType = normalizeStreamType(obj.string("type")),
+            clientResolve = clientResolve,
+            externalSubtitles = obj.subtitles(),
+            nzbUrl = nzbUrl,
+            nzbServers = obj.stringList("servers"),
+            fileMustInclude = obj.string("fileMustInclude"),
+            behaviorHints = StreamBehaviorHints(
+                bingeGroup = hintsObj?.displayString("bingeGroup"),
+                notWebReady = (hintsObj?.boolean("notWebReady") ?: false) || proxyHeaders != null,
+                videoHash = hintsObj?.string("videoHash"),
+                videoSize = hintsObj?.long("videoSize"),
+                filename = hintsObj?.displayString("filename"),
+                proxyHeaders = proxyHeaders,
+                clearKeys = hintsObj?.get("clearKeys").toStreamClearKeys(),
+            ),
+        )
+    }
+
     private fun JsonObject.subtitles(): List<StreamSubtitle> =
-        (this["subtitles"] as? JsonArray)?.mapNotNull { element ->
+        (this["subtitles"] as? JsonArray)?.take(MAX_SUBTITLES_PER_STREAM)?.mapNotNull { element ->
             val subtitle = element as? JsonObject ?: return@mapNotNull null
             val url = subtitle.subtitleText("url") ?: return@mapNotNull null
             StreamSubtitle(
-                url = url,
-                language = subtitle.subtitleText("lang") ?: subtitle.subtitleText("language") ?: "und",
-                name = subtitle.subtitleText("label") ?: subtitle.subtitleText("name"),
+                url = url.take(MAX_HEADER_VALUE_LENGTH),
+                language = (subtitle.subtitleText("lang") ?: subtitle.subtitleText("language") ?: "und")
+                    .take(MAX_DISPLAY_TEXT_LENGTH),
+                name = (subtitle.subtitleText("label") ?: subtitle.subtitleText("name"))
+                    ?.take(MAX_DISPLAY_TEXT_LENGTH),
             )
         }.orEmpty()
 
@@ -87,40 +114,51 @@ object StreamParser {
         (this[name] as? JsonPrimitive)?.takeIf { it.isString }
             ?.contentOrNull?.trim()?.takeIf(String::isNotEmpty)
 
+    // Safe accessors: `jsonPrimitive` throws when the value is an
+    // object/array, which used to fail the addon's entire response.
     private fun JsonObject.string(name: String): String? =
-        this[name]?.jsonPrimitive?.contentOrNull
+        // Non-string primitives ("url": 123) are not URLs/hashes.
+        (this[name] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull
+
+    private fun JsonObject.displayString(name: String): String? =
+        string(name)?.take(MAX_DISPLAY_TEXT_LENGTH)
 
     private fun JsonObject.int(name: String): Int? =
-        this[name]?.jsonPrimitive?.let { primitive ->
+        (this[name] as? JsonPrimitive)?.let { primitive ->
             primitive.intOrNull ?: primitive.contentOrNull?.toIntOrNull()
         }
 
     private fun JsonObject.long(name: String): Long? =
-        this[name]?.jsonPrimitive?.let { primitive ->
+        (this[name] as? JsonPrimitive)?.let { primitive ->
             primitive.longOrNull ?: primitive.contentOrNull?.toLongOrNull()
         }
 
     private fun JsonObject.boolean(name: String): Boolean? =
-        this[name]?.jsonPrimitive?.booleanOrNull
+        (this[name] as? JsonPrimitive)?.booleanOrNull
 
     private fun JsonObject.objectValue(name: String): JsonObject? =
         this[name] as? JsonObject
 
     private fun JsonObject.stringList(name: String): List<String> =
         (this[name] as? JsonArray)
-            ?.mapNotNull { it.jsonPrimitive.contentOrNull?.takeIf(String::isNotBlank) }
+            ?.take(MAX_STRING_LIST_ENTRIES)
+            ?.mapNotNull {
+                (it as? JsonPrimitive)?.takeIf { primitive -> primitive.isString }
+                    ?.contentOrNull?.takeIf(String::isNotBlank)?.take(MAX_LIST_ENTRY_LENGTH)
+            }
             .orEmpty()
 
     private fun JsonObject.intList(name: String): List<Int> =
         (this[name] as? JsonArray)
-            ?.mapNotNull { it.jsonPrimitive.intOrNull }
+            ?.take(MAX_STRING_LIST_ENTRIES)
+            ?.mapNotNull { (it as? JsonPrimitive)?.intOrNull }
             .orEmpty()
 
     private fun JsonObject.stringMap(): Map<String, String> =
-        entries.mapNotNull { (key, value) ->
-            (value as? JsonPrimitive)?.contentOrNull
+        entries.take(MAX_HEADER_ENTRIES).mapNotNull { (key, value) ->
+            (value as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull
                 ?.takeIf { it.isNotBlank() }
-                ?.let { key to it }
+                ?.let { key.take(MAX_HEADER_NAME_LENGTH) to it.take(MAX_HEADER_VALUE_LENGTH) }
         }.toMap()
 
     private fun JsonObject.toProxyHeaders(): StreamProxyHeaders? {
@@ -142,12 +180,12 @@ object StreamParser {
             fileIdx = int("fileIdx"),
             magnetUri = string("magnetUri"),
             sources = stringList("sources"),
-            torrentName = string("torrentName"),
-            filename = string("filename"),
+            torrentName = displayString("torrentName"),
+            filename = displayString("filename"),
             mediaType = string("mediaType"),
             mediaId = string("mediaId"),
             mediaOnlyId = string("mediaOnlyId"),
-            title = string("title"),
+            title = displayString("title"),
             season = int("season"),
             episode = int("episode"),
             service = string("service"),
@@ -164,8 +202,8 @@ object StreamParser {
 
     private fun JsonObject.toClientResolveRaw(): StreamClientResolveRaw =
         StreamClientResolveRaw(
-            torrentName = string("torrentName"),
-            filename = string("filename"),
+            torrentName = displayString("torrentName"),
+            filename = displayString("filename"),
             size = long("size"),
             folderSize = long("folderSize"),
             tracker = string("tracker"),
@@ -176,8 +214,8 @@ object StreamParser {
 
     private fun JsonObject.toClientResolveParsed(): StreamClientResolveParsed =
         StreamClientResolveParsed(
-            rawTitle = string("raw_title"),
-            parsedTitle = string("parsed_title"),
+            rawTitle = displayString("raw_title"),
+            parsedTitle = displayString("parsed_title"),
             year = int("year"),
             resolution = string("resolution"),
             seasons = intList("seasons"),

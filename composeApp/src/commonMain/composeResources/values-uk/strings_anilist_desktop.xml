@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_anilist_paste_link">Вставити посилання для входу</string>
+    <string name="settings_anilist_paste_title">Завершити вхід до AniList</string>
+    <string name="settings_anilist_paste_description">На комп’ютері браузер може не повернути вас до Nuvio автоматично. Після підтвердження скопіюйте повну адресу з браузера (вона починається з nuvio://auth/anilist і містить access_token) та вставте її сюди. Можна також вставити лише токен доступу.</string>
+    <string name="settings_anilist_paste_label">Посилання для входу або токен доступу</string>
+    <string name="settings_anilist_paste_action">Підключити</string>
+    <string name="settings_anilist_paste_invalid">Це не схоже на посилання для входу до AniList. Скопіюйте повну адресу після підтвердження в браузері та спробуйте ще раз.</string>
+</resources>

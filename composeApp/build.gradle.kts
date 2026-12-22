@@ -1,3 +1,4 @@
+import java.io.RandomAccessFile
 import org.gradle.api.DefaultTask
 import org.gradle.api.file.DirectoryProperty
 import org.gradle.api.file.RegularFileProperty
@@ -409,7 +410,16 @@ fun jpackageCompatibleVersion(version: String): String {
     while (numbers.size < 3) {
         numbers += 0
     }
-    numbers[0] = numbers[0].coerceAtLeast(1)
+    // MSI ProductVersion major must be >= 1, but coercing only 0 -> 1 made
+    // 0.1.44 package as 1.1.44 while a future 1.0.0 would package as 1.0.0,
+    // which Windows Installer treats as a downgrade and blocks. Shifting
+    // every major up by one (0.1.44 -> 1.1.44, 1.0.0 -> 2.0.0) keeps the
+    // mapping strictly monotonic across the 1.0 boundary.
+    numbers[0] += 1
+    require(numbers[0] in 1..255 && numbers[1] in 0..255 && numbers[2] in 0..65535) {
+        "Desktop package version exceeds MSI ProductVersion limits " +
+            "(major/minor <= 255, build <= 65535): $version"
+    }
     return numbers.joinToString(".")
 }
 
@@ -732,10 +742,13 @@ val buildLinuxPlayerBridge = tasks.register<Exec>("buildLinuxPlayerBridge") {
     )
 }
 
-val windowsPlayerBridgeArch = when (System.getProperty("os.arch").lowercase()) {
+val windowsPlayerBridgeArch = when (val hostArch = System.getProperty("os.arch").lowercase()) {
+    "amd64", "x86_64", "x64" -> "x64"
     "aarch64", "arm64" -> "arm64"
-    "x86" -> "x86"
-    else -> "x64"
+    "x86", "i386", "i686" -> "x86"
+    // Never silently label an unknown host x64: verifyWindowsPlayerRuntime
+    // rejects non-x64 Windows packaging (bundled libmpv/engine are x64-only).
+    else -> hostArch
 }
 val windowsPlayerBridgeSource = layout.projectDirectory.file("src/desktopMain/native/windows/player_bridge.cpp")
 val windowsPlayerBridgeOutput = layout.buildDirectory.file("native/windows/player_bridge.dll")
@@ -823,6 +836,11 @@ val windowsPlayerBridgeCommand = if (missingWindowsPlayerBridgeInputs.isNotEmpty
     val compileCommand = listOf(
         "cl",
         "/nologo",
+        // Without /O2 MSVC defaults to /Od: the bridge is on the playback
+        // hot path (per-tick JSON, window layout, WebView2 hosting), so it
+        // must ship optimized. No /arch:AVX2: keep the generic x64 baseline.
+        "/O2",
+        "/DNDEBUG",
         "/EHsc",
         "/std:c++17",
         "/LD",
@@ -840,6 +858,8 @@ val windowsPlayerBridgeCommand = if (missingWindowsPlayerBridgeInputs.isNotEmpty
         "/Fe${cmdQuote(outputFile.absolutePath)}",
         "/link",
         "/NOLOGO",
+        "/OPT:REF",
+        "/OPT:ICF",
         "/INCREMENTAL:NO",
         "/IMPLIB:${cmdQuote(importLibFile.absolutePath)}",
         cmdQuote(windowsWebView2LoaderLib.absolutePath),
@@ -903,12 +923,103 @@ val buildWindowsPlayerBridge = tasks.register<Exec>("buildWindowsPlayerBridge") 
     outputs.file(windowsPlayerBridgeOutput)
     outputs.file(windowsPlayerBridgeImportLib)
     outputs.file(windowsPlayerBridgePdb)
-    onlyIf { !windowsPlayerBridgeOutput.get().asFile.exists() }
+    // No onlyIf-exists guard: it skipped recompilation after player_bridge.cpp
+    // changed, silently packaging a stale bridge. The declared inputs/outputs
+    // already let Gradle skip this task when nothing changed.
     commandLine(windowsPlayerBridgeCommand)
 }
 
+// Fail at packaging time instead of shipping an MSI whose player cannot
+// start: a checkout without Git LFS leaves a ~134-byte pointer file where
+// libmpv-2.dll should be (the real DLL is >100 MB), and a missing WebView2
+// SDK silently drops WebView2Loader.dll from the runtime. This is a separate
+// always-run task because a doFirst on the Sync below would be skipped
+// whenever that task is up-to-date, letting a previously copied pointer file
+// through.
+val verifyWindowsPlayerRuntime = tasks.register("verifyWindowsPlayerRuntime") {
+    notCompatibleWithConfigurationCache("Validates host-local Windows runtime DLLs before packaging.")
+    enabled = isWindowsHost
+    outputs.upToDateWhen { false }
+    doLast {
+        require(windowsPlayerBridgeArch == "x64") {
+            "Windows packaging is x64-only: bundled libmpv-2.dll and " +
+                "nuvio_engine.dll are x64 builds, so a '$windowsPlayerBridgeArch' " +
+                "MSI would ship a player/engine that cannot load. Build on an " +
+                "x64 Windows host (x64 emulation on ARM64 is fine)."
+        }
+        // PE machine type (IMAGE_FILE_MACHINE_AMD64): size checks alone let
+        // an ARM64/x86 DLL of plausible size through to a broken install.
+        fun requireX64Pe(file: File, label: String) {
+            val machine = runCatching {
+                // Header only: libmpv is >100 MB, readBytes() pulled the
+                // whole DLL into the Gradle heap just to check 2 bytes.
+                RandomAccessFile(file, "r").use { raf ->
+                    require(raf.length() > 0x40)
+                    val dos = ByteArray(0x40)
+                    raf.readFully(dos)
+                    require(dos[0] == 'M'.code.toByte() && dos[1] == 'Z'.code.toByte())
+                    fun u16(b: ByteArray, off: Int) =
+                        (b[off].toInt() and 0xFF) or ((b[off + 1].toInt() and 0xFF) shl 8)
+                    val peOffset = u16(dos, 0x3C) or (u16(dos, 0x3E) shl 16)
+                    require(peOffset >= 0 && peOffset + 6L <= raf.length())
+                    val pe = ByteArray(6)
+                    raf.seek(peOffset.toLong())
+                    raf.readFully(pe)
+                    require(pe[0] == 'P'.code.toByte() && pe[1] == 'E'.code.toByte() && pe[2].toInt() == 0 && pe[3].toInt() == 0)
+                    u16(pe, 4)
+                }
+            }.getOrNull()
+            require(machine == 0x8664) {
+                "$label is not an x64 PE binary (machine=" +
+                    (machine?.let { "0x%04x".format(it) } ?: "unreadable") +
+                    ", expected 0x8664): ${file.absolutePath}"
+            }
+        }
+        val libmpv = windowsLibmpvDll
+        require(libmpv != null && libmpv.isFile && libmpv.length() > 1_000_000) {
+            "Bundled Windows libmpv is missing or not materialized from Git LFS " +
+                "(expected a >1 MB libmpv-2.dll, found ${libmpv?.absolutePath ?: "none"}). " +
+                "Run: git lfs pull --include=\"composeApp/src/desktopMain/native/windows/runtime/**\" " +
+                "or pass -Pnuvio.windows.libmpv.runtimeDir=C:/path/to/mpv-dlls."
+        }
+        require(windowsWebView2LoaderDll.isFile) {
+            "WebView2Loader.dll is missing (looked in ${windowsWebView2LoaderDll.absolutePath}). " +
+                "Install the Microsoft.Web.WebView2 NuGet package or pass " +
+                "-Pnuvio.webview2.dir=C:/path/to/microsoft.web.webview2/version."
+        }
+        requireX64Pe(libmpv, "Bundled Windows libmpv")
+        requireX64Pe(windowsWebView2LoaderDll, "WebView2Loader.dll")
+        windowsCppRuntimeDlls.forEach { requireX64Pe(it, it.name) }
+        // Every other DLL copied wholesale into the MSI (prepareWindows-
+        // PlayerRuntime includes *.dll from the runtime dir) plus the
+        // engine and, when already built, the bridge itself: a wrong-arch
+        // file in any of these packaged silently before.
+        windowsLibmpvRuntimeDir?.listFiles { f -> f.isFile && f.extension.equals("dll", true) }
+            ?.forEach { requireX64Pe(it, it.name) }
+        val engineDll = layout.projectDirectory
+            .file("src/desktopMain/native/windows/engine/nuvio_engine.dll").asFile
+        require(engineDll.isFile) { "Bundled nuvio_engine.dll is missing: ${engineDll.absolutePath}" }
+        requireX64Pe(engineDll, "nuvio_engine.dll")
+        // player_bridge.dll itself is not checked here: verify runs before
+        // the bridge compile (fail-fast ordering below), and the x64 host
+        // gate above + vcvars64 already pin its arch; checking a stale
+        // output would block the rebuild that would fix it.
+        val cppRuntimeNames = windowsCppRuntimeDlls.map { it.name }.toSet()
+        require("vcruntime140.dll" in cppRuntimeNames && "msvcp140.dll" in cppRuntimeNames) {
+            "MSVC runtime DLLs (vcruntime140.dll, msvcp140.dll) were not found in C:/Windows/System32; " +
+                "install the Visual Studio C++ workload before packaging."
+        }
+    }
+}
+
+// Fail fast on non-x64 / missing-runtime hosts BEFORE cl.exe runs: without
+// this ordering an ARM64 host compiled (or confusingly failed) the bridge
+// first and only then got the clear x64-only message from verify.
+buildWindowsPlayerBridge.configure { dependsOn(verifyWindowsPlayerRuntime) }
+
 val prepareWindowsPlayerRuntime = tasks.register<Sync>("prepareWindowsPlayerRuntime") {
     enabled = isWindowsHost
+    dependsOn(verifyWindowsPlayerRuntime)
     into(windowsPlayerRuntimeOutput)
     if (windowsWebView2LoaderDll.exists()) {
         from(windowsWebView2LoaderDll)
@@ -997,6 +1108,11 @@ abstract class DownloadUsenetEngineTask : DefaultTask() {
     @TaskAction
     fun download() {
         val binary = outputFile.get().asFile
+        if (binary.isFile) {
+            val existing = MessageDigest.getInstance("SHA-256")
+                .digest(binary.readBytes()).joinToString("") { "%02x".format(it) }
+            if (existing == sha256.get()) return
+        }
         binary.parentFile.mkdirs()
         val partial = File(binary.path + ".part")
         val source = URI(url.get())
@@ -1136,7 +1252,31 @@ abstract class DownloadAudioSyncRuntimeTask : DefaultTask() {
     @TaskAction
     fun download() {
         val aar = outputFile.get().asFile
+        if (aar.isFile) {
+            val existing = MessageDigest.getInstance("SHA-256")
+                .digest(aar.readBytes()).joinToString("") { "%02x".format(it) }
+            if (existing == sha256.get()) return
+        }
         aar.parentFile.mkdirs()
+        // Reuse a previously downloaded, checksum-verified artifact instead
+        // of re-downloading on every build (also lets offline/mirrored
+        // environments pre-seed the file).
+        if (aar.isFile) {
+            val existing = MessageDigest.getInstance("SHA-256")
+                .digest(aar.readBytes()).joinToString("") { "%02x".format(it) }
+            if (existing == sha256.get()) return
+        }
+        // Pre-seeded cache (offline/mirrored environments): copy a
+        // checksum-verified artifact from ~/.cache/nuvio-sherpa if present.
+        val seed = File(System.getProperty("user.home"), ".cache/nuvio-sherpa/${fileName.get()}")
+        if (seed.isFile) {
+            val digest = MessageDigest.getInstance("SHA-256")
+                .digest(seed.readBytes()).joinToString("") { "%02x".format(it) }
+            if (digest == sha256.get()) {
+                seed.copyTo(aar, overwrite = true)
+                return
+            }
+        }
         val partial = File(aar.path + ".part")
         val url = URI("https://github.com/k2-fsa/sherpa-onnx/releases/download/v${version.get()}/${fileName.get()}")
         try {
@@ -1366,6 +1506,9 @@ kotlin {
                 implementation(files("libs/nuvio-libass-release.aar"))
                 implementation(libs.ktor.client.okhttp)
                 implementation(libs.sentry.android)
+                // Android Chromecast only (desktop JVM has no Cast sender SDK).
+                implementation(libs.play.services.cast.framework)
+                implementation(libs.androidx.mediarouter)
                 implementation(libs.androidx.media3.exoplayer.hls)
                 implementation(libs.androidx.media3.exoplayer.dash)
                 implementation(libs.androidx.media3.exoplayer.smoothstreaming)
@@ -1450,6 +1593,7 @@ kotlin {
                 exclude(group = "org.jetbrains.skiko", module = "skiko")
             }
             implementation("dev.chrisbanes.haze:haze:1.7.3")
+            implementation(libs.kotlinx.datetime)
             implementation(libs.compose.runtime)
             implementation(libs.compose.foundation)
             implementation(libs.compose.material3)
@@ -1517,17 +1661,54 @@ compose.desktop {
             // The player bridge, JNA and Skiko load native libraries with System.load. JDK 25
             // warns about it at startup and later JDKs will block it unless this is set.
             "--enable-native-access=ALL-UNNAMED",
-            // Without these the JVM sizes the heap from the machine's RAM (about
-            // 1 GB initial and a quarter of RAM as maximum) and G1 keeps hundreds
-            // of MB committed for a live set of roughly 100 MB.
-            "-Xms256m",
-            "-Xmx2g",
+            // Size the heap from installed RAM instead of a fixed -Xmx: a fixed
+            // 2g cap is half the RAM of a 4 GB Surface Go 2 and invites paging
+            // against native mpv/WebView2/Skiko memory, while the live set is
+            // roughly 100 MB plus the image cache (128 MB in performance mode).
+            // MaxRAMPercentage=18 gives ~720 MB on 4 GB and ~1.44 GB on 8 GB;
+            // MaxRAM=8g caps the percentage base so larger machines also stop
+            // at ~1.44 GB instead of growing unboundedly. -Xms128m avoids
+            // committing a quarter-GB before the first frame on eMMC; the heap
+            // grows on demand and MinHeapFreeRatio governs shrinking.
+            "-Xms128m",
+            "-XX:MaxRAMPercentage=18",
+            "-XX:MaxRAM=8g",
+            // The G1-specific flags below must not rely on HotSpot ergonomics
+            // happening to pick G1; select it explicitly.
+            "-XX:+UseG1GC",
+            // Cap GC threads for 2-core/4-thread hardware (Surface Go 2):
+            // ergonomics sizes them for throughput and a collection during
+            // 1080p playback can saturate every thread mpv/Compose need.
+            // The live set is small, so 2 parallel + 1 concurrent thread
+            // collect it without preempting playback; on large desktops the
+            // cost is negligible at this heap size. MaxGCPauseMillis=100
+            // (default 200) tightens pauses without shrinking the young
+            // generation so far that total GC CPU rises.
+            "-XX:ParallelGCThreads=2",
+            "-XX:ConcGCThreads=1",
+            // Tiered JIT otherwise fields several C1/C2 compiler threads
+            // during startup/early playback, stealing the Go 2's 2 cores
+            // from mpv/Compose. 2 keeps warmup moving without saturation;
+            // do not TieredStopAtLevel=1 (caps steady-state throughput).
+            "-XX:CICompilerCount=2",
+            "-XX:MaxGCPauseMillis=100",
+            // 4 MB regions raise the humongous-allocation threshold from
+            // >512 KB (1 MB regions at this heap size) to >2 MB, so poster
+            // byte arrays and EPG/JSON payloads stay in the young generation
+            // instead of triggering old-gen concurrent cycles.
+            "-XX:G1HeapRegionSize=4m",
             "-XX:MinHeapFreeRatio=15",
             "-XX:MaxHeapFreeRatio=50",
-            // Lets an idle app hand unused heap back to the system.
-            "-XX:G1PeriodicGCInterval=15000",
+            // Lets an idle app hand unused heap back to the system. 60 s, not
+            // 15 s: during playback the JVM is mostly idle, which is exactly
+            // when a 15 s periodic cycle would burn a core competing with
+            // mpv. Post-playback/idle reclamation is driven explicitly by
+            // DesktopIdleGc instead (see below).
+            "-XX:G1PeriodicGCInterval=60000",
             // Skiko's FrameWatcher calls System.gc() every 30 s while frames are
             // being rendered; as a full collection that is a 40-50 ms pause.
+            // Concurrent mapping also makes DesktopIdleGc's post-playback /
+            // minimized System.gc() a concurrent cycle, not a full GC.
             "-XX:+ExplicitGCInvokesConcurrent",
             smokePlayerUrl?.takeIf { it.isNotBlank() }?.let { "-Dnuvio.desktop.smokePlayerUrl=$it" },
         )
@@ -1544,6 +1725,10 @@ compose.desktop {
                 "java.instrument",
                 "java.management",
                 "java.net.http",
+                // Subtitle charset detection requests windows-1250..1258,
+                // KOI8-R, Big5, Shift_JIS, EUC-KR etc.; without this module
+                // those silently fall back in the packaged app only.
+                "jdk.charsets",
                 "jdk.accessibility",
                 "jdk.httpserver",
                 "jdk.management",
@@ -1591,6 +1776,12 @@ compose.desktop {
             windows {
                 iconFile.set(project.file("src/desktopMain/resources/icons/app-icon-original-transparent.ico"))
                 upgradeUuid = windowsMsiUpgradeUuid
+                // Per-user install (%LOCALAPPDATA%): the MSI is unsigned, so a
+                // per-machine install would demand admin UAC elevation for an
+                // unknown-publisher package. Per-user needs no elevation and
+                // makes self-updates painless. SmartScreen may still warn on
+                // first run ("More info" -> "Run anyway") until signed.
+                perUserInstall = true
                 shortcut = true
                 menu = true
                 menuGroup = "Nuvio"
@@ -1606,6 +1797,10 @@ compose.desktop {
         }
 
         buildTypes.release.proguard {
+            // Deliberately off until keep-rules for JNA/reflection/
+            // serialization are audited and a packaged smoke test covers
+            // the shrunk jar; enabling it blind risks packaged-only
+            // breakage that desktopRun would never show.
             isEnabled.set(false)
         }
     }

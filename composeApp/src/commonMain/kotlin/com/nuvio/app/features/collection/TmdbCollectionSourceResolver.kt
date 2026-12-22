@@ -172,8 +172,10 @@ object TmdbCollectionSourceResolver {
 
     fun parseTmdbId(input: String): Int? {
         val trimmed = input.trim()
-        trimmed.toIntOrNull()?.let { return it }
-        return Regex("""(?:list|collection|company|network|person)/(\d+)""")
+        // Positive ids only: 0/negative input used to be accepted and
+        // added as a bogus source that failed on every folder open.
+        trimmed.toIntOrNull()?.let { return it.takeIf { id -> id > 0 } }
+        val parsed = Regex("""(?:list|collection|company|network|person)/(\d+)""")
             .find(trimmed)
             ?.groupValues
             ?.getOrNull(1)
@@ -183,6 +185,7 @@ object TmdbCollectionSourceResolver {
                 ?.groupValues
                 ?.getOrNull(1)
                 ?.toIntOrNull()
+        return parsed?.takeIf { it > 0 }
     }
 
     fun presets(): List<TmdbPresetSource> = listOf(

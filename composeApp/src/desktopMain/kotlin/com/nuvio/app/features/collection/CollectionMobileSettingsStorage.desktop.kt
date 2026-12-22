@@ -9,7 +9,18 @@ internal actual object CollectionMobileSettingsStorage {
     actual fun loadPayload(): String? =
         store.getString(ProfileScopedKey.of("collection_mobile_settings"))
 
+    actual fun loadPayload(profileId: Int): String? =
+        store.getString(ProfileScopedKey.of("collection_mobile_settings", profileId))
+
     actual fun savePayload(payload: String) {
         store.putString(ProfileScopedKey.of("collection_mobile_settings"), payload)
+    }
+
+    actual fun savePayload(payload: String, profileId: Int) {
+        store.putString(ProfileScopedKey.of("collection_mobile_settings", profileId), payload)
+    }
+
+    actual fun removePayload(profileId: Int) {
+        store.remove(ProfileScopedKey.of("collection_mobile_settings", profileId))
     }
 }

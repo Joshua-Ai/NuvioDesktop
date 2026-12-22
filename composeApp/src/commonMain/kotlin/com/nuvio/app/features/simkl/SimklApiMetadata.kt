@@ -6,6 +6,14 @@ import io.ktor.http.encodeURLParameter
 internal const val SIMKL_API_BASE_URL = "https://api.simkl.com"
 internal const val SIMKL_AUTHORIZE_URL = "https://simkl.com/oauth/authorize"
 
+// AUTH V2 token endpoints, used to refresh/revoke a grant when the server issued a refresh
+// token. The desktop PIN and browser PKCE flows above remain the sign-in paths.
+internal const val SIMKL_OAUTH2_TOKEN_PATH = "/oauth2/token"
+internal const val SIMKL_OAUTH2_REVOKE_PATH = "/oauth2/revoke"
+
+/** Legacy PIN (device-code) endpoints: request a user code, then poll it until approved. */
+internal const val SIMKL_PIN_PATH = "/oauth/pin"
+
 internal val simklAppVersion: String
     get() = AppVersionConfig.VERSION_NAME.ifBlank { "dev" }
 

@@ -65,6 +65,7 @@ import com.nuvio.app.core.ui.LocalScreenActive
 import com.nuvio.app.core.ui.focusRingBrush
 import com.nuvio.app.core.ui.nuvio
 import com.nuvio.app.core.ui.themePalette
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -263,6 +264,14 @@ object ControllerFocusEngine {
     private var activeCoroutineScope: CoroutineScope? = null
     private var activeVerticalScrollJob: Job? = null
     private var activeHorizontalScrollJob: Job? = null
+
+    // Right-stick scroll: ONE job driven by the latest stick velocity (see handleAnalogScroll),
+    // instead of one launched scrollBy per poll event queueing behind the scroll lock.
+    private var analogScrollJob: Job? = null
+    private var analogScrollVelocityX = 0f
+    private var analogScrollVelocityY = 0f
+    private var analogScrollEntry: ControllerScrollableEntry? = null
+    private var analogScrollRowState: LazyListState? = null
     private val SnappyEaseOut = CubicBezierEasing(0.16f, 1.0f, 0.3f, 1.0f)
     private var manualSidebarOpen = false
     private var lastNavigationDirection: ControllerDirection? = null
@@ -273,6 +282,8 @@ object ControllerFocusEngine {
         val lastFocusedByGroup: Map<String, String>,
     )
 
+    private const val ANALOG_SCROLL_PX_PER_SEC_Y = 32f * 125f
+    private const val ANALOG_SCROLL_PX_PER_SEC_X = 24f * 125f
     private const val PENDING_RESTORE_POLL_MS = 40L
     private const val PENDING_RESTORE_TIMEOUT_MS = 1500L
 
@@ -465,7 +476,7 @@ object ControllerFocusEngine {
                     _focusedNodeId.value = null
                     _focusedNodeSnapshot.value = null
                     pendingRestoredNodeId = targetId
-                    pendingRestoredAt = System.currentTimeMillis()
+                    pendingRestoredAt = kotlin.time.Clock.System.now().toEpochMilliseconds()
                     val scope = activeCoroutineScope ?: nodes.values.firstNotNullOfOrNull { it.coroutineScope }
                     pendingRestoreFallbackJob = scope?.launch {
                         var waited = 0L
@@ -544,7 +555,7 @@ object ControllerFocusEngine {
                 )
                 return
             }
-            if (System.currentTimeMillis() - pendingRestoredAt < PENDING_RESTORE_TIMEOUT_MS) return
+            if (kotlin.time.Clock.System.now().toEpochMilliseconds() - pendingRestoredAt < PENDING_RESTORE_TIMEOUT_MS) return
         }
 
         if (currentId == node.id) {
@@ -1395,36 +1406,98 @@ object ControllerFocusEngine {
         }
     }
 
+    /**
+     * Right-stick scrolling as a single conflated job: each event only overwrites the
+     * current velocity, and the job integrates `velocity * elapsed` once per frame.
+     * The old code launched one `scrollBy(dy * 32f)` per poll (up to 125/s); on slow
+     * frames those queued behind the scroll lock and kept scrolling after the stick was
+     * released, and speed depended on the effective poll rate. Speeds preserve the old
+     * full-rate feel: 32px/poll * 125 polls/s vertical, 24px/poll * 125 horizontal.
+     * Releasing the stick (zero event) cancels the job, so there is no backlog to drain.
+     */
     private fun handleAnalogScroll(dx: Float, dy: Float): Boolean {
+        // In the player the stick must not scroll the page hidden behind it (the player
+        // handler already had first refusal in handleEvent; overlay nodes keep scrolling).
+        val overlayActive = nodes.values.any { it.zone == ControllerFocusZone.Overlay && it.isVisibleAndValid }
+        if (customPlayerEventHandler != null && !overlayActive) {
+            stopAnalogScroll()
+            return true
+        }
+
+        val vertical = abs(dy) > 0.05f
+        val horizontal = !vertical && abs(dx) > 0.1f
+        if (!vertical && !horizontal) {
+            val wasScrolling = analogScrollJob?.isActive == true
+            stopAnalogScroll()
+            // Consume the release so it does not fall through to the unhandled flows.
+            return wasScrolling || (dx == 0f && dy == 0f)
+        }
+
         val activeScroll = getActiveScrollable()
-        val listState = activeScroll?.lazyListState
-        val gridState = activeScroll?.lazyGridState
-        val scrollState = activeScroll?.scrollState
-        val scope = activeScroll?.scope ?: activeCoroutineScope ?: nodes.values.firstNotNullOfOrNull { it.coroutineScope } ?: return false
-        if (abs(dy) > 0.05f) {
-            _isTopBarVisibleByScroll.value = dy < 0f
-            val pixels = dy * 32f
-            if (listState != null) {
-                scope.launch { runCatching { listState.scrollBy(pixels) } }
-                return true
-            } else if (gridState != null) {
-                scope.launch { runCatching { gridState.scrollBy(pixels) } }
-                return true
-            } else if (scrollState != null) {
-                scope.launch { runCatching { scrollState.scrollBy(pixels) } }
-                return true
+        val rowState = if (horizontal) {
+            _focusedNodeId.value?.let { nodes[it] }?.rowLazyListState
+        } else {
+            null
+        }
+        if (vertical && (activeScroll == null ||
+                (activeScroll.lazyListState == null && activeScroll.lazyGridState == null &&
+                    activeScroll.scrollState == null))
+        ) return false
+        if (horizontal && rowState == null) return false
+        val scope = activeScroll?.scope ?: activeCoroutineScope
+            ?: nodes.values.firstNotNullOfOrNull { it.coroutineScope } ?: return false
+
+        if (vertical) _isTopBarVisibleByScroll.value = dy < 0f
+        analogScrollVelocityY = if (vertical) dy * ANALOG_SCROLL_PX_PER_SEC_Y else 0f
+        analogScrollVelocityX = if (horizontal) dx * ANALOG_SCROLL_PX_PER_SEC_X else 0f
+        analogScrollEntry = activeScroll
+        analogScrollRowState = rowState
+
+        if (analogScrollJob?.isActive != true) {
+            analogScrollJob = scope.launch {
+                var lastFrameNanos = 0L
+                while (true) {
+                    val frameNanos = withFrameNanos { it }
+                    // Clamp dt so a stall (or first frame) cannot teleport the list.
+                    val dtSec = if (lastFrameNanos == 0L) {
+                        0f
+                    } else {
+                        ((frameNanos - lastFrameNanos) / 1_000_000_000f).coerceIn(0f, 0.05f)
+                    }
+                    lastFrameNanos = frameNanos
+                    if (dtSec == 0f) continue
+                    val velocityY = analogScrollVelocityY
+                    val velocityX = analogScrollVelocityX
+                    try {
+                        if (velocityY != 0f) {
+                            val entry = analogScrollEntry
+                            val pixels = velocityY * dtSec
+                            when {
+                                entry?.lazyListState != null -> entry.lazyListState?.scrollBy(pixels)
+                                entry?.lazyGridState != null -> entry.lazyGridState?.scrollBy(pixels)
+                                entry?.scrollState != null -> entry.scrollState?.scrollBy(pixels)
+                            }
+                        } else if (velocityX != 0f) {
+                            analogScrollRowState?.scrollBy(velocityX * dtSec)
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        // Scroll target went away mid-scroll; next event re-resolves it.
+                    }
+                }
             }
         }
-        if (abs(dx) > 0.1f) {
-            val current = _focusedNodeId.value?.let { nodes[it] }
-            val rowState = current?.rowLazyListState
-            if (rowState != null) {
-                val pixels = dx * 24f
-                scope.launch { runCatching { rowState.scrollBy(pixels) } }
-                return true
-            }
-        }
-        return false
+        return true
+    }
+
+    private fun stopAnalogScroll() {
+        analogScrollVelocityX = 0f
+        analogScrollVelocityY = 0f
+        analogScrollJob?.cancel()
+        analogScrollJob = null
+        analogScrollEntry = null
+        analogScrollRowState = null
     }
 
     private fun handleButtonPressed(button: XboxButton): Boolean {

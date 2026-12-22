@@ -19,6 +19,9 @@ data class StreamLaunch(
     val resumeProgressFraction: Float? = null,
     val manualSelection: Boolean = false,
     val startFromBeginning: Boolean = false,
+    // Details-page external-player icon: play the chosen/autoplay stream in
+    // the external player even when the internal player is the default.
+    val forceExternalPlayer: Boolean = false,
 )
 
 object StreamLaunchStore {

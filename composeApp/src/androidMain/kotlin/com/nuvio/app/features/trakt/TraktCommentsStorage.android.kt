@@ -33,8 +33,22 @@ internal actual object TraktCommentsStorage {
             ?.apply()
     }
 
+    actual fun removeProfile(profileId: Int) {
+        preferences
+            ?.edit()
+            ?.remove(ProfileScopedKey.of(enabledKey, profileId))
+            ?.apply()
+    }
+
     actual fun exportToSyncPayload(): JsonObject = buildJsonObject {
-        loadEnabled()?.let { put(enabledKey, encodeSyncBoolean(it)) }
+        // Desktop historically used "trakt_comments_enabled" as the payload
+        // key, mobile "comments_enabled"; emit both so either client (and
+        // config transfer between them) can read it.
+        loadEnabled()?.let {
+            put(enabledKey, encodeSyncBoolean(it))
+            put("trakt_comments_enabled", encodeSyncBoolean(it))
+            put("comments_enabled", encodeSyncBoolean(it))
+        }
     }
 
     actual fun replaceFromSyncPayload(payload: JsonObject) {
@@ -42,6 +56,8 @@ internal actual object TraktCommentsStorage {
             syncKeys.forEach { remove(ProfileScopedKey.of(it)) }
         }?.apply()
 
-        payload.decodeSyncBoolean(enabledKey)?.let(::saveEnabled)
+        (payload.decodeSyncBoolean(enabledKey)
+            ?: payload.decodeSyncBoolean("trakt_comments_enabled")
+            ?: payload.decodeSyncBoolean("comments_enabled"))?.let(::saveEnabled)
     }
 }

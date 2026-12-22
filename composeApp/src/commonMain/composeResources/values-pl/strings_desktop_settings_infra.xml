@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_advanced_dns_strict">Ścisły DNS over HTTPS</string>
+    <string name="settings_advanced_dns_strict_description">Jeśli dostawca DNS over HTTPS jest nieosiągalny, zapytanie kończy się błędem zamiast powrotu do DNS systemowego. Bardziej prywatne, ale zapytania będą się nie powodzić, dopóki dostawca jest niedostępny lub zablokowany.</string>
+    <string name="settings_advanced_dns_status_fallback">%1$s nieosiągalny — używany jest DNS systemowy (%2$d powrotów)</string>
+    <string name="settings_advanced_dns_status_strict_failed">%1$s nieosiągalny — tryb ścisły odrzuca DNS systemowy (%2$d błędów)</string>
+    <string name="settings_advanced_dns_provider_filtering">%1$s (filtruje reklamy/złośliwe oprogramowanie)</string>
+    <string name="updates_integrity_failed">Pobrana aktualizacja nie zgadzała się z opublikowanym rozmiarem lub sumą kontrolną, więc została odrzucona.</string>
+    <string name="updates_untrusted_url">Adres pobierania aktualizacji nie był zaufanym adresem GitHub, więc został odrzucony.</string>
+    <string name="settings_backup_import_confirm_metadata">Wyeksportowano %1$s z profilu %2$s (wersja aplikacji %3$s).</string>
+    <string name="settings_backup_import_confirm_metadata_unknown">Ten plik nie podaje, kiedy ani z którego profilu został wyeksportowany.</string>
+    <string name="settings_backup_import_partial_sections">Ustawienia zaimportowane, ale tych sekcji nie udało się zastosować: %1$s</string>
+    <string name="settings_backup_undo_import">Cofnij ostatni import</string>
+    <string name="settings_backup_undo_import_description">Przywróć ustawienia sprzed ostatniego importu. Migawka jest przechowywana tylko do zamknięcia aplikacji</string>
+    <string name="settings_backup_import_confirm_applied_to">Zostanie zastosowane do %1$s.</string>
+    <string name="settings_backup_import_confirm_profile_fallback">profil %1$d</string>
+    <string name="settings_backup_import_confirm_unknown_date">nieznana data</string>
+    <string name="settings_backup_import_confirm_unknown">nieznane</string>
+</resources>

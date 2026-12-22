@@ -40,6 +40,7 @@ import com.nuvio.app.core.ui.nuvio
 import nuvio.composeapp.generated.resources.Res
 import nuvio.composeapp.generated.resources.compose_player_auto_sync
 import nuvio.composeapp.generated.resources.compose_player_capture_line
+import nuvio.composeapp.generated.resources.compose_player_sync_by_ear
 import nuvio.composeapp.generated.resources.compose_player_loading_lines
 import nuvio.composeapp.generated.resources.compose_player_no_subtitle_lines_found
 import nuvio.composeapp.generated.resources.compose_player_reload
@@ -71,6 +72,7 @@ fun SubtitleStylePanel(
     onAutoSyncCueSelected: (SubtitleSyncCue) -> Unit,
     onAutoSyncReload: () -> Unit,
     supportsAssStyleCustomization: Boolean = false,
+    onSyncByEarClick: () -> Unit = {},
 ) {
     val sectionGap = if (isCompact) 12.dp else 16.dp
 
@@ -103,6 +105,10 @@ fun SubtitleStylePanel(
             SubtitleTextAction(
                 label = stringResource(Res.string.compose_player_reset),
                 onClick = onSubtitleDelayReset,
+            )
+            SubtitleTextAction(
+                label = stringResource(Res.string.compose_player_sync_by_ear),
+                onClick = onSyncByEarClick,
             )
         }
 

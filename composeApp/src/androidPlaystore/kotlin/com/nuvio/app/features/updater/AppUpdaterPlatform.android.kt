@@ -33,12 +33,18 @@ actual object AppUpdaterPlatform {
     actual suspend fun downloadUpdateAsset(
         assetUrl: String,
         assetName: String,
+        expectedSizeBytes: Long?,
+        expectedDigestSha256: String?,
         onProgress: (downloadedBytes: Long, totalBytes: Long?) -> Unit,
     ): Result<String> = Result.failure(IllegalStateException(getString(Res.string.updates_not_available)))
 
     actual fun getUpdateChannel(): String? = null
 
     actual fun setUpdateChannel(channel: String) = Unit
+
+    actual fun getLastUpdateCheckEpochMs(): Long? = null
+
+    actual fun setLastUpdateCheckEpochMs(epochMs: Long) = Unit
 
     actual fun deleteDownloadedUpdate(path: String) = Unit
 

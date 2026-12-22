@@ -105,6 +105,8 @@ internal data class MediaSource(
     @SerialName("Path") val path: String? = null,
     @SerialName("Container") val container: String? = null,
     @SerialName("Size") val size: Long? = null,
+    /** Bits per second. */
+    @SerialName("Bitrate") val bitrate: Long? = null,
     @SerialName("ETag") val eTag: String? = null,
     @SerialName("SupportsDirectPlay") val supportsDirectPlay: Boolean = false,
     @SerialName("SupportsDirectStream") val supportsDirectStream: Boolean = false,
@@ -123,8 +125,16 @@ internal data class MediaStream(
     @SerialName("Codec") val codec: String? = null,
     @SerialName("Language") val language: String? = null,
     @SerialName("DisplayTitle") val displayTitle: String? = null,
+    /** The track's own title, free text its owner sets; DisplayTitle starts with it when set. */
+    @SerialName("Title") val title: String? = null,
+    /** An audio track's format in full: "Dolby TrueHD + Dolby Atmos", "DTS-HD MA". */
+    @SerialName("Profile") val profile: String? = null,
+    @SerialName("ChannelLayout") val channelLayout: String? = null,
     @SerialName("Width") val width: Int? = null,
     @SerialName("Height") val height: Int? = null,
+    @SerialName("VideoRangeType") val videoRangeType: String? = null,
+    @SerialName("VideoRange") val videoRange: String? = null,
+    @SerialName("BitRate") val bitRate: Long? = null,
     @SerialName("IsExternal") val isExternal: Boolean = false,
     @SerialName("DeliveryMethod") val deliveryMethod: String? = null,
     @SerialName("DeliveryUrl") val deliveryUrl: String? = null,
@@ -154,6 +164,22 @@ internal data class DeviceProfile(
     @SerialName("DirectPlayProfiles") val directPlayProfiles: List<DirectPlayProfile>,
     @SerialName("TranscodingProfiles") val transcodingProfiles: List<TranscodingProfile>,
     @SerialName("SubtitleProfiles") val subtitleProfiles: List<SubtitleProfile>,
+    @SerialName("CodecProfiles") val codecProfiles: List<CodecProfile>? = null,
+)
+
+@Serializable
+internal data class CodecProfile(
+    @SerialName("Type") val type: String = "Video",
+    @SerialName("Codec") val codec: String,
+    @SerialName("Conditions") val conditions: List<ProfileCondition> = emptyList(),
+)
+
+@Serializable
+internal data class ProfileCondition(
+    @SerialName("Condition") val condition: String,
+    @SerialName("Property") val property: String,
+    @SerialName("Value") val value: String,
+    @SerialName("IsRequired") val isRequired: Boolean = false,
 )
 
 @Serializable
@@ -175,6 +201,7 @@ internal data class TranscodingProfile(
     @SerialName("MaxAudioChannels") val maxAudioChannels: String = "6",
     @SerialName("MinSegments") val minSegments: Int = 1,
     @SerialName("BreakOnNonKeyFrames") val breakOnNonKeyFrames: Boolean = false,
+    @SerialName("Conditions") val conditions: List<ProfileCondition> = emptyList(),
 )
 
 @Serializable

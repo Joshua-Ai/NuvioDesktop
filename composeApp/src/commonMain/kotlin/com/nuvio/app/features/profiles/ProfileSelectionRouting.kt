@@ -30,8 +30,15 @@ internal fun routeProfileSelection(
     onActiveProfileSelected: (NuvioProfile) -> Unit,
     onPinRequired: (NuvioProfile) -> Unit,
     onProfileSelected: (NuvioProfile) -> Unit,
+    // PIN gate for the edit path: editing (rename/avatar/delete) a locked
+    // profile requires the PIN first, exactly like entering it. Callers
+    // that can edit must pass a handler that proceeds to the editor after
+    // verification; the default keeps the plain PIN prompt for switchers
+    // that never edit.
+    onEditPinRequired: (NuvioProfile) -> Unit = onPinRequired,
 ) {
     when {
+        isEditMode && profile.pinEnabled -> onEditPinRequired(profile)
         isEditMode -> onEditProfile(profile)
         profile.profileIndex == activeProfileIndex -> onActiveProfileSelected(profile)
         profile.pinEnabled -> onPinRequired(profile)

@@ -4,6 +4,8 @@ import com.nuvio.app.features.tracking.TrackingEpisode
 import com.nuvio.app.features.tracking.TrackingExternalIds
 import com.nuvio.app.features.tracking.TrackingMediaKind
 import com.nuvio.app.features.tracking.TrackingMediaReference
+import com.nuvio.app.features.tracking.TrackingRatingScope
+import com.nuvio.app.features.tracking.TrackingRatingTarget
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonArray
@@ -69,6 +71,42 @@ class MdbListUserRatingsTest {
         assertEquals("2", nested.getValue("number").jsonPrimitive.content)
         assertNull(nested["rating"])
         assertEquals("10", movie.getValue("movies").jsonArray.single().jsonObject.getValue("rating").jsonPrimitive.content)
+    }
+
+    @Test
+    fun `season ratings resolve, match only their season and build a season payload`() {
+        val snapshot = MdbListSyncSnapshot(
+            42,
+            ratings = listOf(
+                MdbListRatingRecord(MdbListItemType.SHOW, MdbListMedia(MdbListIds(imdb = "tt9")), 6.0, TIME),
+                MdbListRatingRecord(MdbListItemType.SEASON, MdbListMedia(MdbListIds(imdb = "tt9")), 8.0, TIME, season = 2),
+                MdbListRatingRecord(MdbListItemType.SEASON, MdbListMedia(MdbListIds(imdb = "tt9")), 5.0, TIME, season = 3),
+            )
+        )
+        fun seasonTarget(season: Int) = TrackingRatingTarget(
+            scope = TrackingRatingScope.SEASON,
+            kind = TrackingMediaKind.SHOW,
+            ids = TrackingExternalIds(imdb = "tt9"),
+            season = season,
+        )
+
+        assertEquals(8.0, snapshot.userRating(seasonTarget(2)))
+        assertEquals(5.0, snapshot.userRating(seasonTarget(3)))
+        assertNull(snapshot.userRating(seasonTarget(1)))
+
+        val target = snapshot.mutationTarget(seasonTarget(2))
+        assertEquals(MdbListItemType.SEASON, target?.type)
+        assertEquals(2, target?.season)
+        assertNull(target?.episode)
+
+        val show = payload(target, 9).getValue("shows").jsonArray.single().jsonObject
+        assertEquals("tt9", show.getValue("ids").jsonObject.getValue("imdb").jsonPrimitive.content)
+        val season = show.getValue("seasons").jsonArray.single().jsonObject
+        assertEquals("2", season.getValue("number").jsonPrimitive.content)
+        assertEquals("9", season.getValue("rating").jsonPrimitive.content)
+        val removal = payload(target, null).getValue("shows").jsonArray.single().jsonObject
+            .getValue("seasons").jsonArray.single().jsonObject
+        assertNull(removal["rating"])
     }
 
     @Test

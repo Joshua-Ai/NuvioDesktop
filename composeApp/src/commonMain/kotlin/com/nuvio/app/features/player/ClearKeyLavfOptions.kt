@@ -24,3 +24,24 @@ internal fun clearKeyLavfOptions(clearKeys: String): String {
     return "cenc_decryption_keys=${quoted(keys)},decryption_keys=${quoted(keys)}," +
         "seg_format_options=${quoted(segmentOptions)}$singleKey"
 }
+
+/**
+ * Full `demuxer-lavf-o` for a load: always carries an FFmpeg
+ * `protocol_whitelist` so a remote playlist/manifest cannot pull segments
+ * (or keys) over exotic protocols — notably `file:` for remote sources,
+ * which would read local files (security S6). Local sources keep `file`
+ * for their own nested references. ClearKey options ride along when present.
+ */
+internal fun mpvDemuxerLavfOptions(clearKeys: String?, sourceUrl: String?): String {
+    val scheme = sourceUrl?.trim()?.substringBefore("://", missingDelimiterValue = "")
+        ?.lowercase().orEmpty()
+    val isRemote = scheme in setOf("http", "https", "rtsp", "rtsps", "rtmp", "rtmps", "udp", "rtp")
+    val protocols = buildList {
+        if (!isRemote) add("file")
+        addAll(listOf("crypto", "data", "http", "https", "tcp", "tls", "udp", "rtp", "rtsp", "rtmp"))
+    }.joinToString(",")
+    // %n% quoting keeps the commas inside one mpv key-value entry.
+    val whitelist = "protocol_whitelist=%${protocols.length}%$protocols"
+    val keys = clearKeys?.takeIf { it.isNotBlank() }?.let(::clearKeyLavfOptions)
+    return if (keys == null) whitelist else "$whitelist,$keys"
+}

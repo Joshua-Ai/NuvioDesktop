@@ -26,7 +26,10 @@ object StreamAutoPlaySelector {
 
         val (directDebridEntries, remainingEntries) = groups.partition { group ->
             group.addonId.startsWith("debrid:") ||
-                group.streams.any { stream -> stream.isAddonDebridCandidate && stream.isDirectDebridStream }
+                // isAddonDebridCandidate requires an "addon:" id, so other
+                // groups (plugins/server/cloud) need no per-stream scan.
+                (group.addonId.startsWith("addon:") &&
+                    group.streams.any { stream -> stream.isAddonDebridCandidate && stream.isDirectDebridStream })
         }
         if (installedOrder.isEmpty()) return directDebridEntries + remainingEntries
 
@@ -52,6 +55,7 @@ object StreamAutoPlaySelector {
         bingeGroupOnly: Boolean = false,
         debridEnabled: Boolean = true,
         activeResolverProviderId: String? = null,
+        isEpisode: Boolean = false,
     ): StreamItem? =
         evaluateAutoPlayStream(
             streams = streams,
@@ -66,6 +70,7 @@ object StreamAutoPlaySelector {
             bingeGroupOnly = bingeGroupOnly,
             debridEnabled = debridEnabled,
             activeResolverProviderId = activeResolverProviderId,
+            isEpisode = isEpisode,
         ).stream
 
     fun evaluateAutoPlayStream(
@@ -81,6 +86,7 @@ object StreamAutoPlaySelector {
         bingeGroupOnly: Boolean = false,
         debridEnabled: Boolean = true,
         activeResolverProviderId: String? = null,
+        isEpisode: Boolean = false,
     ): StreamAutoPlayEvaluation {
         if (streams.isEmpty()) return StreamAutoPlayEvaluation()
 
@@ -100,6 +106,36 @@ object StreamAutoPlaySelector {
             }
         }
         if (candidateStreams.isEmpty()) return StreamAutoPlayEvaluation()
+
+        // Smart auto-play parity beyond the initial load: next-episode
+        // auto-play and source fallback both select through here, so when
+        // smart auto-play is on they get the same ranked candidates (binge
+        // bonus + pinned sources first) instead of first/regex order — and
+        // MANUAL + smart auto-selects instead of demanding a manual pick.
+        // Binge-group-only stays an explicit continuity-only path. If the
+        // user's smart filters exclude everything, fall through to the
+        // mode logic below (MANUAL then asks for a manual pick) rather
+        // than settling with no stream.
+        if (!bingeGroupOnly && SmartStreamSettingsRepository.isSmartAutoPlayEnabled()) {
+            PinnedStreamSourcesRepository.ensureLoaded()
+            val ranked = SmartStreamRanking.rankForAutoPlay(
+                streams = candidateStreams,
+                settings = SmartStreamSettingsRepository.state.value,
+                device = currentSmartDeviceProfile(),
+                debridEnabled = debridEnabled,
+                isEpisode = isEpisode,
+                preferredBingeGroup = preferredBingeGroup
+                    ?.takeIf { preferBingeGroupInSelection },
+                pinnedSourceIds = PinnedStreamSourcesRepository.pinnedSourceIds.value,
+            ).ranked.map { it.stream }
+            if (ranked.isNotEmpty()) {
+                return StreamAutoPlayEvaluation(
+                    stream = ranked.first(),
+                    readyStreams = ranked,
+                )
+            }
+        }
+
         if (mode == StreamAutoPlayMode.MANUAL && !bingeGroupOnly) {
             return StreamAutoPlayEvaluation()
         }
@@ -209,7 +245,10 @@ object StreamAutoPlaySelector {
         debridEnabled: Boolean,
         activeResolverProviderId: String?,
     ): Boolean =
-        playableDirectUrl != null ||
+        // Cloud-as-stream-source hook: URL resolves lazily on play; group
+        // ordering keeps cloud after addon sources for first/regex modes.
+        addonId == "nuvio-cloud" ||
+            playableDirectUrl != null ||
             serverTarget != null ||
             // A release already found unplayable with these providers is never chosen automatically.
             (isUsenet && UsenetRepository.isSupported && !UsenetPlayback.isMarkedUnavailable(this)) ||

@@ -4,6 +4,7 @@ import coil3.ImageLoader
 import coil3.PlatformContext
 import coil3.request.CachePolicy
 import coil3.request.crossfade
+import coil3.memory.MemoryCache
 import com.nuvio.app.core.ui.addPlatformDecoders
 import kotlin.concurrent.Volatile
 import kotlinx.atomicfu.locks.SynchronizedObject
@@ -25,6 +26,13 @@ internal object BadgeImageLoader {
         synchronized(lock) {
             instance?.let { return it }
             val loader = ImageLoader.Builder(context)
+                // Badges render at chip height; cap the memory cache so a
+                // large pack cannot grow it without bound (streams-perf C8).
+                .memoryCache {
+                    MemoryCache.Builder()
+                        .maxSizeBytes(16L * 1024 * 1024)
+                        .build()
+                }
                 .memoryCachePolicy(CachePolicy.ENABLED)
                 .diskCachePolicy(CachePolicy.ENABLED)
                 .crossfade(false)

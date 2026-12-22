@@ -5,6 +5,7 @@ import com.sun.net.httpserver.HttpServer
 import java.io.File
 import java.net.InetSocketAddress
 import java.net.URI
+import java.nio.file.Files
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
@@ -12,6 +13,7 @@ import kotlin.random.Random
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -72,6 +74,7 @@ class DesktopDownloadResumeTest {
                     completed.countDown()
                 },
                 onPaused = { completed.countDown() },
+                onQueued = {},
             )
 
             assertTrue(completed.await(60, TimeUnit.SECONDS), "download did not finish")
@@ -115,6 +118,7 @@ class DesktopDownloadResumeTest {
                 onSuccess = { _, _ -> },
                 onFailure = {},
                 onPaused = { paused.countDown() },
+                onQueued = {},
             )
             assertTrue(headersReceived.await(5, TimeUnit.SECONDS))
             handle.cancel()
@@ -151,6 +155,11 @@ class DesktopDownloadResumeTest {
 
         try {
             partial.writeBytes(payload.copyOfRange(0, 4))
+            writeValidatorSidecar(
+                partial,
+                sourceUrl = "http://127.0.0.1:${server.address.port}/video.mkv",
+                totalBytes = payload.size.toLong(),
+            )
             DownloadsPlatformDownloader.start(
                 request = DownloadPlatformRequest(
                     testItem("http://127.0.0.1:${server.address.port}/video.mkv", fileName),
@@ -162,6 +171,7 @@ class DesktopDownloadResumeTest {
                     completed.countDown()
                 },
                 onPaused = { completed.countDown() },
+                onQueued = {},
             )
 
             assertTrue(completed.await(10, TimeUnit.SECONDS), "download did not finish")
@@ -217,6 +227,7 @@ class DesktopDownloadResumeTest {
                     completed.countDown()
                 },
                 onPaused = { completed.countDown() },
+                onQueued = {},
             )
 
             assertTrue(completed.await(10, TimeUnit.SECONDS), "download did not finish")
@@ -233,6 +244,271 @@ class DesktopDownloadResumeTest {
             destination.delete()
             File(downloadsDir, "$fileName.part").delete()
         }
+    }
+
+    @Test
+    fun completePartialIsFinalizedOn416InsteadOfRedownloading() {
+        val payload = "complete video".encodeToByteArray()
+        val requestCount = AtomicInteger(0)
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/video.mkv") { exchange ->
+            requestCount.incrementAndGet()
+            // Partial already holds every byte: range start == total size.
+            exchange.responseHeaders.add("Content-Range", "bytes */${payload.size}")
+            exchange.sendResponseHeaders(416, -1)
+            exchange.close()
+        }
+        server.start()
+
+        val fileName = "nuvio-complete-partial-test-${System.nanoTime()}.mkv"
+        val downloadsDir = DesktopStorage.rootDir.resolve("downloads").toFile().apply { mkdirs() }
+        val partial = File(downloadsDir, "$fileName.part")
+        val destination = File(downloadsDir, fileName)
+        val completed = CountDownLatch(1)
+        var failureMessage: String? = null
+        try {
+            partial.writeBytes(payload)
+            writeValidatorSidecar(
+                partial,
+                sourceUrl = "http://127.0.0.1:${server.address.port}/video.mkv",
+                totalBytes = payload.size.toLong(),
+            )
+            DownloadsPlatformDownloader.start(
+                request = DownloadPlatformRequest(
+                    testItem("http://127.0.0.1:${server.address.port}/video.mkv", fileName),
+                ),
+                onProgress = { _, _ -> },
+                onSuccess = { _, _ -> completed.countDown() },
+                onFailure = { message ->
+                    failureMessage = message
+                    completed.countDown()
+                },
+                onPaused = { completed.countDown() },
+                onQueued = {},
+            )
+
+            assertTrue(completed.await(10, TimeUnit.SECONDS), "download did not finish")
+            assertNull(failureMessage)
+            assertContentEquals(payload, destination.readBytes())
+            assertFalse(partial.exists(), "partial should be renamed into place")
+            assertEquals(1, requestCount.get(), "complete partial must not re-download")
+        } finally {
+            server.stop(0)
+            destination.delete()
+            partial.delete()
+        }
+    }
+
+    @Test
+    fun cancellingARunningDownloadDeletesItsPartialFile() {
+        val payload = ByteArray(1024 * 1024) { 7 }
+        val release = CountDownLatch(1)
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/video.mkv") { exchange ->
+            exchange.sendResponseHeaders(200, payload.size.toLong())
+            exchange.responseBody.write(payload, 0, 4096)
+            exchange.responseBody.flush()
+            release.await(15, TimeUnit.SECONDS)
+            exchange.close()
+        }
+        server.start()
+
+        val fileName = "nuvio-cancel-test-${System.nanoTime()}.mkv"
+        val downloadsDir = DesktopStorage.rootDir.resolve("downloads").toFile()
+        val partial = File(downloadsDir, "$fileName.part")
+        val started = CountDownLatch(1)
+        val paused = CountDownLatch(1)
+        try {
+            val handle = DownloadsPlatformDownloader.start(
+                request = DownloadPlatformRequest(
+                    testItem("http://127.0.0.1:${server.address.port}/video.mkv", fileName),
+                ),
+                onProgress = { downloaded, _ -> if (downloaded > 0) started.countDown() },
+                onSuccess = { _, _ -> },
+                onFailure = {},
+                onPaused = { paused.countDown() },
+                onQueued = {},
+            )
+            assertTrue(started.await(10, TimeUnit.SECONDS), "download did not start")
+            // Same order as DownloadsRepository.cancelDownloads.
+            handle.cancel()
+            DownloadsPlatformDownloader.removePartialFile(fileName)
+            assertTrue(paused.await(10, TimeUnit.SECONDS), "download did not stop")
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
+            while (partial.exists() && System.nanoTime() < deadline) Thread.sleep(25)
+            assertFalse(partial.exists(), "cancelled download left its .part file behind")
+        } finally {
+            release.countDown()
+            server.stop(0)
+            partial.delete()
+            File(downloadsDir, fileName).delete()
+        }
+    }
+
+    @Test
+    fun queuedPartialIsAdoptedIntoTheNewDownloadLocation() {
+        val payload = "complete video".encodeToByteArray()
+        val rangeHeaders = mutableListOf<String?>()
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/video.mkv") { exchange ->
+            val range = exchange.requestHeaders.getFirst("Range")
+            synchronized(rangeHeaders) { rangeHeaders += range }
+            val start = range?.removePrefix("bytes=")?.substringBefore('-')?.toIntOrNull() ?: 0
+            val body = payload.copyOfRange(start, payload.size)
+            if (start > 0) {
+                exchange.responseHeaders.add("Content-Range", "bytes $start-${payload.size - 1}/${payload.size}")
+            }
+            exchange.sendResponseHeaders(if (start > 0) 206 else 200, body.size.toLong())
+            exchange.responseBody.use { it.write(body) }
+        }
+        server.start()
+
+        val fileName = "nuvio-location-test-${System.nanoTime()}.mkv"
+        val oldDir = Files.createTempDirectory("nuvio-old-location").toFile()
+        val newDir = Files.createTempDirectory("nuvio-new-location").toFile()
+        DownloadsSettingsRepository.ensureLoaded()
+        val originalLocation = DownloadsSettingsRepository.downloadLocationUri.value
+        val completed = CountDownLatch(1)
+        var failureMessage: String? = null
+        try {
+            // Partial downloaded under the old location, then location changes
+            // before the queued/paused transfer resumes.
+            File(oldDir, "$fileName.part").writeBytes(payload.copyOfRange(0, 4))
+            writeValidatorSidecar(
+                File(oldDir, "$fileName.part"),
+                sourceUrl = "http://127.0.0.1:${server.address.port}/video.mkv",
+                totalBytes = payload.size.toLong(),
+            )
+            DownloadsSettingsRepository.setDownloadLocationUri(oldDir.absolutePath)
+            DownloadsSettingsRepository.setDownloadLocationUri(newDir.absolutePath)
+            DownloadsPlatformDownloader.start(
+                request = DownloadPlatformRequest(
+                    testItem("http://127.0.0.1:${server.address.port}/video.mkv", fileName),
+                ),
+                onProgress = { _, _ -> },
+                onSuccess = { _, _ -> completed.countDown() },
+                onFailure = { message ->
+                    failureMessage = message
+                    completed.countDown()
+                },
+                onPaused = { completed.countDown() },
+                onQueued = {},
+            )
+
+            assertTrue(completed.await(10, TimeUnit.SECONDS), "download did not finish")
+            assertNull(failureMessage)
+            assertContentEquals(payload, File(newDir, fileName).readBytes())
+            assertFalse(File(oldDir, "$fileName.part").exists(), "partial should move to the new location")
+            assertFalse(File(newDir, "$fileName.part").exists())
+            synchronized(rangeHeaders) { assertEquals<List<String?>>(listOf("bytes=4-"), rangeHeaders) }
+        } finally {
+            server.stop(0)
+            DownloadsSettingsRepository.setDownloadLocationUri(originalLocation)
+            oldDir.deleteRecursively()
+            newDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun validatorMismatchRestartsInsteadOfAppendingToAChangedResource() {
+        val payloadA = "aaaaaaaaaaaaaa".encodeToByteArray()
+        val payloadB = "BBBBBBBBBBBBBB".encodeToByteArray()
+        val rangeHeaders = mutableListOf<String?>()
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/video.mkv") { exchange ->
+            val range = exchange.requestHeaders.getFirst("Range")
+            synchronized(rangeHeaders) { rangeHeaders += range }
+            val start = range?.removePrefix("bytes=")?.substringBefore('-')?.toIntOrNull() ?: 0
+            val body = payloadB.copyOfRange(start, payloadB.size)
+            exchange.responseHeaders.add("ETag", "\"encode-b\"")
+            if (start > 0) {
+                exchange.responseHeaders.add(
+                    "Content-Range",
+                    "bytes $start-${payloadB.size - 1}/${payloadB.size}",
+                )
+            }
+            exchange.sendResponseHeaders(if (start > 0) 206 else 200, body.size.toLong())
+            exchange.responseBody.use { it.write(body) }
+        }
+        server.start()
+
+        val fileName = "nuvio-validator-test-${System.nanoTime()}.mkv"
+        val downloadsDir = DesktopStorage.rootDir.resolve("downloads").toFile().apply { mkdirs() }
+        val partial = File(downloadsDir, "$fileName.part")
+        val destination = File(downloadsDir, fileName)
+        val completed = CountDownLatch(1)
+        var failureMessage: String? = null
+        try {
+            // Partial holds the head of encode A; the URL now serves B.
+            partial.writeBytes(payloadA.copyOfRange(0, 4))
+            writeValidatorSidecar(
+                partial,
+                sourceUrl = "http://127.0.0.1:${server.address.port}/video.mkv",
+                totalBytes = payloadA.size.toLong(),
+                etag = "\"encode-a\"",
+            )
+            DownloadsPlatformDownloader.start(
+                request = DownloadPlatformRequest(
+                    testItem("http://127.0.0.1:${server.address.port}/video.mkv", fileName),
+                ),
+                onProgress = { _, _ -> },
+                onSuccess = { _, _ -> completed.countDown() },
+                onFailure = { message ->
+                    failureMessage = message
+                    completed.countDown()
+                },
+                onPaused = { completed.countDown() },
+                onQueued = {},
+            )
+
+            assertTrue(completed.await(10, TimeUnit.SECONDS), "download did not finish")
+            assertNull(failureMessage)
+            // Whole file is encode B, not head-of-A + tail-of-B.
+            assertContentEquals(payloadB, destination.readBytes())
+            synchronized(rangeHeaders) { assertEquals(listOf("bytes=4-", null), rangeHeaders) }
+        } finally {
+            server.stop(0)
+            destination.delete()
+            partial.delete()
+            File(downloadsDir, "$fileName.part.meta").delete()
+        }
+    }
+
+    @Test
+    fun storedPathsOutsideDownloadDirsAreNotDeletedOrResolved() {
+        val outside = Files.createTempFile("nuvio-outside-downloads", ".mkv").toFile()
+        try {
+            outside.writeBytes(byteArrayOf(1, 2, 3))
+            assertFalse(
+                DownloadsPlatformDownloader.removeFile(outside.toURI().toString()),
+                "removeFile must refuse paths outside the download directories",
+            )
+            assertTrue(outside.exists(), "outside file must survive")
+            assertNull(
+                DownloadsPlatformDownloader.resolveLocalFileUri(
+                    outside.toURI().toString(),
+                    "../${outside.name}",
+                ),
+            )
+            assertFalse(DownloadsPlatformDownloader.removePartialFile("../../etc/passwd"))
+        } finally {
+            outside.delete()
+        }
+    }
+
+    private fun writeValidatorSidecar(
+        partial: File,
+        sourceUrl: String,
+        totalBytes: Long,
+        etag: String? = null,
+    ) {
+        File(partial.parentFile, partial.name + ".meta").writeText(
+            buildString {
+                appendLine("identity=$sourceUrl")
+                etag?.let { appendLine("etag=$it") }
+                appendLine("totalBytes=$totalBytes")
+            },
+        )
     }
 
     private fun testItem(sourceUrl: String, fileName: String) = DownloadItem(

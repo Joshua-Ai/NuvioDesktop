@@ -72,11 +72,23 @@ class ShuffleProjectionTest {
     }
 
     @Test
-    fun homeOmitsEmptyPoolAndRetainsNormalItemsWhenPaused() {
-        assertTrue(home(listOf(item(5, true)), (1..4).map { progress(it, 100f) }).isEmpty())
+    fun homeKeepsCardWhenPoolEmptyAndRetainsNormalItemsWhenPaused() {
+        // All released episodes watched + includeWatched=false: the plain
+        // Continue Watching card stays instead of vanishing from Home.
+        val emptyPool = listOf(item(5, true))
+        assertEquals(emptyPool, home(emptyPool, (1..4).map { progress(it, 100f) }))
         val items = listOf(item(5, true))
         assertEquals(items, applyHomeShuffle(items, 1, profile.copy(available = false), emptyList(),
             emptySet(), EpisodeShuffle(), 0) { videos })
+    }
+
+    @Test
+    fun homeKeepsCardWhileShuffleMetadataLoadsOrFails() {
+        val items = listOf(item(5, true))
+        assertEquals(
+            items,
+            applyHomeShuffle(items, 1, profile, emptyList(), emptySet(), EpisodeShuffle(), 0) { null },
+        )
     }
 
     @Test

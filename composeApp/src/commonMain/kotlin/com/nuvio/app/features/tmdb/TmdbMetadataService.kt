@@ -3,22 +3,29 @@ package com.nuvio.app.features.tmdb
 import com.nuvio.app.isDesktop
 
 import co.touchlab.kermit.Logger
+import com.nuvio.app.core.logging.InAppLogger
 import com.nuvio.app.features.addons.httpGetText
 import com.nuvio.app.features.details.MetaCompany
 import com.nuvio.app.features.details.MetaDetails
 import com.nuvio.app.features.details.MetaPerson
 import com.nuvio.app.features.details.MetaTrailer
 import com.nuvio.app.features.details.MetaVideo
+import com.nuvio.app.features.details.MoreLikeThisPage
 import com.nuvio.app.features.details.MoreLikeThisSource
 import com.nuvio.app.features.details.PersonDetail
 import com.nuvio.app.features.home.MetaPreview
 import com.nuvio.app.features.home.PosterShape
+import com.nuvio.app.features.settings.PerformanceSettingsRepository
 import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Mutex
@@ -31,9 +38,30 @@ import kotlinx.serialization.json.Json
 import nuvio.composeapp.generated.resources.*
 import org.jetbrains.compose.resources.getString
 
+internal const val TMDB_RECOMMENDATIONS_PAGE_SIZE = 20
+internal const val MAX_CONCURRENT_TMDB_REQUESTS = 4
+internal const val MAX_CONCURRENT_TMDB_REQUESTS_PERFORMANCE = 2
+private const val PERFORMANCE_TRAILER_SEASON_CAP = 2
+
 object TmdbMetadataService {
     private val log = Logger.withTag("TmdbMetadata")
     private val json = Json { ignoreUnknownKeys = true }
+
+    /** Memory-relief hook: drop in-memory enrichment caches. */
+    fun trimCaches() {
+        synchronized(enrichmentCacheLock) {
+            enrichmentCache.clear()
+            episodeCache.clear()
+            moreLikeThisCache.clear()
+            collectionCache.clear()
+            trailerCache.clear()
+            personCache.clear()
+            entityBrowseCache.clear()
+            entityHeaderCache.clear()
+            entityRailCache.clear()
+            backdropCache.clear()
+        }
+    }
 
     fun cachedOriginalTitle(tmdbId: String, type: String): String? {
         val mediaType = TmdbService.normalizeMediaType(type)
@@ -43,29 +71,102 @@ object TmdbMetadataService {
         }
     }
 
-    private val enrichmentCache = mutableMapOf<String, TmdbEnrichment>()
+    private val enrichmentCache = linkedMapOf<String, TmdbEnrichment>()
     private val enrichmentCacheLock = SynchronizedObject()
-    private val episodeCache = mutableMapOf<String, Map<Pair<Int, Int>, TmdbEpisodeEnrichment>>()
-    private val moreLikeThisCache = mutableMapOf<String, List<MetaPreview>>()
-    private val collectionCache = mutableMapOf<String, Pair<String?, List<MetaPreview>>>()
-    private val trailerCache = mutableMapOf<String, List<MetaTrailer>>()
-    private val personCache = mutableMapOf<String, PersonDetail>()
-    private val entityBrowseCache = mutableMapOf<String, TmdbEntityBrowseData>()
-    private val entityHeaderCache = mutableMapOf<String, TmdbEntityHeader>()
-    private val entityRailCache = mutableMapOf<String, List<MetaPreview>>()
+    private val episodeCache = linkedMapOf<String, Map<Pair<Int, Int>, TmdbEpisodeEnrichment>>()
+    private val moreLikeThisCache = linkedMapOf<String, MoreLikeThisPage>()
+    private val collectionCache = linkedMapOf<String, Pair<String?, List<MetaPreview>>>()
+    private val trailerCache = linkedMapOf<String, List<MetaTrailer>>()
+    private val personCache = linkedMapOf<String, PersonDetail>()
+    private val entityBrowseCache = linkedMapOf<String, TmdbEntityBrowseData>()
+    private val entityHeaderCache = linkedMapOf<String, TmdbEntityHeader>()
+    private val entityRailCache = linkedMapOf<String, List<MetaPreview>>()
     private val backdropCache = linkedMapOf<String, String?>()
-    private val backdropCacheMutex = Mutex()
     private val backdropRequests = Semaphore(4)
+    private val performanceBackdropRequests = Semaphore(2)
+
+    /**
+     * Global TMDB request cap. Every [fetch] takes a permit, so season
+     * fan-out, hero/details/hover bursts and entity rails share one budget
+     * instead of each spawning unbounded concurrent requests. Permits are
+     * held only for the HTTP call itself (a leaf), never across another
+     * fetch, so this cannot deadlock. Performance mode halves the budget.
+     */
+    private val requestSlots = Semaphore(MAX_CONCURRENT_TMDB_REQUESTS)
+    private val performanceRequestSlots = Semaphore(MAX_CONCURRENT_TMDB_REQUESTS_PERFORMANCE)
+
+    /** Shared scope for in-flight deduped work; outlives any single caller. */
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val inFlightMutex = Mutex()
+    private val inFlight = mutableMapOf<String, Deferred<*>>()
+
+    /**
+     * Runs [block] once per [key] at a time: concurrent callers for the same
+     * title (hero + details + hover) join the same work instead of each
+     * issuing their own request burst. A caller cancelling does not cancel
+     * the shared work for the others.
+     */
+    @Suppress("UNCHECKED_CAST")
+    private suspend fun <T> dedupeInFlight(key: String, block: suspend () -> T): T {
+        val deferred = inFlightMutex.withLock {
+            (inFlight[key] as? Deferred<T>) ?: serviceScope.async { block() }.also { created ->
+                inFlight[key] = created
+                created.invokeOnCompletion {
+                    serviceScope.launch {
+                        inFlightMutex.withLock {
+                            if (inFlight[key] === created) inFlight.remove(key)
+                        }
+                    }
+                }
+            }
+        }
+        return deferred.await()
+    }
+
+    /**
+     * Inserts into an insertion-ordered cache and evicts eldest entries past
+     * the cap (lower in performance mode), so long sessions cannot grow
+     * these caches without bound.
+     */
+    /** Cache read under the same lock [putBounded]/[trimCaches] mutate with. */
+    private fun <V> MutableMap<String, V>.getCached(key: String): V? =
+        synchronized(enrichmentCacheLock) { get(key) }
+
+    private fun <V> MutableMap<String, V>.putBounded(
+        key: String,
+        value: V,
+        maxEntries: Int,
+        performanceMaxEntries: Int,
+    ) {
+        val cap = if (PerformanceSettingsRepository.isEnabled) performanceMaxEntries else maxEntries
+        // One lock for every cache put/trim (see trimCaches); puts are rare
+        // next to reads, so sharing the enrichment lock costs nothing.
+        synchronized(enrichmentCacheLock) {
+            remove(key)
+            put(key, value)
+            while (size > cap) remove(keys.first())
+        }
+    }
 
     suspend fun fetchLocalizedBackdrop(id: String, type: String, language: String): String? =
         withContext(Dispatchers.Default) {
             val mediaType = TmdbService.normalizeMediaType(type)
             if (mediaType != "movie" && mediaType != "tv") return@withContext null
             val normalizedLanguage = normalizeTmdbLanguage(language)
-            backdropRequests.withPermit {
-                val tmdbId = TmdbService.ensureTmdbId(id, mediaType) ?: return@withPermit null
-                val cacheKey = "$tmdbId:$mediaType:$normalizedLanguage"
-                backdropCacheMutex.withLock {
+            // Resolve + cache-check before taking a permit so queued callers
+            // for already-cached backdrops never wait for a slot.
+            val tmdbId = TmdbService.ensureTmdbId(id, mediaType) ?: return@withContext null
+            val cacheKey = "$tmdbId:$mediaType:$normalizedLanguage"
+            synchronized(enrichmentCacheLock) {
+                if (backdropCache.containsKey(cacheKey)) return@withContext backdropCache[cacheKey]
+            }
+            val backdropSlots = if (PerformanceSettingsRepository.isEnabled) {
+                performanceBackdropRequests
+            } else {
+                backdropRequests
+            }
+            backdropSlots.withPermit {
+                synchronized(enrichmentCacheLock) {
                     if (backdropCache.containsKey(cacheKey)) return@withPermit backdropCache[cacheKey]
                 }
                 val images = fetch<TmdbImagesResponse>(
@@ -76,9 +177,10 @@ object TmdbMetadataService {
                     images.backdrops.selectBestLocalizedImagePath(normalizedLanguage),
                     "w1280",
                 )
-                backdropCacheMutex.withLock {
+                synchronized(enrichmentCacheLock) {
                     backdropCache[cacheKey] = backdrop
-                    if (backdropCache.size > 256) backdropCache.remove(backdropCache.keys.first())
+                    val backdropCap = if (PerformanceSettingsRepository.isEnabled) 96 else 256
+                    while (backdropCache.size > backdropCap) backdropCache.remove(backdropCache.keys.first())
                 }
                 backdrop
             }
@@ -92,24 +194,18 @@ object TmdbMetadataService {
         if (!settings.enabled) return@withContext null
         val language = normalizeTmdbLanguage(settings.language)
         val cacheKey = "$personId:${preferCrewCredits?.toString() ?: "auto"}:$language"
-        personCache[cacheKey]?.let { return@withContext it }
+        personCache.getCached(cacheKey)?.let { return@withContext it }
 
         try {
-            val (person, credits) = coroutineScope {
-                val personDeferred = async {
-                    fetch<TmdbPersonResponse>(
-                        endpoint = "person/$personId",
-                        query = mapOf("language" to language),
-                    )
-                }
-                val creditsDeferred = async {
-                    fetch<TmdbPersonCombinedCreditsResponse>(
-                        endpoint = "person/$personId/combined_credits",
-                        query = mapOf("language" to language),
-                    )
-                }
-                personDeferred.await() to creditsDeferred.await()
-            }
+            // Person + combined credits in one request via append_to_response.
+            val person = fetch<TmdbPersonResponse>(
+                endpoint = "person/$personId",
+                query = mapOf(
+                    "language" to language,
+                    "append_to_response" to "combined_credits",
+                ),
+            )
+            val credits = person?.combinedCredits
 
             if (person == null) return@withContext null
 
@@ -130,37 +226,23 @@ object TmdbMetadataService {
                 !isCjkLanguage &&
                 personCreditsContainCjkTitles(credits)
 
-            val (englishPerson, englishCredits) = if (shouldFetchEnglishPerson || shouldFetchEnglishCredits) {
-                coroutineScope {
-                    val englishPersonDeferred = async {
-                        if (shouldFetchEnglishPerson) {
-                            runCatching {
-                                fetch<TmdbPersonResponse>(
-                                    endpoint = "person/$personId",
-                                    query = mapOf("language" to "en"),
-                                )
-                            }.getOrNull()
-                        } else {
-                            null
-                        }
-                    }
-                    val englishCreditsDeferred = async {
-                        if (shouldFetchEnglishCredits) {
-                            runCatching {
-                                fetch<TmdbPersonCombinedCreditsResponse>(
-                                    endpoint = "person/$personId/combined_credits",
-                                    query = mapOf("language" to "en"),
-                                )
-                            }.getOrNull()
-                        } else {
-                            null
-                        }
-                    }
-                    englishPersonDeferred.await() to englishCreditsDeferred.await()
-                }
+            // One English request covers both fallbacks when either is needed;
+            // each half is only used when its own condition asked for it.
+            val englishResponse = if (shouldFetchEnglishPerson || shouldFetchEnglishCredits) {
+                runCatching {
+                    fetch<TmdbPersonResponse>(
+                        endpoint = "person/$personId",
+                        query = mapOf(
+                            "language" to "en",
+                            "append_to_response" to "combined_credits",
+                        ),
+                    )
+                }.getOrNull()
             } else {
-                null to null
+                null
             }
+            val englishPerson = englishResponse.takeIf { shouldFetchEnglishPerson }
+            val englishCredits = englishResponse?.combinedCredits.takeIf { shouldFetchEnglishCredits }
             val englishTitlesById = englishCreditTitlesById(englishCredits)
 
             val biography = if (person.biography.isNullOrBlank() && language != "en") {
@@ -233,10 +315,10 @@ object TmdbMetadataService {
                     crewCredits = crewTvCredits,
                 ),
             )
-            personCache[cacheKey] = detail
+            personCache.putBounded(cacheKey, detail, maxEntries = 32, performanceMaxEntries = 16)
             detail
         } catch (e: Exception) {
-            log.w(e) { "Failed to fetch person detail for $personId" }
+            log.w { "Failed to fetch person detail for $personId" + " (${e::class.simpleName})" }
             null
         }
     }
@@ -418,7 +500,7 @@ object TmdbMetadataService {
         val language = normalizeTmdbLanguage(settings.language)
         val normalizedSourceType = normalizeEntitySourceType(sourceType)
         val cacheKey = "${entityKind.routeValue}:$entityId:$normalizedSourceType:$language"
-        entityBrowseCache[cacheKey]?.let { return@withContext it }
+        entityBrowseCache.getCached(cacheKey)?.let { return@withContext it }
 
         val (header, rails) = coroutineScope {
             val headerDeferred = async {
@@ -472,7 +554,7 @@ object TmdbMetadataService {
             ),
             rails = rails,
         )
-        entityBrowseCache[cacheKey] = data
+        entityBrowseCache.putBounded(cacheKey, data, maxEntries = 16, performanceMaxEntries = 8)
         data
     }
 
@@ -489,7 +571,7 @@ object TmdbMetadataService {
         }
 
         val cacheKey = "${entityKind.routeValue}:$entityId:${mediaType.value}:${railType.value}:$language:page:$page"
-        entityRailCache[cacheKey]?.let { cached ->
+        entityRailCache.getCached(cacheKey)?.let { cached ->
             return TmdbEntityRailPageResult(items = cached, hasMore = cached.isNotEmpty())
         }
 
@@ -567,12 +649,12 @@ object TmdbMetadataService {
                 hasMore = page < totalPages && mappedItems.isNotEmpty(),
             )
         } catch (e: Exception) {
-            log.w(e) { "Failed to fetch entity rail ${railType.value}/${mediaType.value} for $entityId" }
+            log.w { "Failed to fetch entity rail ${railType.value}/${mediaType.value} for $entityId" + " (${e::class.simpleName})" }
             TmdbEntityRailPageResult(items = emptyList(), hasMore = false)
         }
 
         if (result.items.isNotEmpty()) {
-            entityRailCache[cacheKey] = result.items
+            entityRailCache.putBounded(cacheKey, result.items, maxEntries = 64, performanceMaxEntries = 32)
         }
         return result
     }
@@ -584,7 +666,7 @@ object TmdbMetadataService {
         language: String,
     ): TmdbEntityHeader? {
         val cacheKey = "${entityKind.routeValue}:$entityId:$language:header"
-        entityHeaderCache[cacheKey]?.let { return it }
+        entityHeaderCache.getCached(cacheKey)?.let { return it }
 
         val header = try {
             when (entityKind) {
@@ -622,7 +704,7 @@ object TmdbMetadataService {
                 }
             }
         } catch (e: Exception) {
-            log.w(e) { "Failed to fetch ${entityKind.routeValue} header for $entityId" }
+            log.w { "Failed to fetch ${entityKind.routeValue} header for $entityId" + " (${e::class.simpleName})" }
             null
         } ?: fallbackName?.takeIf { it.isNotBlank() }?.let {
             TmdbEntityHeader(
@@ -637,7 +719,7 @@ object TmdbMetadataService {
         }
 
         if (header != null) {
-            entityHeaderCache[cacheKey] = header
+            entityHeaderCache.putBounded(cacheKey, header, maxEntries = 32, performanceMaxEntries = 16)
         }
         return header
     }
@@ -797,6 +879,8 @@ object TmdbMetadataService {
             networks = enrichment.networks,
             country = enrichment.countries.takeIf { it.isNotEmpty() }?.joinToString(", "),
             language = enrichment.language,
+            budget = enrichment.budget,
+            revenue = enrichment.revenue,
             moreLikeThis = enrichment.moreLikeThis,
             moreLikeThisSource = MoreLikeThisSource.TMDB.takeIf { enrichment.moreLikeThis.isNotEmpty() },
             collectionName = enrichment.collectionName,
@@ -839,6 +923,8 @@ object TmdbMetadataService {
                 runtime = enrichment.runtimeMinutes?.formatRuntime() ?: updated.runtime,
                 country = enrichment.countries.takeIf { it.isNotEmpty() }?.joinToString(", ") ?: updated.country,
                 language = enrichment.language ?: updated.language,
+                budget = enrichment.budget ?: updated.budget,
+                revenue = enrichment.revenue ?: updated.revenue,
             )
         }
 
@@ -934,94 +1020,104 @@ object TmdbMetadataService {
         mediaType: String,
         language: String,
         settings: TmdbSettings,
-    ): TmdbEnrichment? = withContext(Dispatchers.Default) {
+    ): TmdbEnrichment? {
         val normalizedLanguage = normalizeTmdbLanguage(language)
-        val cacheKey = "$tmdbId:$mediaType:$normalizedLanguage"
+        // The key covers every setting that changes what is fetched, so a
+        // cached entry fetched without trailers/recommendations/collection
+        // is never served after those are turned on (or vice versa).
+        val cacheKey = "$tmdbId:$mediaType:$normalizedLanguage:${settings.preferOriginalArtwork}" +
+            ":${settings.useMoreLikeThis}:${settings.useTrailers}:${settings.useCollections}"
+        synchronized(enrichmentCacheLock) { enrichmentCache[cacheKey] }?.let { return it }
+        return dedupeInFlight("enrichment:$cacheKey") {
+            fetchEnrichmentUncached(tmdbId, mediaType, normalizedLanguage, settings, cacheKey)
+        }
+    }
+
+    private suspend fun fetchEnrichmentUncached(
+        tmdbId: String,
+        mediaType: String,
+        normalizedLanguage: String,
+        settings: TmdbSettings,
+        cacheKey: String,
+    ): TmdbEnrichment? = withContext(Dispatchers.Default) {
         synchronized(enrichmentCacheLock) { enrichmentCache[cacheKey] }?.let { return@withContext it }
 
         val numericId = tmdbId.toIntOrNull() ?: return@withContext null
+        // Original-language artwork needs every image language (the original
+        // language is unknown until details load); otherwise keep the
+        // narrower, cheaper language filter.
         val includeImageLanguage = tmdbImageLanguages(normalizedLanguage)
 
-        val response = coroutineScope {
-            val details = async {
-                fetch<TmdbDetailsResponse>(
-                    endpoint = "$mediaType/$numericId",
-                    query = mapOf("language" to normalizedLanguage),
-                )
-            }
-            val credits = async {
-                if (mediaType == "tv") {
-                    fetch<TmdbAggregateCreditsResponse>(
-                        endpoint = "tv/$numericId/aggregate_credits",
-                        query = mapOf("language" to normalizedLanguage),
-                    )?.toStandard()
-                } else {
-                    fetch<TmdbCreditsResponse>(
-                        endpoint = "movie/$numericId/credits",
-                        query = mapOf("language" to normalizedLanguage),
-                    )
+        // One request instead of six: details + credits + images + age
+        // rating (+ recommendations / videos when those features are on) via
+        // append_to_response. Same payloads, same language filtering, a
+        // fraction of the round trips, parsing and radio wakeups. Only TV
+        // season trailers and collection parts still need follow-up calls.
+        val appendToResponse = buildList {
+            add(if (mediaType == "tv") "aggregate_credits" else "credits")
+            add("images")
+            add(if (mediaType == "tv") "content_ratings" else "release_dates")
+            if (settings.useMoreLikeThis) add("recommendations")
+            if (settings.useTrailers) add("videos")
+        }.joinToString(",")
+        val details = fetch<TmdbDetailsResponse>(
+            endpoint = "$mediaType/$numericId",
+            query = buildMap {
+                put("language", normalizedLanguage)
+                put("append_to_response", appendToResponse)
+                if (!settings.preferOriginalArtwork) {
+                    put("include_image_language", includeImageLanguage)
                 }
-            }
-            val images = async {
-                fetch<TmdbImagesResponse>(
-                    endpoint = "$mediaType/$numericId/images",
-                    query = mapOf("include_image_language" to includeImageLanguage),
-                )
-            }
-            val ageRating = async {
-                when (mediaType) {
-                    "tv" -> fetch<TmdbTvContentRatingsResponse>(
-                        endpoint = "tv/$numericId/content_ratings",
-                    )?.results.orEmpty().selectTvAgeRating(normalizedLanguage)
-                    else -> fetch<TmdbMovieReleaseDatesResponse>(
-                        endpoint = "movie/$numericId/release_dates",
-                    )?.results.orEmpty().selectMovieAgeRating(normalizedLanguage)
-                }
-            }
-            val moreLikeThis = async {
-                if (settings.useMoreLikeThis && (mediaType == "movie" || mediaType == "tv")) {
-                    fetchMoreLikeThis(
-                        tmdbId = numericId,
-                        mediaType = mediaType,
-                        language = normalizedLanguage,
-                    )
-                } else {
-                    emptyList()
-                }
-            }
-            val trailers = async {
+            },
+        ) ?: return@withContext null
+        val credits = if (mediaType == "tv") {
+            details.aggregateCredits?.toStandard()
+        } else {
+            details.credits
+        }
+        val images = details.images
+        val ageRating = if (mediaType == "tv") {
+            details.contentRatings?.results.orEmpty().selectTvAgeRating(normalizedLanguage)
+        } else {
+            details.releaseDates?.results.orEmpty().selectMovieAgeRating(normalizedLanguage)
+        }
+        val moreLikeThis = if (settings.useMoreLikeThis && (mediaType == "movie" || mediaType == "tv")) {
+            moreLikeThisFromAppended(
+                tmdbId = numericId,
+                mediaType = mediaType,
+                language = normalizedLanguage,
+                response = details.recommendations,
+            )
+        } else {
+            emptyList()
+        }
+        // Trailers and the English-name fallback are independent follow-ups;
+        // run them concurrently instead of stacking their round trips.
+        val (trailers, englishFallbackNames) = coroutineScope {
+            val trailersDeferred = async {
                 if (settings.useTrailers && (mediaType == "movie" || mediaType == "tv")) {
                     fetchTrailers(
                         tmdbId = numericId,
                         mediaType = mediaType,
                         language = normalizedLanguage,
+                        primaryVideos = details.videos?.results.orEmpty(),
+                        seasonCount = details.numberOfSeasons ?: 0,
                     )
                 } else {
                     emptyList()
                 }
             }
-            Quadruple(
-                first = details.await(),
-                second = credits.await(),
-                third = images.await(),
-                fourth = EnrichmentPayload(
-                    ageRating = ageRating.await(),
-                    moreLikeThis = moreLikeThis.await(),
-                    trailers = trailers.await(),
-                ),
-            )
+            val fallbackDeferred = async {
+                fetchEnglishFallbackNames(
+                    numericId = numericId,
+                    mediaType = mediaType,
+                    language = normalizedLanguage,
+                    details = details,
+                    credits = credits,
+                )
+            }
+            trailersDeferred.await() to fallbackDeferred.await()
         }
-
-        val details = response.first ?: return@withContext null
-        val credits = response.second
-        val images = response.third
-        val englishFallbackNames = fetchEnglishFallbackNames(
-            numericId = numericId,
-            mediaType = mediaType,
-            language = normalizedLanguage,
-            details = details,
-            credits = credits,
-        )
 
         val genres = details.genres.mapNotNull { it.name?.trim()?.takeIf(String::isNotBlank) }
         val description = details.overview?.trim()?.takeIf(String::isNotBlank)
@@ -1055,9 +1151,30 @@ object TmdbMetadataService {
             originalTitle = details.originalTitle ?: details.originalName,
             description = description,
             genres = genres,
-            backdrop = buildImageUrl(details.backdropPath, "w1280"),
-            logo = buildImageUrl(images?.logos.orEmpty().selectBestLocalizedImagePath(normalizedLanguage), "w500"),
-            poster = buildImageUrl(details.posterPath, "w500"),
+            backdrop = buildImageUrl(
+                originalImagePath(
+                    images?.backdrops,
+                    details.originalLanguage?.trim()?.lowercase()
+                        ?.takeIf { settings.preferOriginalArtwork && it.isNotBlank() },
+                ) ?: details.backdropPath,
+                "w1280",
+            ),
+            logo = buildImageUrl(
+                images?.logos.orEmpty().selectTitleLogoPath(
+                    normalizedLanguage = normalizedLanguage,
+                    originalLanguage = details.originalLanguage,
+                    preferOriginal = settings.preferOriginalArtwork,
+                ),
+                "w500",
+            ),
+            poster = buildImageUrl(
+                originalImagePath(
+                    images?.posters,
+                    details.originalLanguage?.trim()?.lowercase()
+                        ?.takeIf { settings.preferOriginalArtwork && it.isNotBlank() },
+                ) ?: details.posterPath,
+                "w500",
+            ),
             people = people,
             director = directors,
             writer = writers,
@@ -1065,12 +1182,14 @@ object TmdbMetadataService {
             lastAirDate = lastAirDate,
             rating = details.voteAverage,
             runtimeMinutes = details.runtime ?: details.episodeRunTime.firstOrNull(),
-            ageRating = response.fourth.ageRating,
+            ageRating = ageRating,
             status = details.status?.trim()?.takeIf(String::isNotBlank),
             countries = details.productionCountries
                 .mapNotNull { it.iso31661?.trim()?.takeIf(String::isNotBlank) }
                 .ifEmpty { details.originCountry.filter(String::isNotBlank) },
             language = details.originalLanguage?.trim()?.takeIf(String::isNotBlank),
+            budget = details.budget?.takeIf { it > 0L },
+            revenue = details.revenue?.takeIf { it > 0L },
             productionCompanies = details.productionCompanies.mapNotNull { it.toMetaCompany() },
             networks = details.networks.mapNotNull { it.toMetaCompany() },
             collectionName = details.belongsToCollection?.name?.trim()?.takeIf(String::isNotBlank),
@@ -1082,12 +1201,12 @@ object TmdbMetadataService {
             } else {
                 emptyList()
             },
-            moreLikeThis = response.fourth.moreLikeThis,
-            trailers = response.fourth.trailers,
+            moreLikeThis = moreLikeThis,
+            trailers = trailers,
         )
 
         if (!enrichment.hasContent()) return@withContext null
-        synchronized(enrichmentCacheLock) { enrichmentCache[cacheKey] = enrichment }
+        enrichmentCache.putBounded(cacheKey, enrichment, maxEntries = 128, performanceMaxEntries = 48)
         enrichment
     }
 
@@ -1116,17 +1235,26 @@ object TmdbMetadataService {
         if (!needsFallback) return emptyMap()
 
         return runCatching {
-            val englishCredits = fetch<TmdbCreditsResponse>(
-                endpoint = "$mediaType/$numericId/credits",
-                query = mapOf("language" to "en-US"),
-            )
-            val englishTvDetails = if (mediaType == "tv" && details.createdBy.isNotEmpty()) {
+            // TV: English details + aggregate credits (cast/crew names and
+            // creators) in one appended request instead of two.
+            val englishTvDetails = if (mediaType == "tv") {
                 fetch<TmdbDetailsResponse>(
                     endpoint = "tv/$numericId",
-                    query = mapOf("language" to "en-US"),
+                    query = mapOf(
+                        "language" to "en-US",
+                        "append_to_response" to "aggregate_credits",
+                    ),
                 )
             } else {
                 null
+            }
+            val englishCredits = if (mediaType == "tv") {
+                englishTvDetails?.aggregateCredits?.toStandard()
+            } else {
+                fetch<TmdbCreditsResponse>(
+                    endpoint = "$mediaType/$numericId/credits",
+                    query = mapOf("language" to "en-US"),
+                )
             }
             buildMap {
                 englishCredits?.cast.orEmpty().forEach { member ->
@@ -1146,7 +1274,7 @@ object TmdbMetadataService {
                 }
             }
         }.getOrElse { error ->
-            log.w(error) { "Failed to fetch English credits fallback for $numericId" }
+            log.w { "Failed to fetch English credits fallback for $numericId" + " (${error::class.simpleName})" }
             emptyMap()
         }
     }
@@ -1155,14 +1283,27 @@ object TmdbMetadataService {
         tmdbId: String,
         seasonNumbers: List<Int>,
         language: String,
-    ): Map<Pair<Int, Int>, TmdbEpisodeEnrichment> = withContext(Dispatchers.Default) {
+    ): Map<Pair<Int, Int>, TmdbEpisodeEnrichment> {
         val normalizedLanguage = normalizeTmdbLanguage(language)
-        val numericId = tmdbId.toIntOrNull() ?: return@withContext emptyMap()
+        val numericId = tmdbId.toIntOrNull() ?: return emptyMap()
         val normalizedSeasons = seasonNumbers.distinct().sorted()
-        if (normalizedSeasons.isEmpty()) return@withContext emptyMap()
-
+        if (normalizedSeasons.isEmpty()) return emptyMap()
         val cacheKey = "$numericId:${normalizedSeasons.joinToString(",")}:$normalizedLanguage"
-        episodeCache[cacheKey]?.let { return@withContext it }
+        episodeCache.getCached(cacheKey)?.let { return it }
+        // Season requests themselves are bounded by the global fetch cap;
+        // dedup stops two callers fanning out over the same seasons twice.
+        return dedupeInFlight("episodes:$cacheKey") {
+            fetchEpisodeEnrichmentUncached(numericId, normalizedSeasons, normalizedLanguage, cacheKey)
+        }
+    }
+
+    private suspend fun fetchEpisodeEnrichmentUncached(
+        numericId: Int,
+        normalizedSeasons: List<Int>,
+        normalizedLanguage: String,
+        cacheKey: String,
+    ): Map<Pair<Int, Int>, TmdbEpisodeEnrichment> = withContext(Dispatchers.Default) {
+        episodeCache.getCached(cacheKey)?.let { return@withContext it }
 
         val pairs = coroutineScope {
             normalizedSeasons.map { season ->
@@ -1191,9 +1332,19 @@ object TmdbMetadataService {
 
         val merged = pairs.fold(emptyMap<Pair<Int, Int>, TmdbEpisodeEnrichment>()) { acc, value -> acc + value }
         if (merged.isNotEmpty()) {
-            episodeCache[cacheKey] = merged
+            episodeCache.putBounded(cacheKey, merged, maxEntries = 32, performanceMaxEntries = 16)
         }
         merged
+    }
+
+    /**
+     * Leaf HTTP permit shared with [TmdbService] id-mapping so every TMDB
+     * request draws from the same 4/2 budget. Hold only across the HTTP
+     * call itself, never across another fetch.
+     */
+    internal suspend fun <T> withRequestPermit(block: suspend () -> T): T {
+        val slots = if (PerformanceSettingsRepository.isEnabled) performanceRequestSlots else requestSlots
+        return slots.withPermit { block() }
     }
 
     private suspend inline fun <reified T> fetch(
@@ -1202,26 +1353,76 @@ object TmdbMetadataService {
     ): T? {
         val apiKey = TmdbSettingsRepository.effectiveApiKey().takeIf(String::isNotBlank) ?: return null
         val url = buildTmdbUrl(endpoint = endpoint, apiKey = apiKey, query = query)
-        return runCatching {
-            json.decodeFromString<T>(httpGetText(url))
-        }.onFailure { error ->
-            log.w { "TMDB request failed for $endpoint: ${error.message}" }
-        }.getOrNull()
+        return withRequestPermit {
+            runCatching {
+                json.decodeFromString<T>(httpGetText(url))
+            }.onFailure { error ->
+                log.w { "TMDB request failed for $endpoint: ${InAppLogger.throwableSummary(error)}" }
+            }.getOrNull()
+        }
+    }
+
+    suspend fun fetchMoreLikeThisPage(
+        itemId: String,
+        itemType: String,
+        page: Int,
+        settings: TmdbSettings,
+    ): MoreLikeThisPage {
+        if (!settings.enabled || !settings.useMoreLikeThis) return MoreLikeThisPage()
+        val mediaType = normalizeMetaType(itemType)
+        if (mediaType != "movie" && mediaType != "tv") return MoreLikeThisPage()
+        val tmdbId = TmdbService.ensureTmdbId(itemId, mediaType)?.toIntOrNull() ?: return MoreLikeThisPage()
+        return fetchMoreLikeThis(
+            tmdbId = tmdbId,
+            mediaType = mediaType,
+            language = normalizeTmdbLanguage(settings.language),
+            page = page,
+        )
     }
 
     private suspend fun fetchMoreLikeThis(
         tmdbId: Int,
         mediaType: String,
         language: String,
-    ): List<MetaPreview> {
-        val cacheKey = "$tmdbId:$mediaType:$language:recommendations"
-        moreLikeThisCache[cacheKey]?.let { return it }
+        page: Int = 1,
+    ): MoreLikeThisPage {
+        val cacheKey = "$tmdbId:$mediaType:$language:recommendations:$page"
+        moreLikeThisCache.getCached(cacheKey)?.let { return it }
 
         val response = fetch<TmdbRecommendationResponse>(
             endpoint = "$mediaType/$tmdbId/recommendations",
-            query = mapOf("language" to language),
-        ) ?: return emptyList()
+            query = mapOf("language" to language, "page" to page.toString()),
+        ) ?: return MoreLikeThisPage()
 
+        val result = mapMoreLikeThisPage(response, mediaType, page)
+        moreLikeThisCache.putBounded(cacheKey, result, maxEntries = 64, performanceMaxEntries = 32)
+        return result
+    }
+
+    /**
+     * Recommendations that arrived appended to the details response: map and
+     * cache them as page 1 so opening More Like This later needs no request.
+     * A cached page (possibly already paged by the UI) wins over the append.
+     */
+    private fun moreLikeThisFromAppended(
+        tmdbId: Int,
+        mediaType: String,
+        language: String,
+        response: TmdbRecommendationResponse?,
+    ): List<MetaPreview> {
+        val cacheKey = "$tmdbId:$mediaType:$language:recommendations:1"
+        moreLikeThisCache.getCached(cacheKey)?.let { return it.items }
+        response ?: return emptyList()
+        val result = mapMoreLikeThisPage(response, mediaType, page = 1)
+        moreLikeThisCache.putBounded(cacheKey, result, maxEntries = 64, performanceMaxEntries = 32)
+        return result.items
+    }
+
+    private fun mapMoreLikeThisPage(
+        response: TmdbRecommendationResponse,
+        mediaType: String,
+        page: Int,
+    ): MoreLikeThisPage {
         val items = response.results
             .filter { it.id > 0 }
             .mapNotNull { recommendation ->
@@ -1252,10 +1453,11 @@ object TmdbMetadataService {
                     imdbRating = recommendation.voteAverage?.formatRating(),
                 )
             }
-            .take(12)
 
-        moreLikeThisCache[cacheKey] = items
-        return items
+        return MoreLikeThisPage(
+            items = items,
+            hasMore = response.totalPages?.let { page < it } ?: false,
+        )
     }
 
     private suspend fun fetchCollection(
@@ -1263,7 +1465,7 @@ object TmdbMetadataService {
         language: String,
     ): Pair<String?, List<MetaPreview>> {
         val cacheKey = "$collectionId:$language:collection"
-        collectionCache[cacheKey]?.let { return it }
+        collectionCache.getCached(cacheKey)?.let { return it }
 
         val response = fetch<TmdbCollectionResponse>(
             endpoint = "collection/$collectionId",
@@ -1290,24 +1492,38 @@ object TmdbMetadataService {
             }
 
         val result = response.name?.trim()?.takeIf(String::isNotBlank) to items
-        collectionCache[cacheKey] = result
+        collectionCache.putBounded(cacheKey, result, maxEntries = 32, performanceMaxEntries = 16)
         return result
     }
 
+    /**
+     * Trailers from the videos already appended to the details response;
+     * only per-season TV videos still need follow-up requests (bounded by
+     * the global fetch cap). Previously this re-fetched the primary videos
+     * and, for TV, the whole details record just to count seasons.
+     */
     private suspend fun fetchTrailers(
         tmdbId: Int,
         mediaType: String,
         language: String,
+        primaryVideos: List<TmdbVideoResult>,
+        seasonCount: Int,
     ): List<MetaTrailer> {
-        val cacheKey = "$tmdbId:$mediaType:$language:trailers"
-        trailerCache[cacheKey]?.let { return it }
+        // Performance mode fetches only the latest seasons' videos (the
+        // ones shown first); a 20-season show otherwise fans out 20
+        // requests before enrichment returns. Normal mode is unchanged.
+        // The cap is part of the key so toggling perf never serves a
+        // truncated list in normal mode (or vice versa).
+        val seasonCap = if (PerformanceSettingsRepository.isEnabled) {
+            PERFORMANCE_TRAILER_SEASON_CAP
+        } else {
+            Int.MAX_VALUE
+        }
+        val cacheKey = "$tmdbId:$mediaType:$language:trailers:$seasonCap"
+        trailerCache.getCached(cacheKey)?.let { return it }
 
         val allVideos = mutableListOf<MetaTrailer>()
 
-        val primaryVideos = fetchTmdbVideos(
-            endpoint = "$mediaType/$tmdbId/videos",
-            language = language,
-        )
         allVideos += primaryVideos.map { video ->
             video.toMetaTrailer(
                 seasonNumber = null,
@@ -1316,14 +1532,9 @@ object TmdbMetadataService {
         }
 
         if (mediaType == "tv") {
-            val details = fetch<TmdbDetailsResponse>(
-                endpoint = "tv/$tmdbId",
-                query = mapOf("language" to language),
-            )
-            val seasonCount = (details?.numberOfSeasons ?: 0).coerceAtLeast(0)
             if (seasonCount > 0) {
                 val seasonVideos = coroutineScope {
-                    (1..seasonCount).map { seasonNumber ->
+                    ((seasonCount - seasonCap + 1).coerceAtLeast(1)..seasonCount).map { seasonNumber ->
                         async {
                             seasonNumber to fetchTmdbVideos(
                                 endpoint = "tv/$tmdbId/season/$seasonNumber/videos",
@@ -1402,7 +1613,7 @@ object TmdbMetadataService {
         )
 
         val result = sortedCategories.flatMap { byCategory[it].orEmpty() }
-        trailerCache[cacheKey] = result
+        trailerCache.putBounded(cacheKey, result, maxEntries = 64, performanceMaxEntries = 32)
         return result
     }
 
@@ -1437,6 +1648,8 @@ internal data class TmdbEnrichment(
     val status: String?,
     val countries: List<String>,
     val language: String?,
+    val budget: Long? = null,
+    val revenue: Long? = null,
     val productionCompanies: List<MetaCompany>,
     val networks: List<MetaCompany>,
     val collectionName: String? = null,
@@ -1462,18 +1675,14 @@ internal data class TmdbEnrichment(
             status != null ||
             countries.isNotEmpty() ||
             language != null ||
+            budget != null ||
+            revenue != null ||
             productionCompanies.isNotEmpty() ||
             networks.isNotEmpty() ||
             collectionItems.isNotEmpty() ||
             moreLikeThis.isNotEmpty() ||
             trailers.isNotEmpty()
 }
-
-private data class EnrichmentPayload(
-    val ageRating: String?,
-    val moreLikeThis: List<MetaPreview>,
-    val trailers: List<MetaTrailer>,
-)
 
 internal data class TmdbEpisodeEnrichment(
     val title: String?,
@@ -1791,6 +2000,10 @@ private fun List<MetaPerson>.dedupePeople(): List<MetaPerson> {
 
 private fun buildImageUrl(path: String?, size: String): String? {
     val clean = path?.trim()?.takeIf(String::isNotBlank) ?: return null
+    // No performance-mode downgrade here: w1280 backdrops decode once and
+    // cache cheaply, and w780 visibly softened full-width heroes on the
+    // Surface Go 2. The expensive case (TMDB "original") is capped at load
+    // time in TmdbImageUrls instead.
     return "https://image.tmdb.org/t/p/$size$clean"
 }
 
@@ -1839,13 +2052,6 @@ private fun TmdbCompany.toMetaCompany(): MetaCompany? {
     )
 }
 
-private data class Quadruple<A, B, C, D>(
-    val first: A,
-    val second: B,
-    val third: C,
-    val fourth: D,
-)
-
 @Serializable
 private data class TmdbDetailsResponse(
     @SerialName("original_title") val originalTitle: String? = null,
@@ -1863,6 +2069,8 @@ private data class TmdbDetailsResponse(
     @SerialName("production_countries") val productionCountries: List<TmdbProductionCountry> = emptyList(),
     @SerialName("origin_country") val originCountry: List<String> = emptyList(),
     @SerialName("original_language") val originalLanguage: String? = null,
+    val budget: Long? = null,
+    val revenue: Long? = null,
     @SerialName("poster_path") val posterPath: String? = null,
     @SerialName("backdrop_path") val backdropPath: String? = null,
     @SerialName("created_by") val createdBy: List<TmdbCreator> = emptyList(),
@@ -1871,6 +2079,14 @@ private data class TmdbDetailsResponse(
     val networks: List<TmdbCompany> = emptyList(),
     @SerialName("belongs_to_collection") val belongsToCollection: TmdbCollectionRef? = null,
     @SerialName("number_of_seasons") val numberOfSeasons: Int? = null,
+    // append_to_response sub-resources; absent on plain details calls.
+    val credits: TmdbCreditsResponse? = null,
+    @SerialName("aggregate_credits") val aggregateCredits: TmdbAggregateCreditsResponse? = null,
+    val images: TmdbImagesResponse? = null,
+    val videos: TmdbVideosResponse? = null,
+    val recommendations: TmdbRecommendationResponse? = null,
+    @SerialName("release_dates") val releaseDates: TmdbMovieReleaseDatesResponse? = null,
+    @SerialName("content_ratings") val contentRatings: TmdbTvContentRatingsResponse? = null,
 )
 
 @Serializable
@@ -2055,6 +2271,7 @@ private data class TmdbCollectionRef(
 @Serializable
 private data class TmdbRecommendationResponse(
     val results: List<TmdbRecommendationItem> = emptyList(),
+    @SerialName("total_pages") val totalPages: Int? = null,
 )
 
 @Serializable
@@ -2119,6 +2336,8 @@ private data class TmdbPersonResponse(
     @SerialName("place_of_birth") val placeOfBirth: String? = null,
     @SerialName("profile_path") val profilePath: String? = null,
     @SerialName("known_for_department") val knownForDepartment: String? = null,
+    // append_to_response sub-resource; absent on plain person calls.
+    @SerialName("combined_credits") val combinedCredits: TmdbPersonCombinedCreditsResponse? = null,
 )
 
 @Serializable

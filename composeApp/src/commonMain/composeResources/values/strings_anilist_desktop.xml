@@ -1,0 +1,8 @@
+<resources>
+    <string name="settings_anilist_paste_link">Paste sign-in link</string>
+    <string name="settings_anilist_paste_title">Finish AniList sign-in</string>
+    <string name="settings_anilist_paste_description">On desktop the browser may not send you back to Nuvio automatically. After approving, copy the full address from your browser (it starts with nuvio://auth/anilist and contains access_token) and paste it here. You can also paste just the access token.</string>
+    <string name="settings_anilist_paste_label">Sign-in link or access token</string>
+    <string name="settings_anilist_paste_action">Connect</string>
+    <string name="settings_anilist_paste_invalid">That does not look like an AniList sign-in link. Copy the full address after approving in your browser and try again.</string>
+</resources>

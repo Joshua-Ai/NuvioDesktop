@@ -34,10 +34,23 @@ internal inline fun <reified T : Throwable> Throwable.findCause(): T? {
 
 internal fun Throwable.isJwtExpiredError(): Boolean = "jwt expired" in authMessages()
 
-internal fun Throwable.isInvalidSessionError(): Boolean {
-    if (findCause<RestException>()?.statusCode == 401) return true
-    val messages = authMessages()
-    return invalidSessionMarkers.any(messages::contains) || isDeletedAccountError()
+/**
+ * A bare 401 is NOT proof the account/session is gone: clock skew, a
+ * proxy/gateway, key rotation or a misconfigured custom server all produce
+ * one. Callers must try a token refresh first and only wipe local account
+ * data on an explicit invalid-session/deleted-account signal (swarm3 C1).
+ */
+internal fun Throwable.isUnauthorizedError(): Boolean =
+    findCause<RestException>()?.statusCode == 401
+
+internal fun Throwable.isInvalidSessionError(): Boolean =
+    invalidSessionSignal(authMessages())
+
+/** Pure classification core, unit-testable without constructing SDK types. */
+internal fun invalidSessionSignal(messages: String): Boolean {
+    val normalized = messages.lowercase()
+    return invalidSessionMarkers.any(normalized::contains) ||
+        deletedAccountSignal(normalized)
 }
 
 internal fun Throwable.isInvalidRefreshError(): Boolean {
@@ -47,8 +60,10 @@ internal fun Throwable.isInvalidRefreshError(): Boolean {
     return invalidRefreshMarkers.any(messages::contains)
 }
 
-internal fun Throwable.isDeletedAccountError(): Boolean {
-    val messages = authMessages()
+internal fun Throwable.isDeletedAccountError(): Boolean =
+    deletedAccountSignal(authMessages())
+
+private fun deletedAccountSignal(messages: String): Boolean {
     return (
         "user" in messages &&
             ("does not exist" in messages || "not found" in messages || "deleted" in messages)

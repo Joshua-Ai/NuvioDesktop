@@ -10,8 +10,12 @@ import com.nuvio.app.features.simkl.SimklTrackingProgressProvider
 import com.nuvio.app.features.simkl.SimklWatchedSyncAdapter
 import com.nuvio.app.features.simkl.SimklSyncRepository
 import com.nuvio.app.features.tracking.TrackingProviderRegistry
+import com.nuvio.app.features.anilist.AniListTracker
 import com.nuvio.app.features.mdblist.MdbListTracker
+import com.nuvio.app.features.publicmetadb.PublicMetaDbTracker
+import com.nuvio.app.features.wetrakr.WeTrakrTracker
 import com.nuvio.app.features.trakt.TraktAuthRepository
+import com.nuvio.app.features.trakt.TraktRatingsProvider
 import com.nuvio.app.features.trakt.TraktScrobbleRepository
 import com.nuvio.app.features.trakt.TraktTrackingLibraryProvider
 import com.nuvio.app.features.trakt.TraktTrackingProgressProvider
@@ -19,6 +23,9 @@ import com.nuvio.app.features.watching.sync.TraktWatchedSyncAdapter
 
 fun ensureTrackingProvidersRegistered() {
     MdbListTracker.register()
+    AniListTracker.register()
+    WeTrakrTracker.register()
+    PublicMetaDbTracker.register()
     TraktAuthRepository.descriptor
     TraktScrobbleRepository.ensureRegistered()
     SimklAuthRepository.descriptor
@@ -33,4 +40,5 @@ fun ensureTrackingProvidersRegistered() {
     TrackingProviderRegistry.registerProgressProvider(TraktTrackingProgressProvider)
     TrackingProviderRegistry.registerProgressProvider(SimklTrackingProgressProvider)
     TrackingProviderRegistry.registerRatingProvider(SimklRatings)
+    TrackingProviderRegistry.registerRatingProvider(TraktRatingsProvider)
 }

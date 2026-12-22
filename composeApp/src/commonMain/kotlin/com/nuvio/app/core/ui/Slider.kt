@@ -21,6 +21,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.material3.Slider as MaterialSlider
@@ -36,6 +39,10 @@ fun Slider(
     steps: Int = 0,
     onValueChangeFinished: (() -> Unit)? = null,
     trackBrush: Brush? = null,
+    // Assistive-tech label / formatted value (e.g. "Hover delay",
+    // "0.63 s"); without them the slider announces a raw percentage.
+    contentDescription: String? = null,
+    stateDescription: String? = null,
 ) {
     val tokens = MaterialTheme.nuvio
     val state = remember(valueRange, steps) { SliderState(steps = steps, trackRange = valueRange) }
@@ -56,7 +63,10 @@ fun Slider(
         onValueChangeFinished = onValueChangeFinished,
         enabled = enabled,
         interactionSource = interactionSource,
-        modifier = modifier,
+        modifier = modifier.semantics {
+            if (contentDescription != null) this.contentDescription = contentDescription
+            if (stateDescription != null) this.stateDescription = stateDescription
+        },
         thumb = {
             Box(
                 Modifier

@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_advanced_dns_note_desktop">Aplica-se às conexões OkHttp do Nuvio no computador: complementos, imagens de pôsteres, sincronização automática de legendas e downloads de atualizações. Não cobre downloads, reprodução mpv, extração de trailers, o cliente principal da API (rastreadores e servidores de mídia, Ktor CIO no computador) nem a sincronização da conta, que continuam usando o DNS do sistema. Se uma consulta falhar, o Nuvio volta ao DNS do sistema e informa isso aqui, a menos que o modo rigoroso esteja ativado. AdGuard e Quad9 também filtram domínios conhecidos de anúncios e malware, então alguns hosts não serão resolvidos com eles.</string>
+    <string name="settings_advanced_dns_note_android">Aplica-se às conexões OkHttp do Nuvio neste dispositivo: complementos, metadados, imagens, downloads, legendas, atualizações e o cliente da API. Não cobre a sincronização da conta, o mecanismo libmpv nem páginas web de login, que continuam usando o DNS do sistema. Se uma consulta falhar, o Nuvio volta ao DNS do sistema e informa isso aqui, a menos que o modo rigoroso esteja ativado. AdGuard e Quad9 também filtram domínios conhecidos de anúncios e malware, então alguns hosts não serão resolvidos com eles.</string>
+    <string name="settings_advanced_dns_strict">DNS over HTTPS rigoroso</string>
+    <string name="settings_advanced_dns_strict_description">Se o provedor de DNS over HTTPS estiver inacessível, a consulta falha em vez de voltar ao DNS do sistema. Mais privado, mas as consultas falham enquanto o provedor estiver fora do ar ou bloqueado.</string>
+    <string name="settings_advanced_dns_status_fallback">%1$s inacessível — usando o DNS do sistema (%2$d alternativas)</string>
+    <string name="settings_advanced_dns_status_strict_failed">%1$s inacessível — o modo rigoroso recusa o DNS do sistema (%2$d falhas)</string>
+    <string name="settings_advanced_dns_provider_filtering">%1$s (filtra anúncios/malware)</string>
+    <string name="updates_integrity_failed">A atualização baixada não correspondia ao tamanho ou à soma de verificação publicados, então foi descartada.</string>
+    <string name="updates_untrusted_url">O endereço de download da atualização não era um endereço confiável do GitHub, então foi recusado.</string>
+    <string name="settings_backup_export_description_desktop">Salve as configurações deste perfil em um arquivo JSON. É um arquivo de configurações, não um backup completo: senhas, chaves de API, tokens, logins de provedores, credenciais WebDAV e de servidores de mídia, URLs de repositórios de complementos/plugins, fontes de Live TV, coleções, rastreadores e sua conta Nuvio nunca são incluídos, e biblioteca, progresso de reprodução e histórico só são restaurados pela sincronização da conta — sem uma conta, eles não ficam salvos em lugar nenhum. Algumas configurações no arquivo (DNS, canal de atualizações, Discord, P2P, downloads, idioma e fonte do app) valem para todo o dispositivo. Arquivos locais de fonte e imagem de fundo não podem ser incluídos</string>
+    <string name="settings_backup_import_confirm_message_desktop">As configurações deste arquivo serão aplicadas ao perfil atual (configurações ausentes do arquivo mantêm os valores atuais), e as configurações de todo o dispositivo nele — DNS, canal de atualizações, Discord, P2P, downloads, idioma e fonte do app — mudarão para todos os perfis. Suas senhas, chaves de API, complementos, plugins, fontes de Live TV e logins permanecem inalterados, porque nunca são armazenados no arquivo exportado. Você pode desfazer a importação depois nesta seção.</string>
+    <string name="settings_backup_import_confirm_metadata">Exportado em %1$s do perfil %2$s (versão do app %3$s).</string>
+    <string name="settings_backup_import_confirm_metadata_unknown">Este arquivo não informa quando nem de qual perfil foi exportado.</string>
+    <string name="settings_backup_import_partial_sections">Configurações importadas, mas estas seções não puderam ser aplicadas: %1$s</string>
+    <string name="settings_backup_undo_import">Desfazer a última importação</string>
+    <string name="settings_backup_undo_import_description">Restaurar as configurações de antes da última importação. O instantâneo é mantido só até o app fechar</string>
+    <string name="settings_backup_import_confirm_applied_to">Será aplicado a %1$s.</string>
+    <string name="settings_backup_import_confirm_profile_fallback">perfil %1$d</string>
+    <string name="settings_backup_import_confirm_unknown_date">data desconhecida</string>
+    <string name="settings_backup_import_confirm_unknown">desconhecido</string>
+</resources>

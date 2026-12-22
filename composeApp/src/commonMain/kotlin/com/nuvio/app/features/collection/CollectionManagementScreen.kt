@@ -36,6 +36,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -64,6 +65,9 @@ import org.jetbrains.compose.resources.stringResource
 import sh.calvin.reorderable.ReorderableCollectionItemScope
 import sh.calvin.reorderable.ReorderableItem
 import sh.calvin.reorderable.rememberReorderableLazyListState
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -78,6 +82,14 @@ fun CollectionManagementScreen(
     var importError by remember { mutableStateOf<String?>(null) }
     var showDeleteConfirm by remember { mutableStateOf<String?>(null) }
     var showCopyError by remember { mutableStateOf(false) }
+    var showCopySuccess by remember { mutableStateOf(false) }
+    // Two-step import: validate (off the UI thread) -> confirm replace
+    // with current/incoming counts -> import. Importing [] used to wipe
+    // everything silently on the first tap.
+    var pendingImport by remember { mutableStateOf<ValidationResult?>(null) }
+    var importBusy by remember { mutableStateOf(false) }
+    val coroutineScope = rememberCoroutineScope()
+    val importFailedText = stringResource(Res.string.collections_import_failed)
 
     NuvioScreen {
         stickyHeader {
@@ -86,10 +98,18 @@ fun CollectionManagementScreen(
                 onBack = onBack,
             ) {
                 IconButton(onClick = {
-                    val json = CollectionRepository.exportToJson()
-                    showCopyError = runCatching {
-                        clipboardManager.setText(AnnotatedString(json))
-                    }.isFailure
+                    // Serialize off the UI thread and inside runCatching:
+                    // a large export janked, and a throw crashed.
+                    coroutineScope.launch {
+                        val copied = runCatching {
+                            val json = withContext(Dispatchers.Default) {
+                                CollectionRepository.exportToJson()
+                            }
+                            clipboardManager.setText(AnnotatedString(json))
+                        }.isSuccess
+                        showCopyError = !copied
+                        showCopySuccess = copied
+                    }
                 }) {
                     Icon(
                         imageVector = Icons.Rounded.ContentCopy,
@@ -173,28 +193,103 @@ fun CollectionManagementScreen(
         ImportDialog(
             importText = importText,
             importError = importError,
+            busy = importBusy,
             onTextChange = {
-                importText = it
+                // Cap intake at the repository limit so a multi-MB
+                // paste is not held/rendered before validation bites.
+                importText = it.take(MAX_IMPORT_TEXT_CHARS)
                 importError = null
             },
-            onConfirm = {
-                val result = CollectionRepository.validateJson(importText)
-                if (result.valid) {
-                    CollectionRepository.importFromJson(importText)
-                    showImportDialog = false
-                    importText = ""
+            onPasteFromClipboard = {
+                clipboardManager.getText()?.text?.let { pasted ->
+                    importText = pasted.take(MAX_IMPORT_TEXT_CHARS)
                     importError = null
-                } else {
-                    importError = result.error
+                }
+            },
+            onConfirm = {
+                if (importBusy) return@ImportDialog
+                importBusy = true
+                val text = importText
+                coroutineScope.launch {
+                    // Parse/validate off the UI thread: a multi-MB paste
+                    // must not freeze the app on a 4GB Go 2.
+                    val result = withContext(Dispatchers.Default) {
+                        CollectionRepository.validateJson(text)
+                    }
+                    importBusy = false
+                    if (result.valid) {
+                        pendingImport = result
+                    } else {
+                        importError = result.error
+                    }
                 }
             },
             onDismiss = {
-                showImportDialog = false
-                importText = ""
-                importError = null
+                if (!importBusy) {
+                    showImportDialog = false
+                    importText = ""
+                    importError = null
+                }
             },
         )
     }
+
+    val pending = pendingImport
+    if (pending != null) {
+        val currentFolders = collections.sumOf { it.folders.size }
+        NuvioStatusModal(
+            title = stringResource(Res.string.collections_import_replace_title),
+            message = if (pending.collectionCount == 0) {
+                stringResource(
+                    Res.string.collections_import_replace_empty_message,
+                    collections.size,
+                    currentFolders,
+                )
+            } else {
+                stringResource(
+                    Res.string.collections_import_replace_message,
+                    collections.size,
+                    currentFolders,
+                    pending.collectionCount,
+                    pending.folderCount,
+                )
+            },
+            isVisible = true,
+            destructive = true,
+            confirmText = stringResource(Res.string.collections_import_replace_confirm),
+            dismissText = stringResource(Res.string.action_cancel),
+            onConfirm = {
+                if (importBusy) return@NuvioStatusModal
+                importBusy = true
+                val text = importText
+                coroutineScope.launch {
+                    val result = withContext(Dispatchers.Default) {
+                        CollectionRepository.importFromJson(text)
+                    }
+                    importBusy = false
+                    pendingImport = null
+                    if (result.isSuccess) {
+                        showImportDialog = false
+                        importText = ""
+                        importError = null
+                    } else {
+                        // Keep the dialog (and the pasted text) so the
+                        // failure is visible and retryable.
+                        importError = result.exceptionOrNull()?.message ?: importFailedText
+                    }
+                }
+            },
+            onDismiss = { if (!importBusy) pendingImport = null },
+        )
+    }
+
+    NuvioStatusModal(
+        title = stringResource(Res.string.collections_copy_json),
+        message = stringResource(Res.string.collections_export_copied),
+        isVisible = showCopySuccess,
+        onConfirm = { showCopySuccess = false },
+        onDismiss = { showCopySuccess = false },
+    )
 
     NuvioStatusModal(
         title = stringResource(Res.string.collections_copy_json),
@@ -365,7 +460,9 @@ private fun CollectionListItem(
 private fun ImportDialog(
     importText: String,
     importError: String?,
+    busy: Boolean,
     onTextChange: (String) -> Unit,
+    onPasteFromClipboard: () -> Unit,
     onConfirm: () -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -407,15 +504,23 @@ private fun ImportDialog(
         )
         DialogButtons {
             DialogButton(
+                text = stringResource(Res.string.collections_import_paste_clipboard),
+                onClick = onPasteFromClipboard,
+                enabled = !busy,
+            )
+            DialogButton(
                 text = stringResource(Res.string.action_cancel),
                 onClick = onDismiss,
+                enabled = !busy,
             )
             DialogButton(
                 text = stringResource(Res.string.action_import),
                 onClick = onConfirm,
-                enabled = importText.isNotBlank(),
+                enabled = importText.isNotBlank() && !busy,
                 style = DialogButtonStyle.Primary,
             )
         }
     }
 }
+
+private const val MAX_IMPORT_TEXT_CHARS = 4_000_000

@@ -629,14 +629,11 @@
     <string name="detail_tab_trailer">Trailer</string>
     <string name="detail_trailer_category_count">%1$s (%2$d)</string>
     <string name="detail_trailers_title">Trailers</string>
-    <string name="downloads_empty_episodes">Geen voltooide afleveringen</string>
     <string name="downloads_empty_title">Nog geen downloads</string>
-    <string name="downloads_episode_count">%1$d gedownloade aflevering(en)</string>
     <string name="downloads_open_directory">Downloadsmap openen</string>
     <string name="downloads_open_directory_failed">Kan de downloadsmap niet openen</string>
     <string name="downloads_section_active">Actief</string>
     <string name="downloads_section_movies">Films</string>
-    <string name="downloads_section_shows">Series</string>
     <string name="downloads_show_downloads">Downloads tonen</string>
     <string name="downloads_status_completed">Voltooid • %1$s</string>
     <string name="downloads_status_downloading">Downloaden • %1$s</string>
@@ -1237,7 +1234,7 @@
     <string name="settings_playback_threshold_mode_percentage">Percentage</string>
     <string name="settings_playback_threshold_percentage">Drempelpercentage</string>
     <string name="settings_playback_threshold_percentage_description">Fallback wanneer er geen outro-tijdstempel bestaat.</string>
-    <string name="settings_playback_threshold_percentage_value">%1$s%</string>
+    <string name="settings_playback_threshold_percentage_value">%1$s%%</string>
     <string name="settings_playback_timeout_instant">Direct</string>
     <string name="settings_playback_timeout_seconds">%1$ss</string>
     <string name="settings_playback_timeout_unlimited">Onbeperkt</string>
@@ -1723,7 +1720,7 @@
     <string name="streams_no_direct_link">Geen directe streamlink beschikbaar</string>
     <string name="streams_no_metadata">Geen metadata beschikbaar</string>
     <string name="streams_refresh">Streams vernieuwen</string>
-    <string name="streams_resume_from_percent">Hervatten vanaf %1$d%</string>
+    <string name="streams_resume_from_percent">Hervatten vanaf %1$d%%</string>
     <string name="streams_resume_from_time">Hervatten vanaf %1$s</string>
     <string name="streams_size">GROOTTE %1$s</string>
     <string name="streams_torrent_not_supported">Dit streamtype wordt niet ondersteund</string>
@@ -1750,7 +1747,7 @@
     <string name="updates_download_failed">Download mislukt</string>
     <string name="updates_download_empty_body">Lege downloadbody</string>
     <string name="updates_download_file_missing">Gedownload updatebestand ontbreekt.</string>
-    <string name="updates_downloading_progress">Downloaden %1$d%</string>
+    <string name="updates_downloading_progress">Downloaden %1$d%%</string>
     <string name="updates_debug_test_complete">Bannertest voltooid</string>
     <string name="updates_debug_test_description">Bekijk een voorbeeld van de banner en gesimuleerde downloadvoortgang.</string>
     <string name="updates_debug_test_title">Updatebanner testen</string>
@@ -2408,8 +2405,8 @@
     <string name="player_external_loading_subtitles">Ondertitels van add-ons laden...</string>
     <string name="player_external_downloading_subtitles">Ondertitels downloaden...</string>
     <plurals name="entity_browse_title_count">
-        <item quantity="one">%d titel</item>
-        <item quantity="other">%d titels</item>
+        <item quantity="one">%1$d titel</item>
+        <item quantity="other">%1$d titels</item>
     </plurals>
     <string name="entity_browse_title_count_one">%1$d titel</string>
     <string name="entity_browse_title_count_other">%1$d titels</string>

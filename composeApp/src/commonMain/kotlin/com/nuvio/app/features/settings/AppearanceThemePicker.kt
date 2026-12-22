@@ -61,6 +61,9 @@ internal fun AppearanceThemePicker(
         MemberAccessRepository.access
     }.collectAsStateWithLifecycle()
     val customColors by ThemeSettingsRepository.customThemeColors.collectAsStateWithLifecycle()
+    // Editor seeds from the stored preference, not the tier-resolved
+    // colours, so a lapsed member's gradient survives an edit.
+    val customThemePreference by ThemeSettingsRepository.customThemePreference.collectAsStateWithLifecycle()
     val profileState by ProfileRepository.state.collectAsStateWithLifecycle()
     val profileId = profileState.activeProfile?.profileIndex
     val gradientEnabled = memberAccess.tier != null
@@ -103,7 +106,7 @@ internal fun AppearanceThemePicker(
     }
     if (showEditor) {
         CustomThemeEditor(
-            initialColors = customColors,
+            initialColors = customThemePreference,
             allowGradient = gradientEnabled,
             onSave = ThemeSettingsRepository::setCustomTheme,
             onDismiss = { showEditor = false },

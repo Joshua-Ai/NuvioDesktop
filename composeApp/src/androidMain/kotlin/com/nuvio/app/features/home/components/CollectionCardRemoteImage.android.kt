@@ -16,13 +16,19 @@ internal actual fun CollectionCardRemoteImage(
     modifier: Modifier,
     contentScale: ContentScale,
     animateIfPossible: Boolean,
+    animateOnHoverOnly: Boolean,
 ) {
     val context = LocalContext.current
-    val request: ImageRequest = remember(context, imageUrl) {
+    val displayImageUrl = if (animateIfPossible) {
+        imageUrl
+    } else {
+        collectionCardBaseImageUrl(imageUrl, staticImageUrl)
+    }
+    val request: ImageRequest = remember(context, displayImageUrl) {
         ImageRequest.Builder(context)
-            .data(imageUrl)
-            .memoryCacheKey("home-collection:$imageUrl")
-            .diskCacheKey(imageUrl)
+            .data(displayImageUrl)
+            .memoryCacheKey("home-collection:$displayImageUrl")
+            .diskCacheKey(displayImageUrl)
             .build()
     }
 

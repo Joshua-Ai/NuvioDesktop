@@ -22,4 +22,8 @@ actual object LibraryStorage {
             ?.putString(payloadKey(profileId), payload)
             ?.apply()
     }
+
+    actual fun removePayload(profileId: Int) {
+        preferences?.edit()?.remove(payloadKey(profileId))?.apply()
+    }
 }

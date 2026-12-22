@@ -796,13 +796,11 @@
     <string name="download_failed">Nedlasting mislyktes</string>
     <string name="downloads_channel_description">Viser live nedlastingsfremdrift og kontroller.</string>
     <string name="downloads_channel_name">Nedlastinger</string>
-    <string name="downloads_empty_episodes">Ingen fullførte episoder</string>
     <string name="downloads_empty_title">Ingen nedlastinger ennå</string>
     <string name="downloads_enqueue_missing_url">Ingen direkte strøm-lenke tilgjengelig</string>
     <string name="downloads_enqueue_replaced">Erstattet tidligere nedlasting</string>
     <string name="downloads_enqueue_started">Nedlasting startet</string>
     <string name="downloads_enqueue_unsupported_format">Ikke støttet strømformat for nedlastinger</string>
-    <string name="downloads_episode_count">%1$d nedlastet episode(r)</string>
     <string name="downloads_error_empty_body">Tom svarbody</string>
     <string name="downloads_error_finalize_failed">Kunne ikke fullføre nedlastingsfil</string>
     <string name="downloads_error_finalize_file_failed">Kunne ikke fullføre nedlastingsfil</string>
@@ -824,7 +822,6 @@
     <string name="downloads_open_directory_failed">Kunne ikke åpne nedlastingsmappe</string>
     <string name="downloads_section_active">Aktive</string>
     <string name="downloads_section_movies">Filmer</string>
-    <string name="downloads_section_shows">Serier</string>
     <string name="downloads_show_downloads">Vis nedlastinger</string>
     <string name="downloads_status_completed">Fullført • %1$s</string>
     <string name="downloads_status_downloading">Laster ned • %1$s</string>
@@ -1914,7 +1911,7 @@ Du bruker denne funksjonen helt på eget ansvar. P2P kan deaktiveres når som he
     <string name="settings_playback_threshold_mode_percentage">Prosent</string>
     <string name="settings_playback_threshold_percentage">Terskelprosent</string>
     <string name="settings_playback_threshold_percentage_description">Fallback når ingen outro-tidsstempel finnes.</string>
-    <string name="settings_playback_threshold_percentage_value">%1$s%</string>
+    <string name="settings_playback_threshold_percentage_value">%1$s%%</string>
     <string name="settings_playback_timeout_instant">Umiddelbart</string>
     <string name="settings_playback_timeout_seconds">%1$ss</string>
     <string name="settings_playback_timeout_unlimited">Ubegrenset</string>
@@ -2113,7 +2110,7 @@ Du bruker denne funksjonen helt på eget ansvar. P2P kan deaktiveres når som he
     <string name="streams_open_internal_player">Åpne i intern avspiller</string>
     <string name="streams_plugin_repository_fallback">Plugin-repository</string>
     <string name="streams_refresh">Oppdater strømmer</string>
-    <string name="streams_resume_from_percent">Gjenoppta fra %1$d%</string>
+    <string name="streams_resume_from_percent">Gjenoppta fra %1$d%%</string>
     <string name="streams_resume_from_time">Gjenoppta fra %1$s</string>
     <string name="streams_size">STØRRELSE %1$s</string>
     <string name="streams_torrent_not_supported">Denne strømtypen støttes ikke</string>
@@ -2272,7 +2269,7 @@ Du bruker denne funksjonen helt på eget ansvar. P2P kan deaktiveres når som he
     <string name="updates_download_failed_http">Nedlasting mislyktes med HTTP %1$d</string>
     <string name="updates_download_file_missing">Nedlastet oppdateringsfil mangler.</string>
     <string name="updates_downloaded_file_missing">Nedlastet oppdateringsfil mangler.</string>
-    <string name="updates_downloading_progress">Laster ned %1$d%</string>
+    <string name="updates_downloading_progress">Laster ned %1$d%%</string>
     <string name="updates_empty_download_body">Tom nedlastings-body</string>
     <string name="updates_github_api_error">GitHub releases API-feil: %1$d</string>
     <string name="updates_install_failed">Kunne ikke starte installasjon</string>
@@ -2292,16 +2289,16 @@ Du bruker denne funksjonen helt på eget ansvar. P2P kan deaktiveres når som he
     <string name="updates_title_status">Oppdateringsstatus</string>
     <string name="updates_waiting_for_stable">Du mottar neste stabile utgivelse når den blir tilgjengelig</string>
     <plurals name="cw_airs_in_days">
-        <item quantity="one">Sendes om %d dag</item>
-        <item quantity="other">Sendes om %d dager</item>
+        <item quantity="one">Sendes om %1$d dag</item>
+        <item quantity="other">Sendes om %1$d dager</item>
     </plurals>
     <plurals name="cw_airs_in_days_short">
-        <item quantity="one">Om %d dag</item>
-        <item quantity="other">Om %d dager</item>
+        <item quantity="one">Om %1$d dag</item>
+        <item quantity="other">Om %1$d dager</item>
     </plurals>
     <plurals name="entity_browse_title_count">
-        <item quantity="one">%d tittel</item>
-        <item quantity="other">%d titler</item>
+        <item quantity="one">%1$d tittel</item>
+        <item quantity="other">%1$d titler</item>
     </plurals>
     <string name="entity_browse_title_count_one">%1$d tittel</string>
     <string name="entity_browse_title_count_other">%1$d titler</string>

@@ -23,12 +23,16 @@ import androidx.lifecycle.compose.currentStateAsState
 import com.nuvio.app.core.ui.NuvioLoadingIndicator
 import com.nuvio.app.core.ui.NuvioToastController
 import com.nuvio.app.core.ui.nuvio
+// Cloud-as-stream-source hook (Enhanced port): lazy URL resolve on play.
+import com.nuvio.app.features.cloud.CloudStreamSource
 import com.nuvio.app.features.debrid.DirectDebridPlayableResult
 import com.nuvio.app.features.debrid.DirectDebridPlaybackResolver
 import com.nuvio.app.features.debrid.toastMessage
 import com.nuvio.app.features.details.MetaDetailsRepository
 import com.nuvio.app.features.p2p.P2pConsentDialog
 import com.nuvio.app.features.p2p.P2pSettingsRepository
+import com.nuvio.app.features.p2p.P2pStreamRequest
+import com.nuvio.app.features.p2p.P2pStreamingEngine
 import com.nuvio.app.features.player.PlayerLaunch
 import com.nuvio.app.features.player.PlayerLaunchStore
 import com.nuvio.app.features.player.PlayerSettingsRepository
@@ -61,7 +65,9 @@ import androidx.compose.runtime.CompositionLocalProvider
 import com.nuvio.app.features.party.PartyRepository
 import com.nuvio.app.features.party.matches
 import com.nuvio.app.features.party.partyMediaKey
+import com.nuvio.app.features.streams.LocalLastUsedStream
 import com.nuvio.app.features.streams.LocalSharedStream
+import com.nuvio.app.features.streams.matches
 import com.nuvio.app.features.streams.LocalStreamHighlight
 import com.nuvio.app.features.streams.SharedStream
 
@@ -187,10 +193,50 @@ internal fun StreamDestination(
         resolvedResumePositionMs: Long?,
         resolvedResumeProgressFraction: Float?,
         replaceStreamRoute: Boolean,
+        openExternally: Boolean = false,
     ) {
         val infoHash = stream.p2pInfoHash ?: return
-        val sentinelUrl = p2pSentinelUrl(infoHash, stream.p2pFileIdx)
-        if (playerSettings.streamReuseLastLinkEnabled) {
+
+        fun p2pPlayerLaunch(sourceUrl: String): PlayerLaunch {
+            return PlayerLaunch(
+                profileId = launch.profileId,
+                title = launch.title,
+                sourceUrl = sourceUrl,
+                sourceHeaders = emptyMap(),
+                sourceResponseHeaders = emptyMap(),
+                streamType = stream.streamType,
+                logo = launch.logo,
+                poster = launch.poster,
+                background = launch.background,
+                seasonNumber = launch.seasonNumber,
+                episodeNumber = launch.episodeNumber,
+                episodeTitle = launch.episodeTitle,
+                episodeThumbnail = launch.episodeThumbnail,
+                streamTitle = stream.streamLabel,
+                streamSubtitle = stream.streamSubtitle,
+                bingeGroup = stream.behaviorHints.bingeGroup,
+                pauseDescription = pauseDescription,
+                providerName = stream.addonName,
+                providerAddonId = stream.addonId,
+                contentType = launch.type,
+                videoId = effectiveVideoId,
+                parentMetaId = launch.parentMetaId ?: effectiveVideoId,
+                parentMetaType = launch.parentMetaType ?: launch.type,
+                torrentInfoHash = infoHash,
+                torrentFileIdx = stream.p2pFileIdx,
+                torrentFilename = stream.behaviorHints.filename,
+                torrentTrackers = stream.p2pTrackers,
+                subtitleExtras = SubtitleRequestExtras.from(stream.behaviorHints),
+                initialPositionMs = resolvedResumePositionMs ?: 0L,
+                initialProgressFraction = resolvedResumeProgressFraction,
+                contentLanguage = resolveLaunchContentLanguage(),
+                sourceFilename = stream.behaviorHints.filename,
+                stream = stream,
+            )
+        }
+
+        // Kept even when Reuse Last Link is off, so the Last used badge can mark it.
+        run {
             val cacheKey = StreamLinkCacheRepository.contentKey(
                 type = launch.type,
                 videoId = effectiveVideoId,
@@ -218,42 +264,42 @@ internal fun StreamDestination(
                 streamDescription = stream.streamSubtitle,
             )
         }
-        val playerLaunch = PlayerLaunch(
-            profileId = launch.profileId,
-            title = launch.title,
-            sourceUrl = sentinelUrl,
-            sourceHeaders = emptyMap(),
-            sourceResponseHeaders = emptyMap(),
-            streamType = stream.streamType,
-            logo = launch.logo,
-            poster = launch.poster,
-            background = launch.background,
-            seasonNumber = launch.seasonNumber,
-            episodeNumber = launch.episodeNumber,
-            episodeTitle = launch.episodeTitle,
-            episodeThumbnail = launch.episodeThumbnail,
-            streamTitle = stream.streamLabel,
-            streamSubtitle = stream.streamSubtitle,
-            bingeGroup = stream.behaviorHints.bingeGroup,
-            pauseDescription = pauseDescription,
-            providerName = stream.addonName,
-            providerAddonId = stream.addonId,
-            contentType = launch.type,
-            videoId = effectiveVideoId,
-            parentMetaId = launch.parentMetaId ?: effectiveVideoId,
-            parentMetaType = launch.parentMetaType ?: launch.type,
-            torrentInfoHash = infoHash,
-            torrentFileIdx = stream.p2pFileIdx,
-            torrentFilename = stream.behaviorHints.filename,
-            torrentTrackers = stream.p2pTrackers,
-            subtitleExtras = SubtitleRequestExtras.from(stream.behaviorHints),
-            initialPositionMs = resolvedResumePositionMs ?: 0L,
-            initialProgressFraction = resolvedResumeProgressFraction,
-            contentLanguage = resolveLaunchContentLanguage(),
-            sourceFilename = stream.behaviorHints.filename,
-            stream = stream,
-        )
+        if (openExternally) {
+            // Escape hatch: start the engine here and hand its local URL to
+            // the external player; the keep-alive lease (acquired in
+            // openExternalPlayback) holds the engine until that process exits.
+            if (preparingServerStream) return
+            streamRouteScope.launch {
+                preparingServerStream = true
+                try {
+                    val localUrl = P2pStreamingEngine.startStream(
+                        P2pStreamRequest(
+                            infoHash = infoHash,
+                            fileIdx = stream.p2pFileIdx,
+                            filename = stream.behaviorHints.filename,
+                            trackers = stream.p2pTrackers,
+                        ),
+                    )
+                    openExternalPlayback(p2pPlayerLaunch(localUrl))
+                    StreamsRepository.cancelLoading()
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (error: Exception) {
+                    P2pStreamingEngine.stopStream()
+                    NuvioToastController.show(
+                        getString(
+                            Res.string.player_error_failed_start_torrent,
+                            error.message ?: error::class.simpleName ?: "unknown",
+                        ),
+                    )
+                } finally {
+                    preparingServerStream = false
+                }
+            }
+            return
+        }
 
+        val playerLaunch = p2pPlayerLaunch(p2pSentinelUrl(infoHash, stream.p2pFileIdx))
         autoPlayNavigationStarted = replaceStreamRoute
         val launchId = PlayerLaunchStore.put(playerLaunch)
         StreamsRepository.cancelLoading()
@@ -296,6 +342,10 @@ internal fun StreamDestination(
             resolvedResumePositionMs = resolvedResumePositionMs,
             resolvedResumeProgressFraction = resolvedResumeProgressFraction,
             replaceStreamRoute = isAutoPlay,
+            // Desktop only: other platforms have no process-exit lease, so
+            // the engine would die when the internal player is left.
+            openExternally = isDesktop && externalPlayerSupported && !forceInternal &&
+                (forceExternal || playerSettings.externalPlayerEnabled),
         )
     }
 
@@ -306,6 +356,7 @@ internal fun StreamDestination(
         if (reuseHandled) return@LaunchedEffect
         reuseHandled = true
         if (launch.manualSelection) return@LaunchedEffect
+        if (CloudStreamSource.isFocused(effectiveVideoId, launch.parentMetaId)) return@LaunchedEffect
         if (!playerSettings.streamReuseLastLinkEnabled) return@LaunchedEffect
         val cacheKey = StreamLinkCacheRepository.contentKey(
             type = launch.type,
@@ -377,7 +428,9 @@ internal fun StreamDestination(
                     stream = prepared,
                     sourceAutoSelected = true,
                 )
-                if (playerSettings.externalPlayerEnabled) {
+                if (externalPlayerSupported &&
+                    (launch.forceExternalPlayer || playerSettings.externalPlayerEnabled)
+                ) {
                     openExternalPlayback(playerLaunch)
                     StreamsRepository.cancelLoading()
                     StreamsRepository.setOverlayVisible(false)
@@ -414,8 +467,8 @@ internal fun StreamDestination(
                     stream = cachedStream,
                     resolvedResumePositionMs = launch.resumePositionMs,
                     resolvedResumeProgressFraction = launch.resumeProgressFraction,
-                    forceExternal = false,
-                    forceInternal = true,
+                    forceExternal = launch.forceExternalPlayer,
+                    forceInternal = !launch.forceExternalPlayer,
                     isAutoPlay = true,
                 )
                 reuseNavigated = true
@@ -473,7 +526,8 @@ internal fun StreamDestination(
                 sourceFromLinkCache = true,
                 sourceAutoSelected = true,
             )
-            if (externalPlayerSupported && playerSettings.externalPlayerEnabled && cached.clearKeys == null &&
+            if (externalPlayerSupported &&
+                (launch.forceExternalPlayer || playerSettings.externalPlayerEnabled) && cached.clearKeys == null &&
                 playerSettings.canOpenExternally(playerLaunch.sourceHeaders)
             ) {
                 openExternalPlayback(playerLaunch)
@@ -550,7 +604,13 @@ internal fun StreamDestination(
         if (autoPlayHandled) return@LaunchedEffect
         if (streamsUiState.requestToken != expectedStreamsRequestToken) return@LaunchedEffect
         val selectedStream = streamsUiState.autoPlayStream ?: return@LaunchedEffect
-        val stream = if (selectedStream.needsUsenetPreparation) {
+        val stream = if (CloudStreamSource.isCloudStream(selectedStream) && selectedStream.directPlaybackUrl == null) {
+            CloudStreamSource.resolve(selectedStream) ?: run {
+                NuvioToastController.show(getString(Res.string.cloud_library_play_failed))
+                StreamsRepository.skipAutoPlayStream(selectedStream)
+                return@LaunchedEffect
+            }
+        } else if (selectedStream.needsUsenetPreparation) {
             StreamsRepository.setOverlayVisible(true, getString(Res.string.usenet_opening))
             runCatching { UsenetPlayback.prepare(selectedStream, launch.seasonNumber, launch.episodeNumber) }
                 .onFailure { if (it is CancellationException) throw it }
@@ -608,8 +668,8 @@ internal fun StreamDestination(
                 stream = stream,
                 resolvedResumePositionMs = launch.resumePositionMs,
                 resolvedResumeProgressFraction = launch.resumeProgressFraction,
-                forceExternal = false,
-                forceInternal = true,
+                forceExternal = launch.forceExternalPlayer,
+                forceInternal = !launch.forceExternalPlayer,
                 isAutoPlay = true,
             )
             StreamsRepository.consumeAutoPlay()
@@ -622,7 +682,7 @@ internal fun StreamDestination(
         autoPlayHandled = true
         val serverResumeMs = serverResumePositionMs(stream)
         // An engine link ends with its session, so it is never kept for reuse.
-        if (playerSettings.streamReuseLastLinkEnabled && UsenetPlayback.isEngineUrl(sourceUrl)) {
+        if (UsenetPlayback.isEngineUrl(sourceUrl)) {
             // The release is kept instead, to open again with today's providers.
             val cacheKey = StreamLinkCacheRepository.contentKey(
                 type = launch.type,
@@ -633,7 +693,8 @@ internal fun StreamDestination(
             )
             UsenetPlayback.rememberForReuse(cacheKey, selectedStream, resolveLaunchContentLanguage())
         }
-        if (playerSettings.streamReuseLastLinkEnabled && stream.serverTarget == null && !UsenetPlayback.isEngineUrl(sourceUrl)) {
+        // Cloud URLs may carry auth headers / signed links: never reuse-cache them.
+        if (stream.serverTarget == null && !CloudStreamSource.isCloudStream(stream) && !UsenetPlayback.isEngineUrl(sourceUrl)) {
             val cacheKey = StreamLinkCacheRepository.contentKey(
                 type = launch.type,
                 videoId = effectiveVideoId,
@@ -695,7 +756,8 @@ internal fun StreamDestination(
             stream = stream,
             sourceAutoSelected = true,
         )
-        if (externalPlayerSupported && playerSettings.externalPlayerEnabled && stream.serverTarget == null &&
+        if (externalPlayerSupported &&
+            (launch.forceExternalPlayer || playerSettings.externalPlayerEnabled) && stream.serverTarget == null &&
             stream.behaviorHints.clearKeys == null && playerSettings.canOpenExternally(playerLaunch.sourceHeaders)
         ) {
             openExternalPlayback(playerLaunch)
@@ -740,6 +802,32 @@ internal fun StreamDestination(
         forceInternal: Boolean,
         saveForReuse: Boolean = true,
     ) {
+        if (CloudStreamSource.isCloudStream(stream) && stream.directPlaybackUrl == null) {
+            if (preparingServerStream) return
+            streamRouteScope.launch {
+                preparingServerStream = true
+                val resolved = try {
+                    CloudStreamSource.resolve(stream)
+                } finally {
+                    preparingServerStream = false
+                }
+                if (resolved == null) {
+                    NuvioToastController.show(getString(Res.string.cloud_library_play_failed))
+                    return@launch
+                }
+                openSelectedStream(
+                    stream = resolved,
+                    resolvedResumePositionMs = resolvedResumePositionMs,
+                    resolvedResumeProgressFraction = resolvedResumeProgressFraction,
+                    forceExternal = forceExternal,
+                    forceInternal = forceInternal,
+                    // Resolved cloud URLs (e.g. WebDAV) carry auth headers;
+                    // never keep them for last-link reuse.
+                    saveForReuse = false,
+                )
+            }
+            return
+        }
         if (stream.needsUsenetPreparation) {
             if (preparingServerStream) return
             streamRouteScope.launch {
@@ -750,7 +838,7 @@ internal fun StreamDestination(
                     UsenetPlayback.prepareWithFallback(session, stream, launch.seasonNumber, launch.episodeNumber) { message ->
                         usenetFallbackMessage = message
                     }.also {
-                        if (saveForReuse && playerSettings.streamReuseLastLinkEnabled) {
+                        if (saveForReuse) {
                             // The release that opened, which fallback may have chosen in place of [stream].
                             val cacheKey = StreamLinkCacheRepository.contentKey(
                                 type = launch.type,
@@ -882,7 +970,7 @@ internal fun StreamDestination(
             return
         }
         val sourceUrl = stream.playableDirectUrl ?: return
-        if (saveForReuse && playerSettings.streamReuseLastLinkEnabled && stream.serverTarget == null) {
+        if (saveForReuse && stream.serverTarget == null) {
             val cacheKey = StreamLinkCacheRepository.contentKey(
                 type = launch.type,
                 videoId = effectiveVideoId,
@@ -980,6 +1068,21 @@ internal fun StreamDestination(
     )
     val partySource = party?.media?.takeIf { it.key == contentKey }?.source
     val partySourceLabel = stringResource(Res.string.party_source)
+    val streamLinkCacheChanges by StreamLinkCacheRepository.changes.collectAsStateWithLifecycle()
+    val lastUsedLink = remember(effectiveVideoId, streamLinkCacheChanges) {
+        StreamLinkCacheRepository.lastUsed(
+            StreamLinkCacheRepository.contentKey(
+                type = launch.type,
+                videoId = effectiveVideoId,
+                parentMetaId = launch.parentMetaId,
+                season = launch.seasonNumber,
+                episode = launch.episodeNumber,
+            ),
+        )
+    }
+    val lastUsedMatcher: (StreamItem) -> Boolean = remember(lastUsedLink) {
+        { stream -> lastUsedLink?.matches(stream) == true }
+    }
     val streamHighlight: (StreamItem) -> String? = remember(partySource, partySourceLabel) {
         { stream -> if (partySource?.matches(stream) == true) partySourceLabel else null }
     }
@@ -994,6 +1097,7 @@ internal fun StreamDestination(
     Box(modifier = Modifier.fillMaxSize()) {
         CompositionLocalProvider(
             LocalStreamHighlight provides streamHighlight,
+            LocalLastUsedStream provides lastUsedMatcher,
             LocalSharedStream provides sharedStream,
         ) {
             StreamsScreen(
@@ -1019,7 +1123,7 @@ internal fun StreamDestination(
                         stream = stream,
                         resolvedResumePositionMs = resolvedResumePositionMs,
                         resolvedResumeProgressFraction = resolvedResumeProgressFraction,
-                        forceExternal = false,
+                        forceExternal = launch.forceExternalPlayer,
                         forceInternal = false,
                         saveForReuse = stream != sharedStream?.stream,
                     )
@@ -1042,11 +1146,13 @@ internal fun StreamDestination(
                 onEnableP2p = {
                     P2pSettingsRepository.setP2pEnabled(true)
                     pendingP2pStreamOpen = null
-                    openP2pStream(
+                    requestOrOpenP2pStream(
                         stream = pending.stream,
                         resolvedResumePositionMs = pending.resumePositionMs,
                         resolvedResumeProgressFraction = pending.resumeProgressFraction,
-                        replaceStreamRoute = pending.isAutoPlay,
+                        forceExternal = pending.forceExternal,
+                        forceInternal = pending.forceInternal,
+                        isAutoPlay = pending.isAutoPlay,
                     )
                 },
                 onDismiss = {

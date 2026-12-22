@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_advanced_dns_strict">Sıkı DNS over HTTPS</string>
+    <string name="settings_advanced_dns_strict_description">DNS over HTTPS sağlayıcısına ulaşılamazsa sorgu, sistem DNS’ine dönmek yerine başarısız olur. Daha gizlidir, ancak sağlayıcı kapalı veya engellenmişken sorgular başarısız olur.</string>
+    <string name="settings_advanced_dns_status_fallback">%1$s ulaşılamıyor — sistem DNS’i kullanılıyor (%2$d geri dönüş)</string>
+    <string name="settings_advanced_dns_status_strict_failed">%1$s ulaşılamıyor — sıkı mod sistem DNS’ini reddediyor (%2$d hata)</string>
+    <string name="settings_advanced_dns_provider_filtering">%1$s (reklam/kötü amaçlı yazılım filtreler)</string>
+    <string name="updates_integrity_failed">İndirilen güncelleme, yayınlanan boyutu veya sağlama toplamıyla eşleşmediği için silindi.</string>
+    <string name="updates_untrusted_url">Güncelleme indirme adresi güvenilir bir GitHub adresi olmadığı için reddedildi.</string>
+    <string name="settings_backup_import_confirm_metadata">%1$s tarihinde %2$s profilinden dışa aktarıldı (uygulama sürümü %3$s).</string>
+    <string name="settings_backup_import_confirm_metadata_unknown">Bu dosya ne zaman veya hangi profilden dışa aktarıldığını belirtmiyor.</string>
+    <string name="settings_backup_import_partial_sections">Ayarlar içe aktarıldı, ancak şu bölümler uygulanamadı: %1$s</string>
+    <string name="settings_backup_undo_import">Son İçe Aktarmayı Geri Al</string>
+    <string name="settings_backup_undo_import_description">Son içe aktarmadan önceki ayarları geri yükle. Anlık görüntü yalnızca uygulama kapanana kadar saklanır</string>
+    <string name="settings_backup_import_confirm_applied_to">%1$s öğesine uygulanacak.</string>
+    <string name="settings_backup_import_confirm_profile_fallback">profil %1$d</string>
+    <string name="settings_backup_import_confirm_unknown_date">bilinmeyen tarih</string>
+    <string name="settings_backup_import_confirm_unknown">bilinmiyor</string>
+</resources>

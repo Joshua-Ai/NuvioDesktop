@@ -18,15 +18,19 @@ import androidx.compose.ui.graphics.asComposeImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import coil3.compose.LocalPlatformContext
 import coil3.request.ImageRequest
+import com.nuvio.app.core.concurrent.PlaybackWorkGate
 import com.nuvio.app.core.storage.DesktopStorage
 import com.nuvio.app.core.ui.NuvioAsyncImage as AsyncImage
 import com.nuvio.app.core.ui.NuvioDesktopImageScaling
 import io.ktor.client.HttpClient
-import io.ktor.client.call.body
+import io.ktor.client.statement.bodyAsChannel
 import io.ktor.client.engine.cio.CIO
 import io.ktor.client.request.get
 import io.ktor.client.request.header
+import io.ktor.http.contentLength
 import io.ktor.http.isSuccess
+import io.ktor.utils.io.readRemaining
+import kotlinx.io.readByteArray
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
@@ -53,8 +57,32 @@ import org.jetbrains.skia.SamplingMode
 
 private const val MAX_FRAME_DIMENSION = 512
 
+// Imported/synced cover URLs are arbitrary: cap the download and the source
+// frame size so a huge GIF cannot OOM a 4 GB Surface Go 2 before the 512px
+// frame cap applies. Oversized GIFs fall back to the static cover/first frame.
+private const val MAX_GIF_BYTES = 16 * 1024 * 1024
+private const val MAX_SOURCE_DIMENSION = 2048
+
+// 2048x2048 still allocates a 16 MiB source bitmap per animator before
+// downscaling; cap total pixels as well as each dimension, and cap
+// frame count so the delay table / decode loop stay bounded.
+private const val MAX_SOURCE_PIXELS = 2048 * 1024
+private const val MAX_GIF_FRAMES = 1_000
+
+// Codec cache budget in retained compressed bytes (count alone allowed
+// 15 x 16 MiB). Prefetch admission is bounded too: the download
+// semaphore caps concurrency, not queue length.
+private const val MAX_CODEC_CACHE_BYTES = 48L * 1024 * 1024
+private const val MAX_PREFETCH_IN_FLIGHT = 8
+
+// Cap simultaneous GIF decode loops; extra cards show their static cover
+// until a slot frees up instead of every visible card decoding at once.
+private const val MAX_CONCURRENT_ANIMATORS = 3
+
 // How many decoded gif bytes we're willing to keep on disk between app runs.
+// Count alone allowed 200 x 16MiB = 3.2GiB; bound total bytes too.
 private const val MAX_DISK_CACHE_FILES = 200
+private const val MAX_DISK_CACHE_BYTES = 256L * 1024 * 1024
 
 private val desktopGifHttpClient by lazy {
     HttpClient(CIO) {
@@ -66,6 +94,17 @@ private val desktopGifHttpClient by lazy {
 }
 
 private val downloadSemaphore = Semaphore(4)
+private val animatorSemaphore = Semaphore(MAX_CONCURRENT_ANIMATORS)
+
+// Hover-started animators get their own small pool instead of queueing
+// behind the background cap: cards without a static cover animate
+// continuously and can hold every background permit for as long as they
+// are visible, which starved the one card the user is actually pointing
+// at (it stayed on its static cover until a background card left the
+// screen). A single pointer can hover one card at a time; the second
+// permit only covers enter/exit overlap while the previous animator is
+// being cancelled.
+private val hoverAnimatorSemaphore = Semaphore(2)
 
 // Disk-persisted cache of raw gif bytes, so a gif that was ever hovered doesn't need to hit
 // the network again on the next app launch - only the very first hover ever pays network cost.
@@ -84,7 +123,14 @@ private fun gifDiskCacheFile(url: String): Path {
 
 private fun readGifDiskCache(url: String): ByteArray? = runCatching {
     val file = gifDiskCacheFile(url)
-    if (Files.exists(file)) Files.readAllBytes(file) else null
+    when {
+        !Files.exists(file) -> null
+        Files.size(file) > MAX_GIF_BYTES -> {
+            Files.deleteIfExists(file)
+            null
+        }
+        else -> Files.readAllBytes(file)
+    }
 }.getOrNull()
 
 private fun writeGifDiskCache(url: String, bytes: ByteArray) {
@@ -109,12 +155,25 @@ private fun writeGifDiskCache(url: String, bytes: ByteArray) {
 // Best-effort LRU trim so the cache folder doesn't grow unbounded over many app sessions.
 private fun trimGifDiskCache() {
     runCatching {
-        val files = Files.list(gifDiskCacheDir).use { it.toList() }
-        if (files.size <= MAX_DISK_CACHE_FILES) return
-        files
+        // Exclude other writers' in-flight .part files: trimming must
+        // never delete a download mid-write.
+        val files = Files.list(gifDiskCacheDir).use { stream ->
+            stream.filter { Files.isRegularFile(it) && !it.fileName.toString().endsWith(".part") }
+                .toList()
+        }
+        var totalBytes = files.sumOf { runCatching { Files.size(it) }.getOrDefault(0L) }
+        if (files.size <= MAX_DISK_CACHE_FILES && totalBytes <= MAX_DISK_CACHE_BYTES) return
+        val oldestFirst = files
             .sortedBy { runCatching { Files.getLastModifiedTime(it) }.getOrNull() }
-            .take(files.size - MAX_DISK_CACHE_FILES)
-            .forEach { runCatching { Files.deleteIfExists(it) } }
+        var remaining = files.size
+        for (file in oldestFirst) {
+            if (remaining <= MAX_DISK_CACHE_FILES && totalBytes <= MAX_DISK_CACHE_BYTES) break
+            val size = runCatching { Files.size(file) }.getOrDefault(0L)
+            if (runCatching { Files.deleteIfExists(file) }.getOrDefault(false)) {
+                remaining--
+                totalBytes -= size
+            }
+        }
     }
 }
 
@@ -126,6 +185,9 @@ internal class GifCodecHolder(
     val targetWidth: Int,
     val targetHeight: Int,
     val needsScale: Boolean,
+    val byteSize: Int = 0,
+    // Skia repetitionCount: 0 = loop forever, >0 = play count.
+    val repetitionCount: Int = 0,
 )
 
 private fun GifCodecHolder.decodeFrame(index: Int, target: Bitmap, fullBitmap: Bitmap?) {
@@ -151,14 +213,22 @@ private fun GifCodecHolder.decodeFrame(index: Int, target: Bitmap, fullBitmap: B
     }
 }
 
-// LRU Cache holding raw GIF Codecs (max 15 items in memory, tiny compressed bytes ~10-20MB total)
-private val gifCodecCache = object : LinkedHashMap<String, GifCodecHolder?>(16, 0.75f, true) {
-    override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, GifCodecHolder?>?): Boolean {
-        // A visible/hovered card can retain this holder after cache eviction.
-        // Codec is a Skia Managed object: let its cleaner release native memory
-        // after the last user drops it. Explicit close here invalidates a live
-        // card's codec and makes its next readPixels call crash in native code.
-        return size > 15
+// LRU cache of GIF codecs, bounded by count AND retained bytes.
+// Eviction never closes the codec: a visible/hovered card can retain
+// the holder, and Codec is a Skia Managed object whose cleaner
+// releases native memory after the last user drops it. Explicit close
+// here would invalidate a live card's codec and crash readPixels.
+private val gifCodecCache = LinkedHashMap<String, GifCodecHolder?>(16, 0.75f, true)
+
+private fun trimGifCodecCacheLocked() {
+    var totalBytes = gifCodecCache.values.sumOf { (it?.byteSize ?: 0).toLong() }
+    val iterator = gifCodecCache.entries.iterator()
+    while ((gifCodecCache.size > 15 || totalBytes > MAX_CODEC_CACHE_BYTES) &&
+        iterator.hasNext()
+    ) {
+        val eldest = iterator.next()
+        totalBytes -= (eldest.value?.byteSize ?: 0).toLong()
+        iterator.remove()
     }
 }
 
@@ -186,10 +256,17 @@ private fun isGifLoadResolved(url: String): Boolean = synchronized(gifCodecCache
     gifCodecCache.containsKey(url) || staticImageUrls.containsKey(url)
 }
 
-internal suspend fun loadDesktopGifCodec(url: String): GifCodecHolder? {
+internal suspend fun loadDesktopGifCodec(
+    url: String,
+    prefetch: Boolean = false,
+): GifCodecHolder? {
     val deferred = synchronized(gifCodecCache) {
         if (staticImageUrls.containsKey(url)) return null
         if (gifCodecCache.containsKey(url)) return gifCodecCache[url]
+        // Speculative prefetch must not queue unboundedly behind the
+        // download semaphore (scrolling a long shelf queued every GIF,
+        // and hover loads waited behind them). Hover loads always run.
+        if (prefetch && inFlightGifLoads.size >= MAX_PREFETCH_IN_FLIGHT) return null
 
         inFlightGifLoads[url] ?: gifLoaderScope.async(start = CoroutineStart.LAZY) {
             val decoded = downloadSemaphore.withPermit { loadGifContent(url) }
@@ -198,6 +275,7 @@ internal suspend fun loadDesktopGifCodec(url: String): GifCodecHolder? {
                     if (decoded.holder != null) {
                         staticImageUrls.remove(url)
                         gifCodecCache[url] = decoded.holder
+                        trimGifCodecCacheLocked()
                     } else {
                         gifCodecCache.remove(url)
                         staticImageUrls[url] = Unit
@@ -237,8 +315,18 @@ private suspend fun loadGifContent(url: String): DecodedGif? {
             )
         }
         if (!response.status.isSuccess()) return null
+        // Oversized is permanent for this URL: negative-cache it (as a
+        // still) instead of re-downloading on every recomposition.
+        // HTTP errors above stay retryable.
+        if ((response.contentLength() ?: 0L) > MAX_GIF_BYTES) return DecodedGif(null)
 
-        val bytes = response.body<ByteArray>()
+        // Stream with a hard cap: absent/chunked/understated
+        // Content-Length previously buffered the whole body (x4
+        // concurrent) before the size check ran.
+        val bytes = response.bodyAsChannel()
+            .readRemaining(MAX_GIF_BYTES + 1L)
+            .readByteArray()
+        if (bytes.size > MAX_GIF_BYTES) return DecodedGif(null)
         val decoded = decodeGifBytes(bytes) ?: return null
         if (decoded.holder != null) {
             writeGifDiskCache(url, bytes)
@@ -265,6 +353,13 @@ private fun decodeGifBytes(bytes: ByteArray): DecodedGif? {
         val h = codec.height
         if (count < 1 || w <= 0 || h <= 0) return null
         if (count == 1) return DecodedGif(null)
+        // The full-size source bitmap is allocated before downscaling.
+        if (w > MAX_SOURCE_DIMENSION || h > MAX_SOURCE_DIMENSION ||
+            w.toLong() * h.toLong() > MAX_SOURCE_PIXELS ||
+            count > MAX_GIF_FRAMES
+        ) {
+            return DecodedGif(null)
+        }
 
         val scale = if (w > MAX_FRAME_DIMENSION || h > MAX_FRAME_DIMENSION) {
             minOf(MAX_FRAME_DIMENSION.toFloat() / w, MAX_FRAME_DIMENSION.toFloat() / h)
@@ -278,7 +373,19 @@ private fun decodeGifBytes(bytes: ByteArray): DecodedGif? {
             val duration = codec.getFrameInfo(i).duration
             if (duration > 0) duration.toLong() else 100L
         }
-        val decoded = DecodedGif(GifCodecHolder(codec, delays, w, h, tw, th, needsScale))
+        val decoded = DecodedGif(
+            GifCodecHolder(
+                codec = codec,
+                frameDelaysMs = delays,
+                width = w,
+                height = h,
+                targetWidth = tw,
+                targetHeight = th,
+                needsScale = needsScale,
+                byteSize = bytes.size,
+                repetitionCount = runCatching { codec.repetitionCount }.getOrDefault(0),
+            ),
+        )
         retained = true
         return decoded
     } catch (_: Exception) {
@@ -296,21 +403,28 @@ internal actual fun CollectionCardRemoteImage(
     modifier: Modifier,
     contentScale: ContentScale,
     animateIfPossible: Boolean,
+    animateOnHoverOnly: Boolean,
 ) {
     val hoverInteractionSource = remember { MutableInteractionSource() }
     val isHovered by hoverInteractionSource.collectIsHoveredAsState()
 
-    val shouldAnimate = animateIfPossible && (isHovered || staticImageUrl.isNullOrBlank())
+    val shouldAnimate = animateIfPossible &&
+        (isHovered || (!animateOnHoverOnly && staticImageUrl.isNullOrBlank()))
 
     var composeBitmap by remember(imageUrl) { mutableStateOf<ImageBitmap?>(null) }
 
     // Prefetch as soon as the card becomes visible (not on hover) so the codec is already
     // downloaded/decoded and cached by the time the user actually hovers - hover then reads
     // straight from gifCodecCache with zero network/decode delay.
-    if (animateIfPossible) {
+    // OnHover cards mostly never get hovered: prefetching every composed
+    // one queues downloads/decodes that compete with posters. The hover
+    // path below loads on demand instead.
+    if (animateIfPossible && !animateOnHoverOnly) {
         LaunchedEffect(imageUrl) {
-            if (!isGifLoadResolved(imageUrl)) {
-                loadDesktopGifCodec(imageUrl)
+            // Prefetch is background work: never compete with playback
+            // (hover loads below are user-initiated and still run).
+            if (!PlaybackWorkGate.isPlaybackActive && !isGifLoadResolved(imageUrl)) {
+                loadDesktopGifCodec(imageUrl, prefetch = true)
             }
         }
     }
@@ -329,35 +443,66 @@ internal actual fun CollectionCardRemoteImage(
         val currentHolder = codecHolder
         if (currentHolder != null && currentHolder.frameDelaysMs.isNotEmpty()) {
             LaunchedEffect(imageUrl, currentHolder) {
-                val buffers = listOf(Bitmap(), Bitmap())
-                val fullBitmap = if (currentHolder.needsScale) Bitmap() else null
-                try {
-                    val target = ImageInfo.makeN32Premul(currentHolder.targetWidth, currentHolder.targetHeight)
-                    if (!buffers.all { it.allocPixels(target) }) return@LaunchedEffect
-                    val source = ImageInfo.makeN32Premul(currentHolder.width, currentHolder.height)
-                    if (fullBitmap?.allocPixels(source) == false) return@LaunchedEffect
+                // Read once at launch, deliberately not a LaunchedEffect
+                // key: a card that is already animating in the background
+                // keeps its background permit (and frame position) when
+                // hovered, while an animator started by hover uses the
+                // hover pool and never waits behind background cards.
+                val animatorPermit = if (isHovered) hoverAnimatorSemaphore else animatorSemaphore
+                animatorPermit.withPermit {
+                    val buffers = listOf(Bitmap(), Bitmap())
+                    val fullBitmap = if (currentHolder.needsScale) Bitmap() else null
+                    try {
+                        val target = ImageInfo.makeN32Premul(currentHolder.targetWidth, currentHolder.targetHeight)
+                        if (!buffers.all { it.allocPixels(target) }) return@LaunchedEffect
+                        val source = ImageInfo.makeN32Premul(currentHolder.width, currentHolder.height)
+                        if (fullBitmap?.allocPixels(source) == false) return@LaunchedEffect
 
-                    var frameIndex = 0
-                    var back = 0
-                    while (true) {
-                        val decodedFrame = withContext(Dispatchers.Default) {
-                            runCatching {
-                                currentHolder.decodeFrame(frameIndex, buffers[back], fullBitmap)
-                                buffers[back].asComposeImageBitmap()
-                            }.getOrNull()
-                        }
-                        if (decodedFrame != null) {
-                            composeBitmap = decodedFrame
-                            back = 1 - back
-                        }
+                        var frameIndex = 0
+                        var back = 0
+                        var consecutiveFailures = 0
+                        var playsRemaining = currentHolder.repetitionCount
+                        while (true) {
+                            val decodedFrame = withContext(Dispatchers.Default) {
+                                runCatching {
+                                    currentHolder.decodeFrame(frameIndex, buffers[back], fullBitmap)
+                                    buffers[back].asComposeImageBitmap()
+                                }.getOrNull()
+                            }
+                            if (decodedFrame != null) {
+                                composeBitmap = decodedFrame
+                                back = 1 - back
+                                consecutiveFailures = 0
+                            } else if (++consecutiveFailures >= 3) {
+                                // A permanently failing codec must not
+                                // burn an animator permit + wakeups
+                                // every >=33ms forever.
+                                break
+                            }
 
-                        delay(currentHolder.frameDelaysMs.getOrElse(frameIndex) { 100L })
-                        frameIndex = (frameIndex + 1) % currentHolder.frameDelaysMs.size
+                            // Clamp pathological 1-10ms frame delays: ~100fps
+                            // decode+recomposition per card buys nothing.
+                            delay(
+                                currentHolder.frameDelaysMs.getOrElse(frameIndex) { 100L }
+                                    .coerceAtLeast(33L),
+                            )
+                            frameIndex++
+                            if (frameIndex >= currentHolder.frameDelaysMs.size) {
+                                frameIndex = 0
+                                // One-shot / finite GIFs stop on their
+                                // last frame instead of looping forever.
+                                if (playsRemaining > 0 && --playsRemaining == 0) break
+                            }
+                        }
+                    } finally {
+                        // Only clear our own frame: a newer animator for
+                        // a changed URL may already have published.
+                        if (composeBitmap != null && shouldAnimate) {
+                            composeBitmap = null
+                        }
+                        buffers.forEach(Bitmap::close)
+                        fullBitmap?.close()
                     }
-                } finally {
-                    composeBitmap = null
-                    buffers.forEach(Bitmap::close)
-                    fullBitmap?.close()
                 }
             }
         }
@@ -366,11 +511,10 @@ internal actual fun CollectionCardRemoteImage(
     }
 
     val context = LocalPlatformContext.current
-    val displayImageUrl = if (animateIfPossible) {
-        staticImageUrl?.takeIf { it.isNotBlank() } ?: imageUrl
-    } else {
-        imageUrl
-    }
+    // Always prefer the static cover for the base layer. In perf mode /
+    // artwork-Off / inactive-tab (animateIfPossible=false) picking the GIF
+    // here made Coil download+decode it anyway, defeating the gate.
+    val displayImageUrl = collectionCardBaseImageUrl(imageUrl, staticImageUrl)
     val request = remember(context, displayImageUrl) {
         ImageRequest.Builder(context)
             .data(displayImageUrl)
@@ -379,18 +523,21 @@ internal actual fun CollectionCardRemoteImage(
             .build()
     }
 
+    val animatedFrame = composeBitmap
     Box(modifier = modifier.hoverable(hoverInteractionSource)) {
-        // Stacked Base Layer: uses NuvioAsyncImage with desktop high-quality background downscaling
-        AsyncImage(
-            model = request,
-            contentDescription = contentDescription,
-            modifier = Modifier.matchParentSize(),
-            contentScale = contentScale,
-            filterQuality = FilterQuality.Medium,
-            desktopImageScaling = NuvioDesktopImageScaling.Card,
-        )
+        // Base layer only until an animated frame exists; drawing the
+        // static image under every opaque frame is wasted raster work.
+        if (animatedFrame == null) {
+            AsyncImage(
+                model = request,
+                contentDescription = contentDescription,
+                modifier = Modifier.matchParentSize(),
+                contentScale = contentScale,
+                filterQuality = FilterQuality.Medium,
+                desktopImageScaling = NuvioDesktopImageScaling.Card,
+            )
+        }
 
-        val animatedFrame = composeBitmap
         if (animatedFrame != null) {
             Image(
                 bitmap = animatedFrame,

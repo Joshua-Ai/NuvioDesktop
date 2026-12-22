@@ -21,6 +21,7 @@ import io.ktor.http.encodeURLPathPart
 import io.ktor.http.encodedPath
 import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.DeserializationStrategy
+import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 
 internal class MediaBrowserClient(
@@ -42,7 +43,13 @@ internal class MediaBrowserClient(
         deserializer: DeserializationStrategy<T>,
         token: String? = null,
         query: Map<String, String?> = emptyMap(),
-    ): T = json.decodeFromString(deserializer, execute(HttpMethod.Get, baseUrl, path, token, query).body)
+    ): T = try {
+        json.decodeFromString(deserializer, execute(HttpMethod.Get, baseUrl, path, token, query).body)
+    } catch (error: SerializationException) {
+        throw ServerException(ServerFailure.FAILED, "Unreadable server reply")
+    } catch (error: IllegalArgumentException) {
+        throw ServerException(ServerFailure.FAILED, "Unreadable server reply")
+    }
 
     suspend fun execute(
         method: HttpMethod,
@@ -67,17 +74,21 @@ internal class MediaBrowserClient(
                     status = response.status.value,
                     body = readBoundedResponseBody(response.bodyAsChannel(), response.contentLength()),
                     location = response.headers["Location"],
+                    retryAfter = response.headers["Retry-After"],
                 )
             }
         } catch (error: CancellationException) {
             throw error
         } catch (error: ServerException) {
             throw error
-        } catch (_: Exception) {
+        } catch (error: Exception) {
+            if (error.message?.contains("size limit", ignoreCase = true) == true) {
+                throw ServerException(ServerFailure.FAILED, "Server reply too large")
+            }
             throw ServerException(ServerFailure.UNREACHABLE)
         }
         if (allowRedirect && response.status in 300..399) return response
-        throwForStatus(response.status)
+        throwForStatus(response.status, response.retryAfter)
         return response
     }
 
@@ -98,16 +109,20 @@ internal class MediaBrowserClient(
         }
     }
 
-    private fun throwForStatus(status: Int) {
+    private fun throwForStatus(status: Int, retryAfter: String? = null) {
         val failure = when {
             status in 200..299 -> return
             status == 401 -> ServerFailure.AUTH_REQUIRED
             status == 403 -> ServerFailure.FORBIDDEN
             status == 404 -> ServerFailure.NOT_FOUND
+            // 429/413 are not "unreachable": retrying immediately or blaming
+            // the network hides a rate limit / oversized reply.
+            status == 429 || status == 413 -> ServerFailure.FAILED
             status in 500..599 -> ServerFailure.UNREACHABLE
             else -> ServerFailure.FAILED
         }
-        throw ServerException(failure, "HTTP $status")
+        val suffix = retryAfter?.takeIf { it.isNotBlank() }?.let { " retry-after=$it" }.orEmpty()
+        throw ServerException(failure, "HTTP $status$suffix")
     }
 }
 
@@ -115,6 +130,7 @@ internal class ApiResponse(
     val status: Int,
     val body: String,
     val location: String?,
+    val retryAfter: String? = null,
 ) {
     override fun toString(): String = "ApiResponse(status=$status)"
 }

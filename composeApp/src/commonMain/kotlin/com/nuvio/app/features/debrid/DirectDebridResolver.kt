@@ -5,6 +5,8 @@ import com.nuvio.app.features.streams.StreamClientResolve
 import com.nuvio.app.features.streams.StreamDebridCacheState
 import com.nuvio.app.features.streams.StreamItem
 import com.nuvio.app.features.streams.epochMs
+import kotlinx.atomicfu.locks.SynchronizedObject
+import kotlinx.atomicfu.locks.synchronized
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -13,8 +15,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 import nuvio.composeapp.generated.resources.Res
 import nuvio.composeapp.generated.resources.debrid_missing_api_key
 import nuvio.composeapp.generated.resources.debrid_not_cached
@@ -25,7 +26,9 @@ import org.jetbrains.compose.resources.getString
 object DirectDebridPlaybackResolver {
     private val localAddonStreamResolver = LocalDebridAddonStreamResolver()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    private val mutex = Mutex()
+    private val cacheGuard = SynchronizedObject()
+    // Insertion-ordered; hits re-insert at the tail, so the head is the
+    // least recently used entry when the cap evicts.
     private val resolvedCache = mutableMapOf<String, CachedDirectDebridResolve>()
     private val inFlightResolves = mutableMapOf<String, Deferred<DirectDebridResolveResult>>()
 
@@ -35,28 +38,45 @@ object DirectDebridPlaybackResolver {
         season: Int?,
         episode: Int?,
         forceRefresh: Boolean = false,
+        timeoutMs: Long = DEBRID_RESOLVE_TIMEOUT_MS,
     ): DirectDebridResolveResult {
-        if (!shouldResolveToPlayableStream(stream)) {
+        // Capture the credential snapshot at enqueue (N1): execution below
+        // must use the account this resolve was keyed under, never re-read
+        // settings that a profile switch may have swapped in between.
+        val settings = DebridSettingsRepository.snapshot()
+        if (!shouldResolveToPlayableStream(stream, settings)) {
             return DirectDebridResolveResult.Stale
         }
-        val cacheKey = stream.debridResolveCacheKey(season, episode)
+        val cacheKey = stream.debridResolveCacheKey(season, episode, settings)
         if (cacheKey == null) {
-            return resolveUncached(stream, season, episode)
+            return withTimeoutOrNull(timeoutMs) { resolveUncached(stream, season, episode, settings) }
+                ?: DirectDebridResolveResult.Error
         }
         if (forceRefresh) {
-            mutex.withLock { resolvedCache.remove(cacheKey) }
+            // Detach any in-flight resolve too: it started before the link
+            // went stale, so joining it would hand back (and re-cache) the
+            // very URL force-refresh exists to replace (debrid-final D3).
+            // Its owner still gets its result, but the identity check on
+            // cache insert below keeps it out of the cache.
+            synchronized(cacheGuard) {
+                resolvedCache.remove(cacheKey)
+                inFlightResolves.remove(cacheKey)
+            }
         }
         getCachedResult(cacheKey)?.let {
             return it
         }
 
         var ownsResolve = false
+        // Overall deadline (D4): a hung provider must not stall play or
+        // autoplay fallback for the full HTTP timeout across 3-5 round trips.
         val newResolve = scope.async(start = CoroutineStart.LAZY) {
-            resolveUncached(stream, season, episode)
+            withTimeoutOrNull(timeoutMs) { resolveUncached(stream, season, episode, settings) }
+                ?: DirectDebridResolveResult.Error
         }
-        val activeResolve = mutex.withLock {
+        val activeResolve = synchronized(cacheGuard) {
             getCachedResultLocked(cacheKey)?.let { cached ->
-                return@withLock null to cached
+                return@synchronized null to cached
             }
             val existing = inFlightResolves[cacheKey]
             if (existing != null) {
@@ -78,17 +98,33 @@ object DirectDebridPlaybackResolver {
         return try {
             val result = deferred.await()
             if (ownsResolve && result is DirectDebridResolveResult.Success) {
-                mutex.withLock {
-                    resolvedCache[cacheKey] = CachedDirectDebridResolve(
-                        result = result,
-                        cachedAtMs = epochMs(),
-                    )
+                synchronized(cacheGuard) {
+                    // Only cache while this resolve is still the registered
+                    // one: a force-refresh or clear that detached it must
+                    // not be undone by its late result.
+                    if (inFlightResolves[cacheKey] === deferred) {
+                        val now = epochMs()
+                        // Sweep expired entries on insert and cap the cache:
+                        // token-bearing URLs must not accumulate for the
+                        // process lifetime (debrid-final D2).
+                        resolvedCache.entries.removeAll {
+                            now - it.value.cachedAtMs !in 0..DEBRID_RESOLVE_CACHE_TTL_MS
+                        }
+                        resolvedCache.remove(cacheKey)
+                        resolvedCache[cacheKey] = CachedDirectDebridResolve(
+                            result = result,
+                            cachedAtMs = now,
+                        )
+                        while (resolvedCache.size > MAX_CACHED_DEBRID_RESOLVES) {
+                            resolvedCache.remove(resolvedCache.keys.first())
+                        }
+                    }
                 }
             }
             result
         } finally {
             if (ownsResolve) {
-                mutex.withLock {
+                synchronized(cacheGuard) {
                     if (inFlightResolves[cacheKey] === deferred) {
                         inFlightResolves.remove(cacheKey)
                     }
@@ -104,13 +140,36 @@ object DirectDebridPlaybackResolver {
             ?.let { result -> stream.withResolvedDebridUrl(result) }
     }
 
-    private suspend fun getCachedResult(cacheKey: String): DirectDebridResolveResult.Success? =
-        mutex.withLock { getCachedResultLocked(cacheKey) }
+    /**
+     * Drops every cached resolved link and detaches in-flight resolves so
+     * their late results are not re-cached. Called on account wipe, profile
+     * switch and profile deletion: resolved URLs carry provider tokens and
+     * must not outlive the credentials that produced them (debrid-final D2).
+     */
+    fun clearResolvedCache() {
+        val detached = synchronized(cacheGuard) {
+            resolvedCache.clear()
+            inFlightResolves.values.toList().also { inFlightResolves.clear() }
+        }
+        // Cancel, not just detach (N1): a resolve queued before a profile
+        // switch/wipe must not run to completion with re-read settings or
+        // hand its token URL to the original caller. Force-refresh above
+        // still only detaches, by design.
+        detached.forEach { it.cancel() }
+        DirectDebridStreamPreparer.clearBudget()
+        LocalDebridAvailabilityService.clearMemo()
+    }
+
+    private fun getCachedResult(cacheKey: String): DirectDebridResolveResult.Success? =
+        synchronized(cacheGuard) { getCachedResultLocked(cacheKey) }
 
     private fun getCachedResultLocked(cacheKey: String): DirectDebridResolveResult.Success? {
         val cached = resolvedCache[cacheKey] ?: return null
         val age = epochMs() - cached.cachedAtMs
         return if (age in 0..DEBRID_RESOLVE_CACHE_TTL_MS) {
+            // Touch: move to the tail so eviction drops colder entries.
+            resolvedCache.remove(cacheKey)
+            resolvedCache[cacheKey] = cached
             cached.result
         } else {
             resolvedCache.remove(cacheKey)
@@ -118,8 +177,10 @@ object DirectDebridPlaybackResolver {
         }
     }
 
-    fun shouldResolveToPlayableStream(stream: StreamItem): Boolean {
-        val settings = DebridSettingsRepository.snapshot()
+    fun shouldResolveToPlayableStream(stream: StreamItem): Boolean =
+        shouldResolveToPlayableStream(stream, DebridSettingsRepository.snapshot())
+
+    private fun shouldResolveToPlayableStream(stream: StreamItem, settings: DebridSettings): Boolean {
         if (!settings.canResolvePlayableLinks) return false
         if (stream.needsLocalDebridResolve) {
             return stream.isInstalledAddonStream && localTorrentResolveCredential(settings) != null
@@ -133,13 +194,17 @@ object DirectDebridPlaybackResolver {
             DebridProviderApis.apiFor(providerId) != null
     }
 
-    private suspend fun resolveUncached(stream: StreamItem, season: Int?, episode: Int?): DirectDebridResolveResult {
+    private suspend fun resolveUncached(
+        stream: StreamItem,
+        season: Int?,
+        episode: Int?,
+        settings: DebridSettings,
+    ): DirectDebridResolveResult {
         if (stream.needsLocalDebridResolve) {
-            return localAddonStreamResolver.resolve(stream, season, episode)
+            return localAddonStreamResolver.resolve(stream, season, episode, settings)
         }
         val providerId = DebridProviders.byId(stream.clientResolve?.service)?.id
             ?: return DirectDebridResolveResult.Error
-        val settings = DebridSettingsRepository.snapshot()
         if (providerId != settings.activeResolverProviderId) {
             return DirectDebridResolveResult.Stale
         }
@@ -157,11 +222,12 @@ object DirectDebridPlaybackResolver {
         season: Int?,
         episode: Int?,
         forceRefresh: Boolean = false,
+        timeoutMs: Long = DEBRID_RESOLVE_TIMEOUT_MS,
     ): DirectDebridPlayableResult {
         if (!shouldResolveToPlayableStream(stream)) {
             return DirectDebridPlayableResult.Success(stream)
         }
-        return when (val result = resolve(stream, season, episode, forceRefresh)) {
+        return when (val result = resolve(stream, season, episode, forceRefresh, timeoutMs)) {
             is DirectDebridResolveResult.Success -> DirectDebridPlayableResult.Success(stream.withResolvedDebridUrl(result))
             DirectDebridResolveResult.MissingApiKey -> DirectDebridPlayableResult.MissingApiKey
             DirectDebridResolveResult.NotCached -> DirectDebridPlayableResult.NotCached
@@ -171,7 +237,10 @@ object DirectDebridPlaybackResolver {
     }
 }
 
+internal const val DEBRID_RESOLVE_TIMEOUT_MS = 30_000L
+internal const val DEBRID_PREPARE_TIMEOUT_MS = 15_000L
 private const val DEBRID_RESOLVE_CACHE_TTL_MS = 15L * 60L * 1000L
+private const val MAX_CACHED_DEBRID_RESOLVES = 64
 
 private data class CachedDirectDebridResolve(
     val result: DirectDebridResolveResult.Success,
@@ -212,8 +281,13 @@ private class LocalDebridAddonStreamResolver(
     private val fileSelector: TorboxFileSelector = TorboxFileSelector(),
     private val premiumizeFileSelector: PremiumizeDirectDownloadFileSelector = PremiumizeDirectDownloadFileSelector(),
 ) {
-    suspend fun resolve(stream: StreamItem, season: Int?, episode: Int?): DirectDebridResolveResult {
-        val account = localTorrentResolveCredential() ?: return DirectDebridResolveResult.MissingApiKey
+    suspend fun resolve(
+        stream: StreamItem,
+        season: Int?,
+        episode: Int?,
+        settings: DebridSettings,
+    ): DirectDebridResolveResult {
+        val account = localTorrentResolveCredential(settings) ?: return DirectDebridResolveResult.MissingApiKey
         val apiKey = account.apiKey.trim()
 
         val hash = stream.infoHash?.trim()?.lowercase()
@@ -303,10 +377,14 @@ private fun localTorrentResolveCredential(
     settings.activeResolverCredential
         ?.takeIf { credential -> credential.provider.supports(DebridProviderCapability.LocalTorrentResolve) }
 
-private fun StreamItem.debridResolveCacheKey(season: Int?, episode: Int?): String? {
+private fun StreamItem.debridResolveCacheKey(
+    season: Int?,
+    episode: Int?,
+    settings: DebridSettings = DebridSettingsRepository.snapshot(),
+): String? {
     val resolve = clientResolve
     if (resolve == null && needsLocalDebridResolve) {
-        val account = localTorrentResolveCredential() ?: return null
+        val account = localTorrentResolveCredential(settings) ?: return null
         val apiKey = account.apiKey.trim().takeIf { it.isNotBlank() } ?: return null
         val identity = infoHash ?: torrentMagnetUri ?: behaviorHints.filename ?: return null
         return listOf(
@@ -321,7 +399,6 @@ private fun StreamItem.debridResolveCacheKey(season: Int?, episode: Int?): Strin
     }
     resolve ?: return null
     val providerId = DebridProviders.byId(resolve.service)?.id ?: return null
-    val settings = DebridSettingsRepository.snapshot()
     if (providerId != settings.activeResolverProviderId) return null
     val apiKey = settings
         .apiKeyFor(providerId)
@@ -366,7 +443,7 @@ private fun DebridApiResponse<TorboxEnvelopeDto<TorboxCreateTorrentDataDto>>.toF
         else -> DirectDebridResolveResult.Stale
     }
 
-private fun String.stableFingerprint(): String {
+internal fun String.stableFingerprint(): String {
     val hash = fold(1125899906842597L) { acc, char -> (acc * 31L) + char.code }
     return hash.toULong().toString(16)
 }

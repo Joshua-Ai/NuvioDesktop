@@ -23,6 +23,13 @@ internal fun LazyListScope.settingsRootContent(
                 when (group) {
                     SettingsCategory.You -> {
                         SettingsPageRow(
+                            page = SettingsPage.Profile,
+                            description = Res.string.compose_settings_root_profile_description,
+                            isTablet = isTablet,
+                            onPageClick = onPageClick,
+                        )
+                        SettingsGroupDivider(isTablet = isTablet)
+                        SettingsPageRow(
                             page = SettingsPage.Account,
                             description = Res.string.compose_settings_root_account_description,
                             isTablet = isTablet,
@@ -75,6 +82,13 @@ internal fun LazyListScope.settingsRootContent(
                         SettingsPageRow(
                             page = SettingsPage.Playback,
                             description = Res.string.settings_playback_subtitle,
+                            isTablet = isTablet,
+                            onPageClick = onPageClick,
+                        )
+                        SettingsGroupDivider(isTablet = isTablet)
+                        SettingsPageRow(
+                            page = SettingsPage.Downloads,
+                            description = Res.string.compose_settings_root_downloads_description,
                             isTablet = isTablet,
                             onPageClick = onPageClick,
                         )

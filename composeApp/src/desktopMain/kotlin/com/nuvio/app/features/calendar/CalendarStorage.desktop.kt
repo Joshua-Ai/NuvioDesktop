@@ -21,4 +21,9 @@ internal actual object CalendarStorage {
     actual fun saveViewMode(value: String) {
         store.putString(ProfileScopedKey.of(viewModeKey), value)
     }
+
+    actual fun removePayload(profileId: Int) {
+        store.remove(ProfileScopedKey.of(payloadKey, profileId))
+        store.remove(ProfileScopedKey.of(viewModeKey, profileId))
+    }
 }

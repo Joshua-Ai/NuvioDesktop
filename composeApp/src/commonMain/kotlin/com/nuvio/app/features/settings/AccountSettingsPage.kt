@@ -39,6 +39,9 @@ import nuvio.composeapp.generated.resources.action_cancel
 import nuvio.composeapp.generated.resources.compose_settings_page_account
 import nuvio.composeapp.generated.resources.auth_account_deletion_failed
 import nuvio.composeapp.generated.resources.settings_account_delete_account
+import nuvio.composeapp.generated.resources.settings_account_sign_in_with_account
+import nuvio.composeapp.generated.resources.settings_account_sign_in_with_account_confirm_message
+import nuvio.composeapp.generated.resources.settings_account_sign_in_with_account_confirm_title
 import nuvio.composeapp.generated.resources.settings_account_delete_account_description
 import nuvio.composeapp.generated.resources.settings_account_delete_confirm_message
 import nuvio.composeapp.generated.resources.settings_account_delete_confirm_title
@@ -67,11 +70,15 @@ private fun AccountSettingsBody(
     val authState by AuthRepository.state.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     var showSignOutConfirm by remember { mutableStateOf(false) }
+    var showSignInWithAccountConfirm by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
     var isDeletingAccount by remember { mutableStateOf(false) }
     var deleteErrorMessage by remember { mutableStateOf<String?>(null) }
     val deleteAccountFallbackMessage = stringResource(Res.string.auth_account_deletion_failed)
-    val canDeleteAccount = AppFeaturePolicy.accountDeletionEnabled && authState is AuthState.Authenticated
+    // Anonymous browsing has no Supabase account to delete; offering it
+    // could only fail (swarm3 C3).
+    val canDeleteAccount = AppFeaturePolicy.accountDeletionEnabled &&
+        (authState as? AuthState.Authenticated)?.isAnonymous == false
 
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         NuvioSurfaceCard {
@@ -112,10 +119,21 @@ private fun AccountSettingsBody(
             }
         }
 
-        NuvioPrimaryButton(
-            text = stringResource(Res.string.settings_account_sign_out),
-            onClick = { showSignOutConfirm = true },
-        )
+        if (authState is AuthState.Authenticated) {
+            NuvioPrimaryButton(
+                text = stringResource(Res.string.settings_account_sign_out),
+                onClick = { showSignOutConfirm = true },
+            )
+        }
+
+        if ((authState as? AuthState.Authenticated)?.isAnonymous == true) {
+            // Upgrade path out of anonymous browsing. Local anonymous data
+            // does not carry over; the confirm copy says so (swarm3 C3).
+            NuvioPrimaryButton(
+                text = stringResource(Res.string.settings_account_sign_in_with_account),
+                onClick = { showSignInWithAccountConfirm = true },
+            )
+        }
 
         if (canDeleteAccount) {
             DeleteAccountCard(
@@ -142,6 +160,19 @@ private fun AccountSettingsBody(
     )
 
     NuvioStatusModal(
+        title = stringResource(Res.string.settings_account_sign_in_with_account_confirm_title),
+        message = stringResource(Res.string.settings_account_sign_in_with_account_confirm_message),
+        isVisible = showSignInWithAccountConfirm,
+        confirmText = stringResource(Res.string.settings_account_sign_in_with_account),
+        dismissText = stringResource(Res.string.action_cancel),
+        onConfirm = {
+            showSignInWithAccountConfirm = false
+            scope.launch { AuthRepository.signOut() }
+        },
+        onDismiss = { showSignInWithAccountConfirm = false },
+    )
+
+    NuvioStatusModal(
         title = stringResource(Res.string.settings_account_delete_confirm_title),
         message = stringResource(Res.string.settings_account_delete_confirm_message),
         isVisible = showDeleteConfirm,
@@ -159,9 +190,7 @@ private fun AccountSettingsBody(
                 deleteErrorMessage = if (result.isSuccess) {
                     null
                 } else {
-                    AuthRepository.error.value
-                        ?: result.exceptionOrNull()?.message
-                        ?: deleteAccountFallbackMessage
+                    AuthRepository.error.value ?: deleteAccountFallbackMessage
                 }
             }
         },

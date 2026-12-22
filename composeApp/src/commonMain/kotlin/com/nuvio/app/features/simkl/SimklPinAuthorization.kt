@@ -59,3 +59,57 @@ internal fun isSimklPinAuthorizationExpired(
     expiresAtEpochMs: Long?,
     nowEpochMs: Long,
 ): Boolean = expiresAtEpochMs == null || nowEpochMs >= expiresAtEpochMs
+
+/** How the current grant was obtained; persisted so a restored session keeps its origin. */
+enum class SimklAuthenticationMethod(val storageValue: String) {
+    BROWSER_REDIRECT("browser_redirect"),
+    DEVICE_CODE("device_code"),
+    ;
+
+    companion object {
+        fun fromStorageValue(value: String?): SimklAuthenticationMethod =
+            entries.firstOrNull { it.storageValue.equals(value, ignoreCase = true) } ?: BROWSER_REDIRECT
+    }
+}
+
+internal const val SIMKL_GRANT_AUTHORIZATION_CODE = "authorization_code"
+internal const val SIMKL_GRANT_REFRESH_TOKEN = "refresh_token"
+
+/**
+ * Request body for the token endpoint. Simkl accepts JSON as long as every value is a plain
+ * string, so only the fields relevant to the grant are populated and nulls are omitted.
+ */
+@Serializable
+internal data class SimklTokenRequest(
+    @SerialName("grant_type") val grantType: String,
+    @SerialName("client_id") val clientId: String,
+    val code: String? = null,
+    @SerialName("redirect_uri") val redirectUri: String? = null,
+    @SerialName("code_verifier") val codeVerifier: String? = null,
+    @SerialName("refresh_token") val refreshToken: String? = null,
+)
+
+/** Shared success response of a token grant (RFC 6749 section 5.1). */
+@Serializable
+internal data class SimklTokenResponse(
+    @SerialName("access_token") val accessToken: String = "",
+    @SerialName("token_type") val tokenType: String? = null,
+    val scope: String? = null,
+    @SerialName("expires_in") val expiresIn: Long? = null,
+    @SerialName("refresh_token") val refreshToken: String? = null,
+)
+
+/** Request body for `POST /oauth2/revoke` (RFC 7009). */
+@Serializable
+internal data class SimklRevokeRequest(
+    val token: String,
+    @SerialName("client_id") val clientId: String,
+)
+
+/**
+ * Whether a token-refresh failure means the grant is gone for good (revoked or expired refresh
+ * token, or a client that is not registered for AUTH V2). Anything else is transient and must not
+ * throw away the stored refresh token.
+ */
+internal fun isSimklDefinitiveTokenRejection(status: Int?, errorCode: String?): Boolean =
+    status == 401 || errorCode in setOf("invalid_grant", "invalid_client", "unauthorized_client")

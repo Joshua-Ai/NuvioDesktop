@@ -59,6 +59,15 @@ class ParentalGuideRepositoryTest {
     }
 
     @Test
+    fun `misses are cached briefly and hits for a day`() {
+        assertEquals(60L * 60L * 1_000L, parentalGuideCacheTtlMs(null))
+        assertEquals(
+            24L * 60L * 60L * 1_000L,
+            parentalGuideCacheTtlMs(ParentalGuideResult(nudity = "mild")),
+        )
+    }
+
+    @Test
     fun `ids are extracted from common player id shapes`() {
         assertEquals("tt15398776", extractParentalGuideImdbId("tt15398776:1:2"))
         assertEquals("tt15398776", extractParentalGuideImdbId("series:tt15398776:1:2"))

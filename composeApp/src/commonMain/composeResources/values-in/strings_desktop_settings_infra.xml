@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_advanced_dns_note_desktop">Berlaku untuk koneksi OkHttp Nuvio di desktop: add-on, gambar poster, sinkronisasi otomatis subtitle, dan unduhan pembaruan. Tidak mencakup unduhan, pemutaran mpv, ekstraksi trailer, klien API utama (pelacak dan server media, Ktor CIO di desktop), atau sinkronisasi akun, yang tetap menggunakan DNS sistem. Jika pencarian gagal, Nuvio kembali ke DNS sistem dan memberitahukannya di sini, kecuali mode ketat aktif. AdGuard dan Quad9 juga memfilter domain iklan dan malware yang dikenal, jadi beberapa host tidak akan teratasi dengan keduanya.</string>
+    <string name="settings_advanced_dns_note_android">Berlaku untuk koneksi OkHttp Nuvio di perangkat ini: add-on, metadata, gambar, unduhan, subtitle, pembaruan, dan klien API. Tidak mencakup sinkronisasi akun, mesin libmpv, atau halaman masuk web, yang tetap menggunakan DNS sistem. Jika pencarian gagal, Nuvio kembali ke DNS sistem dan memberitahukannya di sini, kecuali mode ketat aktif. AdGuard dan Quad9 juga memfilter domain iklan dan malware yang dikenal, jadi beberapa host tidak akan teratasi dengan keduanya.</string>
+    <string name="settings_advanced_dns_strict">DNS over HTTPS ketat</string>
+    <string name="settings_advanced_dns_strict_description">Jika penyedia DNS over HTTPS tidak dapat dijangkau, pencarian gagal alih-alih kembali ke DNS sistem. Lebih privat, tetapi pencarian gagal selama penyedia mati atau diblokir.</string>
+    <string name="settings_advanced_dns_status_fallback">%1$s tidak dapat dijangkau — menggunakan DNS sistem (%2$d fallback)</string>
+    <string name="settings_advanced_dns_status_strict_failed">%1$s tidak dapat dijangkau — mode ketat menolak DNS sistem (%2$d kegagalan)</string>
+    <string name="settings_advanced_dns_provider_filtering">%1$s (memfilter iklan/malware)</string>
+    <string name="updates_integrity_failed">Pembaruan yang diunduh tidak cocok dengan ukuran atau checksum yang diterbitkan, jadi dibuang.</string>
+    <string name="updates_untrusted_url">Alamat unduhan pembaruan bukan alamat GitHub tepercaya, jadi ditolak.</string>
+    <string name="settings_backup_export_description_desktop">Simpan pengaturan profil ini ke berkas JSON. Ini adalah berkas pengaturan, bukan cadangan lengkap: kata sandi, kunci API, token, login penyedia, kredensial WebDAV dan server media, URL repositori add-on/plugin, sumber Live TV, koleksi, pelacak, dan akun Nuvio Anda tidak pernah disertakan, dan pustaka, progres tontonan, serta riwayat hanya dipulihkan melalui sinkronisasi akun — tanpa akun, semuanya tidak dicadangkan di mana pun. Beberapa pengaturan dalam berkas (DNS, saluran pembaruan, Discord, P2P, unduhan, bahasa dan font aplikasi) berlaku untuk seluruh perangkat. Berkas font dan gambar latar lokal tidak dapat disertakan</string>
+    <string name="settings_backup_import_confirm_message_desktop">Pengaturan dari berkas ini akan diterapkan ke profil saat ini (pengaturan yang tidak ada dalam berkas mempertahankan nilai saat ini), dan pengaturan seluruh perangkat di dalamnya — DNS, saluran pembaruan, Discord, P2P, unduhan, bahasa dan font aplikasi — akan berubah untuk setiap profil. Kata sandi, kunci API, add-on, plugin, sumber Live TV, dan login Anda tetap tidak berubah, karena tidak pernah disimpan dalam berkas ekspor. Anda dapat membatalkan impor sesudahnya dari bagian ini.</string>
+    <string name="settings_backup_import_confirm_metadata">Diekspor pada %1$s dari profil %2$s (versi aplikasi %3$s).</string>
+    <string name="settings_backup_import_confirm_metadata_unknown">Berkas ini tidak menyebutkan kapan atau dari profil mana diekspor.</string>
+    <string name="settings_backup_import_partial_sections">Pengaturan diimpor, tetapi bagian-bagian ini tidak dapat diterapkan: %1$s</string>
+    <string name="settings_backup_undo_import">Urungkan Impor Terakhir</string>
+    <string name="settings_backup_undo_import_description">Pulihkan pengaturan dari sebelum impor terakhir. Cuplikan hanya disimpan sampai aplikasi ditutup</string>
+    <string name="settings_backup_import_confirm_applied_to">Akan diterapkan ke %1$s.</string>
+    <string name="settings_backup_import_confirm_profile_fallback">profil %1$d</string>
+    <string name="settings_backup_import_confirm_unknown_date">tanggal tidak diketahui</string>
+    <string name="settings_backup_import_confirm_unknown">tidak diketahui</string>
+</resources>

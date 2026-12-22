@@ -11,6 +11,7 @@ import com.nuvio.app.core.ui.ScreenActivityEffect
 import com.nuvio.app.features.details.MetaDetails
 import com.nuvio.app.features.details.MetaDetailsRepository
 import com.nuvio.app.features.details.MetaVideo
+import com.nuvio.app.features.settings.PerformanceSettingsRepository
 import com.nuvio.app.features.shuffle.EpisodeShuffle
 import com.nuvio.app.features.shuffle.EpisodeShuffleProfile
 import com.nuvio.app.features.shuffle.EpisodeShuffleRepository
@@ -24,6 +25,11 @@ import com.nuvio.app.features.watchprogress.buildContinueWatchingEpisodeSubtitle
 import com.nuvio.app.features.watchprogress.toUpNextContinueWatchingItem
 import com.nuvio.app.features.watchprogress.toContinueWatchingItem
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 
 @Composable
 internal fun rememberShuffleHomeItems(
@@ -50,14 +56,29 @@ internal fun rememberShuffleHomeItems(
     }
     var metadata by remember(profileId) { mutableStateOf<Map<String, MetaDetails>>(emptyMap()) }
     LaunchedEffect(profileId, content, visit) {
-        for ((id, type) in content) {
-            val meta = MetaDetailsRepository.peek(type, id) ?: try {
-                MetaDetailsRepository.fetch(type, id)
-            } catch (error: Exception) {
-                if (error is CancellationException) throw error
-                null
-            }
-            if (meta != null) metadata = metadata + (id to meta)
+        // Hydrate only shows not already held (a return visit only needs
+        // to re-roll the pick, not refetch), with bounded concurrency so
+        // several shuffle shows do not serialize full details fetches or
+        // flood startup on low-end hardware. Failures stay unhydrated
+        // and retry on the next visit; applyHomeShuffle keeps the
+        // unshuffled card meanwhile.
+        val missing = content.filter { (id, _) -> id !in metadata }
+        if (missing.isEmpty()) return@LaunchedEffect
+        val gate = Semaphore(if (PerformanceSettingsRepository.isEnabled) 1 else 2)
+        coroutineScope {
+            missing.map { (id, type) ->
+                async {
+                    gate.withPermit {
+                        val meta = MetaDetailsRepository.peek(type, id) ?: try {
+                            MetaDetailsRepository.fetch(type, id)
+                        } catch (error: Exception) {
+                            if (error is CancellationException) throw error
+                            null
+                        }
+                        if (meta != null) metadata = metadata + (id to meta)
+                    }
+                }
+            }.awaitAll()
         }
     }
     return remember(profileId, profile, items, candidates, progress, watchedKeys, visit, metadata, visibleProgress) {
@@ -105,13 +126,16 @@ internal fun applyHomeShuffle(
         if (!settings.enabled) return@mapNotNull item
         val resume = resumable[item.parentMetaId]
         if (resume != null) return@mapNotNull item.takeIf { it == resume }?.copy(shufflePlayback = true)
-        val catalogue = videos(item.parentMetaId) ?: return@mapNotNull null
+        // Metadata still loading (or its fetch failed): keep the plain
+        // Continue Watching card instead of dropping it until the
+        // catalogue lands; it becomes the shuffled episode once it does.
+        val catalogue = videos(item.parentMetaId) ?: return@mapNotNull item
         val watched = watchedShuffleEpisodes(item.parentMetaId, item.parentMetaType, catalogue, watchedKeys)
         val episodeProgress = shuffleEpisodeProgress(item.parentMetaId, progress)
         val selected = shuffle.select(
             profileId, item.parentMetaId, catalogue, settings.includeWatched,
             watched, episodeProgress, ShuffleSurface.HOME, visit = visit,
-        ) ?: return@mapNotNull null
+        ) ?: return@mapNotNull item // empty pool: keep the plain CW card
         item.copy(
             videoId = selected.id, seasonNumber = selected.season, episodeNumber = selected.episode,
             episodeTitle = selected.title, episodeThumbnail = selected.thumbnail,

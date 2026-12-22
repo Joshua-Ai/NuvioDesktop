@@ -1,6 +1,8 @@
 package com.nuvio.app.features.profiles
 
 import androidx.compose.ui.graphics.Color
+import com.nuvio.app.core.network.isBlockedUntrustedHost
+import com.nuvio.app.core.network.untrustedUrlHost
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.Transient
@@ -108,9 +110,13 @@ fun normalizedAvatarUrl(url: String?): String? =
 
 fun String.isValidAvatarUrl(): Boolean {
     val value = trim()
-    return value.length <= 2048 &&
-        !value.any { it.isWhitespace() } &&
-        (value.startsWith("https://") || value.startsWith("http://"))
+    // Custom avatar/profile-background URLs are synced + fetched on every
+    // device: https-only and no private/loopback literal hosts, matching
+    // the app-background URL policy (no cleartext/LAN fetch planting).
+    if (value.length > 2048 || value.any { it.isWhitespace() }) return false
+    if (!value.startsWith("https://", ignoreCase = true)) return false
+    val host = untrustedUrlHost(value) ?: return false
+    return !isBlockedUntrustedHost(host)
 }
 
 fun profileAvatarImageUrl(profile: NuvioProfile, avatar: AvatarCatalogItem?): String? =

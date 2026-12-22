@@ -86,6 +86,9 @@ actual fun ManagePlayerPictureInPicture(
     videoSize: IntSize,
 ) = Unit
 
+// AVPlayer PiP is OS-driven; there is no manual toggle here.
+internal actual val manualPictureInPictureSupported: Boolean = false
+
 actual fun togglePlayerPictureInPicture() = Unit
 
 @Composable

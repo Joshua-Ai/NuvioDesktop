@@ -10,4 +10,10 @@ internal actual object EpisodeShuffleStorage {
     actual fun save(profileId: Int, payload: String) {
         NSUserDefaults.standardUserDefaults.setObject(payload, forKey = ProfileScopedKey.of("episode_shuffle", profileId))
     }
+
+    actual fun remove(profileId: Int) {
+        NSUserDefaults.standardUserDefaults.removeObjectForKey(
+            ProfileScopedKey.of("episode_shuffle", profileId),
+        )
+    }
 }

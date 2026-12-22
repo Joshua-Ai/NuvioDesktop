@@ -10,6 +10,15 @@ sealed interface AuthState {
     ) : AuthState
 }
 
+/** Result of an email sign-up that did not throw. */
+enum class SignUpOutcome {
+    /** A session was issued; the user is signed in. */
+    SignedIn,
+
+    /** No session yet: the server requires email confirmation first. */
+    ConfirmationPending,
+}
+
 val AuthState.isLoggedIn: Boolean
     get() = this is AuthState.Authenticated
 
